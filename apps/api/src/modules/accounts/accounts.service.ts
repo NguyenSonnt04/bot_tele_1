@@ -7,6 +7,7 @@ import { AccountStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { ProductsService } from '../products/products.service';
 
 const BULK_CHUNK_SIZE = 1000;
 
@@ -16,6 +17,7 @@ export class AccountsService {
     private readonly prisma: PrismaService,
     private readonly crypto: CryptoService,
     private readonly audit: AuditService,
+    private readonly productsService: ProductsService,
   ) {}
 
   async listForProduct(params: {
@@ -178,11 +180,22 @@ export class AccountsService {
       metadataRedacted: { productId: Number(productId) },
     });
 
+    let notifyQueuedCount = 0;
+    if (dto.notifyRestock && product.isActive) {
+      try {
+        const res = await this.productsService.notifyRestock(productId, actorId);
+        notifyQueuedCount = res.queuedCount;
+      } catch {
+        // Cooldown or no subscribers shouldn't fail the stock insert
+      }
+    }
+
     return {
       added: 1,
       skippedDuplicates: 0,
       skippedEmpty: 0,
-      notifyQueued: Boolean(dto.notifyRestock && product.isActive),
+      notifyQueued: notifyQueuedCount > 0,
+      notifyQueuedCount,
       account: created,
     };
   }
@@ -275,11 +288,22 @@ export class AccountsService {
       },
     });
 
+    let notifyQueuedCount = 0;
+    if (dto.notifyRestock && totalAdded > 0 && product.isActive) {
+      try {
+        const res = await this.productsService.notifyRestock(productId, actorId);
+        notifyQueuedCount = res.queuedCount;
+      } catch {
+        // Cooldown shouldn't fail bulk import
+      }
+    }
+
     return {
       added: totalAdded,
       skippedDuplicates: totalDuplicates,
       skippedEmpty: parsed.emptyCount,
-      notifyQueued: Boolean(dto.notifyRestock && totalAdded > 0 && product.isActive),
+      notifyQueued: notifyQueuedCount > 0,
+      notifyQueuedCount,
       message: `Đã thêm thành công ${totalAdded} tài khoản, bỏ qua ${totalDuplicates} dòng trùng và ${parsed.emptyCount} dòng rỗng`,
     };
   }

@@ -1,0 +1,107 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  IsBoolean,
+  IsEnum,
+  IsInt,
+  IsOptional,
+  IsString,
+  MinLength,
+} from 'class-validator';
+import { TicketStatus } from '@prisma/client';
+import { TicketsService } from './tickets.service';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
+
+class ReplyTicketDto {
+  @IsString()
+  @MinLength(1)
+  content: string;
+}
+
+class UpdateTicketDto {
+  @IsOptional()
+  @IsEnum(TicketStatus)
+  status?: TicketStatus;
+
+  @IsOptional()
+  @IsBoolean()
+  isUrgent?: boolean;
+}
+
+class SwapAccountDto {
+  @IsInt()
+  oldAccountId: number;
+
+  @IsString()
+  @MinLength(2)
+  reason: string;
+}
+
+@Controller('admin/tickets')
+@UseGuards(JwtAuthGuard)
+export class TicketsController {
+  constructor(private readonly ticketsService: TicketsService) {}
+
+  @Get()
+  list(
+    @Query('bot_id') botIdRaw?: string,
+    @Query('status') status?: TicketStatus,
+    @Query('is_urgent') isUrgentRaw?: string,
+    @Query('unread') unreadRaw?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
+    return this.ticketsService.list({
+      botId: BigInt(botIdRaw),
+      status,
+      isUrgent: isUrgentRaw === 'true' ? true : undefined,
+      unread: unreadRaw === 'true' ? true : undefined,
+      page: page ? Number(page) : 1,
+      pageSize: pageSize ? Number(pageSize) : 30,
+    });
+  }
+
+  @Get(':id')
+  getById(@Param('id') id: string) {
+    return this.ticketsService.getById(BigInt(id));
+  }
+
+  @Post(':id/reply')
+  reply(
+    @Param('id') id: string,
+    @Body() dto: ReplyTicketDto,
+    @CurrentAdmin() admin: { id: bigint },
+  ) {
+    return this.ticketsService.replyAsAdmin(BigInt(id), admin.id, dto.content);
+  }
+
+  @Patch(':id')
+  update(@Param('id') id: string, @Body() dto: UpdateTicketDto) {
+    return this.ticketsService.updateTicket(BigInt(id), dto);
+  }
+
+  @Post(':id/swap-account')
+  swapAccount(
+    @Param('id') id: string,
+    @Body() dto: SwapAccountDto,
+    @CurrentAdmin() admin: { id: bigint },
+  ) {
+    return this.ticketsService.swapWarrantyAccount(
+      BigInt(id),
+      BigInt(dto.oldAccountId),
+      dto.reason,
+      admin.id,
+    );
+  }
+}

@@ -199,4 +199,12 @@ export class ProductsController {
   remove(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
     return this.productsService.remove(BigInt(id), admin.id);
   }
+
+  @Post(':id/notify-restock')
+  notifyRestock(
+    @Param('id') id: string,
+    @CurrentAdmin() admin: { id: bigint },
+  ) {
+    return this.productsService.notifyRestock(BigInt(id), admin.id);
+  }
 }

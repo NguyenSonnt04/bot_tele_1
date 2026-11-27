@@ -10,6 +10,9 @@ import { ProductsModule } from './modules/products/products.module';
 import { AccountsModule } from './modules/accounts/accounts.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
+import { UsersModule } from './modules/users/users.module';
+import { TicketsModule } from './modules/tickets/tickets.module';
+import { TelegramModule } from './modules/telegram/telegram.module';
 
 @Module({
   imports: [
@@ -26,6 +29,9 @@ import { DashboardModule } from './modules/dashboard/dashboard.module';
     AccountsModule,
     OrdersModule,
     DashboardModule,
+    UsersModule,
+    TicketsModule,
+    TelegramModule,
   ],
   controllers: [HealthController],
 })

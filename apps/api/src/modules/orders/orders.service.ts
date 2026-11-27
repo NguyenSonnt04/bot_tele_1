@@ -112,6 +112,60 @@ export class OrdersService {
     };
   }
 
+  async getById(orderId: bigint) {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        botUser: {
+          select: {
+            id: true,
+            telegramUserId: true,
+            username: true,
+            firstName: true,
+          },
+        },
+        product: {
+          select: { id: true, name: true, stockMode: true, warrantyCode: true },
+        },
+        accounts: {
+          orderBy: { id: 'asc' },
+          select: {
+            id: true,
+            status: true,
+            searchHint: true,
+            credentialEncrypted: true,
+            defectReason: true,
+            replacedFromId: true,
+            soldAt: true,
+          },
+        },
+        tickets: {
+          orderBy: { id: 'desc' },
+          select: { id: true, subject: true, status: true, createdAt: true },
+        },
+      },
+    });
+    if (!order) throw new NotFoundException('Không tìm thấy đơn hàng');
+    return {
+      ...order,
+      botUser: {
+        ...order.botUser,
+        telegramUserId: order.botUser.telegramUserId.toString(),
+      },
+      accounts: order.accounts.map((a) => ({
+        id: a.id,
+        status: a.status,
+        searchHint: a.searchHint,
+        maskedCredential: this.crypto.maskCredential(
+          this.crypto.decrypt(a.credentialEncrypted),
+        ),
+        defectReason: a.defectReason,
+        replacedFromId: a.replacedFromId,
+        soldAt: a.soldAt,
+      })),
+    };
+  }
+
   /**
    * Atomically creates an order and reserves Q available accounts using
    * PostgreSQL SELECT ... FOR UPDATE SKIP LOCKED (prevents overselling under concurrency).

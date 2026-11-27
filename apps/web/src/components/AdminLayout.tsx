@@ -5,9 +5,11 @@ import {
   Bot,
   FolderTree,
   LayoutDashboard,
+  LifeBuoy,
   LogOut,
   Package,
   ShoppingCart,
+  Users,
 } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
 
@@ -24,6 +26,8 @@ const navItems = [
   { label: 'Danh mục', to: '/admin/categories', icon: FolderTree },
   { label: 'Sản phẩm', to: '/admin/products', icon: Package },
   { label: 'Đơn hàng', to: '/admin/orders', icon: ShoppingCart },
+  { label: 'Người dùng', to: '/admin/users', icon: Users },
+  { label: 'Báo lỗi & Bảo hành', to: '/admin/tickets', icon: LifeBuoy },
 ];
 
 export function AdminLayout({ children }: { children: ReactNode }) {

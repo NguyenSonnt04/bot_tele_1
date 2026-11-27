@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { formatVnd } from '@bot/shared';
 import { apiFetch } from '../lib/api';
@@ -103,20 +103,40 @@ export function DashboardPage() {
 
       <section className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {[
-          { label: 'Ticket cần phản hồi', value: data.tickets.needReply },
-          { label: 'Chờ khách hàng', value: data.tickets.waitingCustomer },
-          { label: 'Ticket khẩn cấp', value: data.tickets.urgent },
-          { label: 'Ticket chưa đọc', value: data.tickets.unread },
+          {
+            label: 'Ticket cần phản hồi',
+            value: data.tickets.needReply,
+            to: `/admin/tickets?bot_id=${botId}&status=NEED_REPLY`,
+          },
+          {
+            label: 'Chờ khách hàng',
+            value: data.tickets.waitingCustomer,
+            to: `/admin/tickets?bot_id=${botId}&status=WAITING_CUSTOMER`,
+          },
+          {
+            label: 'Ticket khẩn cấp',
+            value: data.tickets.urgent,
+            to: `/admin/tickets?bot_id=${botId}&is_urgent=true`,
+          },
+          {
+            label: 'Ticket chưa đọc',
+            value: data.tickets.unread,
+            to: `/admin/tickets?bot_id=${botId}&unread=true`,
+          },
         ].map((t) => (
-          <div
+          <Link
             key={t.label}
-            className="bg-white rounded-xl border border-slate-200 p-4"
+            to={t.to}
+            className="bg-white rounded-xl border border-slate-200 hover:border-indigo-300 p-4 block transition-colors"
           >
             <div className="text-xs text-slate-500">{t.label}</div>
             <div className="text-xl font-bold text-slate-900 mt-1">
               {t.value}
             </div>
-          </div>
+            <div className="text-[11px] text-indigo-600 mt-2">
+              Mở danh sách đã lọc →
+            </div>
+          </Link>
         ))}
       </section>
     </div>

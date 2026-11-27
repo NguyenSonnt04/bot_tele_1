@@ -62,6 +62,11 @@ export class OrdersController {
     });
   }
 
+  @Get(':id')
+  getById(@Param('id') id: string) {
+    return this.ordersService.getById(BigInt(id));
+  }
+
   @Post('test-create')
   createTestOrder(@Body() dto: CreateTestOrderDto) {
     return this.ordersService.createAndReserve({

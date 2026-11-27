@@ -1,0 +1,129 @@
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleDestroy,
+} from '@nestjs/common';
+import { Bot } from 'grammy';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { CryptoService } from '../../common/crypto/crypto.service';
+import { OrdersService } from '../orders/orders.service';
+import { TicketsService } from '../tickets/tickets.service';
+import { createShopBot } from './telegram.builder';
+
+@Injectable()
+export class TelegramManagerService implements OnModuleDestroy {
+  private readonly logger = new Logger(TelegramManagerService.name);
+  private readonly bots = new Map<string, Bot>();
+  private readonly pollingActive = new Set<string>();
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly crypto: CryptoService,
+    private readonly ordersService: OrdersService,
+    private readonly ticketsService: TicketsService,
+  ) {}
+
+  async getOrCreateBot(botId: bigint): Promise<Bot> {
+    const key = botId.toString();
+    const cached = this.bots.get(key);
+    if (cached) return cached;
+
+    const record = await this.prisma.bot.findUnique({ where: { id: botId } });
+    if (!record) throw new NotFoundException(`Bot #${key} không tồn tại`);
+
+    const token = this.crypto.decrypt(record.tokenEncrypted);
+    const bot = createShopBot(botId, token, {
+      prisma: this.prisma,
+      crypto: this.crypto,
+      ordersService: this.ordersService,
+      ticketsService: this.ticketsService,
+    });
+
+    this.bots.set(key, bot);
+    return bot;
+  }
+
+  invalidateCache(botId: bigint) {
+    const key = botId.toString();
+    const existing = this.bots.get(key);
+    if (existing && this.pollingActive.has(key)) {
+      void existing.stop();
+      this.pollingActive.delete(key);
+    }
+    this.bots.delete(key);
+  }
+
+  async handleWebhookUpdate(botId: bigint, secretHeader: string | undefined, update: unknown) {
+    const record = await this.prisma.bot.findUnique({ where: { id: botId } });
+    if (!record || !record.isActive) return { ok: false, reason: 'inactive' };
+    if (record.webhookSecret && secretHeader !== record.webhookSecret) {
+      return { ok: false, reason: 'invalid_secret' };
+    }
+
+    const bot = await this.getOrCreateBot(botId);
+    if (!bot.isInited()) {
+      await bot.init();
+    }
+    await bot.handleUpdate(update as Parameters<Bot['handleUpdate']>[0]);
+    return { ok: true };
+  }
+
+  async startPolling(botId: bigint) {
+    const key = botId.toString();
+    if (this.pollingActive.has(key)) {
+      return { running: true, message: 'Bot đang chạy polling' };
+    }
+
+    const bot = await this.getOrCreateBot(botId);
+    const me = await bot.api.getMe();
+
+    await this.prisma.bot.update({
+      where: { id: botId },
+      data: {
+        telegramBotId: BigInt(me.id),
+        username: me.username ?? null,
+      },
+    });
+
+    this.pollingActive.add(key);
+    void bot.start({
+      onStart: () => {
+        this.logger.log(`Started polling for Bot #${key} (@${me.username})`);
+      },
+    }).catch((err) => {
+      this.pollingActive.delete(key);
+      this.logger.error(`Polling stopped for Bot #${key}: ${err}`);
+    });
+
+    return {
+      running: true,
+      telegramBotId: String(me.id),
+      username: me.username,
+    };
+  }
+
+  async stopPolling(botId: bigint) {
+    const key = botId.toString();
+    const bot = this.bots.get(key);
+    if (bot && this.pollingActive.has(key)) {
+      await bot.stop();
+      this.pollingActive.delete(key);
+    }
+    return { running: false };
+  }
+
+  isPolling(botId: bigint): boolean {
+    return this.pollingActive.has(botId.toString());
+  }
+
+  async onModuleDestroy() {
+    for (const [key, bot] of this.bots.entries()) {
+      if (this.pollingActive.has(key)) {
+        await bot.stop().catch(() => undefined);
+      }
+    }
+    this.pollingActive.clear();
+    this.bots.clear();
+  }
+}

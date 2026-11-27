@@ -3,10 +3,12 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, StockMode } from '@prisma/client';
+import { OutboxLane, Prisma, RestockSubStatus, StockMode } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
+
+const RESTOCK_COOLDOWN_MS = 10 * 60 * 1000;
 
 @Injectable()
 export class ProductsService {
@@ -278,5 +280,89 @@ export class ProductsService {
       targetId: id,
     });
     return { archived: false, deleted: true };
+  }
+
+  async notifyRestock(productId: bigint, actorId: bigint) {
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+    });
+    if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
+
+    if (!product.isActive || product.isArchived) {
+      throw new BadRequestException('Chỉ được gửi báo hàng về cho sản phẩm đang bật bán');
+    }
+
+    if (
+      product.stockMode === StockMode.ACCOUNT_POOL &&
+      product.availableCount <= 0
+    ) {
+      throw new BadRequestException('Sản phẩm hiện hết hàng (Còn lại = 0)');
+    }
+
+    if (
+      product.lastRestockNotifiedAt &&
+      Date.now() - product.lastRestockNotifiedAt.getTime() < RESTOCK_COOLDOWN_MS
+    ) {
+      const remainMin = Math.ceil(
+        (RESTOCK_COOLDOWN_MS -
+          (Date.now() - product.lastRestockNotifiedAt.getTime())) /
+          60000,
+      );
+      throw new BadRequestException(
+        `Vui lòng chờ thêm ${remainMin} phút trước khi gửi báo hàng về tiếp cho sản phẩm này`,
+      );
+    }
+
+    const subs = await this.prisma.restockSubscription.findMany({
+      where: {
+        productId,
+        status: RestockSubStatus.WAITING,
+        botUser: { isBlocked: false },
+      },
+      select: { id: true, botUserId: true },
+    });
+
+    if (subs.length === 0) {
+      return { queuedCount: 0, message: 'Hiện chưa có khách nào đăng ký chờ sản phẩm này' };
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.jobOutbox.createMany({
+        data: subs.map((s) => ({
+          botId: product.botId,
+          lane: OutboxLane.BROADCAST,
+          jobType: 'RESTOCK_ALERT',
+          payloadJson: {
+            productId: Number(product.id),
+            botUserId: Number(s.botUserId),
+            subscriptionId: Number(s.id),
+          },
+        })),
+      });
+
+      await tx.restockSubscription.updateMany({
+        where: { id: { in: subs.map((s) => s.id) } },
+        data: { status: RestockSubStatus.NOTIFIED, notifiedAt: new Date() },
+      });
+
+      await tx.product.update({
+        where: { id: productId },
+        data: { lastRestockNotifiedAt: new Date() },
+      });
+    });
+
+    await this.audit.log({
+      actorId,
+      botId: product.botId,
+      action: 'PRODUCT_NOTIFY_RESTOCK',
+      targetType: 'products',
+      targetId: productId,
+      metadataRedacted: { queuedCount: subs.length },
+    });
+
+    return {
+      queuedCount: subs.length,
+      message: `Đã đưa ${subs.length} thông báo hàng về vào hàng đợi gửi Telegram`,
+    };
   }
 }
