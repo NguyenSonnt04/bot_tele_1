@@ -260,7 +260,7 @@ export function BotUiPage() {
                   <div className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] p-4 dark:border-white/[0.08] dark:bg-white/[0.02]">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
-                        Hiện nhóm sản phẩm ghim ★
+                        Hiện nhóm sản phẩm nổi bật
                       </span>
                       <ToggleSwitch
                         checked={uiDraft.showFeaturedOnMain}
@@ -274,7 +274,7 @@ export function BotUiPage() {
                     </div>
                     <div className="mt-2.5 flex items-center gap-2.5">
                       <span className="text-xs text-[#64706c] shrink-0">
-                        Tiền tố nút ghim:
+                        Tiền tố (tuỳ chọn):
                       </span>
                       <input
                         value={uiDraft.featuredPrefix}
@@ -285,7 +285,7 @@ export function BotUiPage() {
                           })
                         }
                         disabled={!uiDraft.showFeaturedOnMain}
-                        placeholder="⭐"
+                        placeholder="Để trống nếu không cần"
                         className="h-8.5 w-full rounded-lg border border-[#e3e1db] bg-white px-3 text-xs text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
                       />
                     </div>
@@ -372,7 +372,7 @@ export function BotUiPage() {
                           ...uiDraft,
                           customQuickButtons: [
                             ...uiDraft.customQuickButtons,
-                            { label: '💬 Liên hệ Admin', url: 'https://t.me/' },
+                            { label: 'Liên hệ Admin', url: 'https://t.me/' },
                           ],
                         })
                       }
@@ -401,7 +401,7 @@ export function BotUiPage() {
                               next[idx] = { ...next[idx], label: e.target.value };
                               setUiDraft({ ...uiDraft, customQuickButtons: next });
                             }}
-                            placeholder="Nhãn nút (VD: 📢 Kênh tin)"
+                            placeholder="Nhãn nút (VD: Kênh thông báo)"
                             className="h-8.5 sm:w-52 rounded-lg border border-[#e3e1db] bg-white px-3 text-xs text-[#1c2220] dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
                           />
                           <input
@@ -695,7 +695,7 @@ export function BotUiPage() {
                           buyButtonPrefix: e.target.value,
                         })
                       }
-                      placeholder="🛒 Mua"
+                      placeholder="Mua"
                       className={INPUT_CLS}
                     />
                   </div>
@@ -711,7 +711,7 @@ export function BotUiPage() {
                           restockButtonLabel: e.target.value,
                         })
                       }
-                      placeholder="🔔 Báo cho tôi khi có hàng"
+                      placeholder="Báo cho tôi khi có hàng"
                       className={INPUT_CLS}
                     />
                   </div>
@@ -789,7 +789,7 @@ export function BotUiPage() {
                             : 'grid-cols-2'
                       }`}
                     >
-                      {['🤖 Tài khoản AI', '🎬 Giải trí', '🛠️ Phần mềm'].map(
+                      {['Tài khoản AI', 'Giải trí', 'Phần mềm'].map(
                         (c) => (
                           <div
                             key={c}
@@ -878,7 +878,7 @@ export function BotUiPage() {
                 <div className="space-y-2.5">
                   <div className="rounded-xl rounded-tl-xs border border-[#e5e3dd] bg-white p-3.5 text-xs leading-relaxed text-[#1c2220] shadow-2xs dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100 whitespace-pre-wrap">
                     {uiDraft.categoryHeaderTemplate
-                      .replace(/\{\{icon\}\}/g, '🤖 ')
+                      .replace(/\{\{icon\}\}/g, '')
                       .replace(/\{\{name\}\}/g, 'Tài khoản AI')}
                   </div>
 
@@ -892,7 +892,7 @@ export function BotUiPage() {
                             : 'grid-cols-2'
                       }`}
                     >
-                      {['⚡ ChatGPT', '🎨 Midjourney', '✨ Claude'].map((sub) => (
+                      {['ChatGPT', 'Midjourney', 'Claude'].map((sub) => (
                         <div
                           key={sub}
                           className="truncate rounded-lg bg-[#24322e]/90 px-2 py-2"
@@ -923,7 +923,7 @@ export function BotUiPage() {
                 <div className="space-y-2.5">
                   <div className="rounded-xl rounded-tl-xs border border-[#e5e3dd] bg-white p-3.5 text-xs leading-relaxed text-[#1c2220] shadow-2xs dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100 whitespace-pre-wrap">
                     {uiDraft.categoryHeaderTemplate
-                      .replace(/\{\{icon\}\}/g, '⚡ ')
+                      .replace(/\{\{icon\}\}/g, '')
                       .replace(/\{\{name\}\}/g, 'ChatGPT')}
                   </div>
 

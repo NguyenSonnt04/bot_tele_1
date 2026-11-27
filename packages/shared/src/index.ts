@@ -71,27 +71,27 @@ export interface BotUiConfig {
 export const DEFAULT_BOT_UI_CONFIG: BotUiConfig = {
   // 1. Menu chính
   welcomeMessage:
-    '🛒 Dưới đây là danh sách các danh mục sản phẩm của chúng tôi:\nVui lòng chọn danh mục bạn muốn xem 👇',
+    'Dưới đây là danh sách các danh mục sản phẩm của chúng tôi.\nVui lòng chọn danh mục bạn muốn xem:',
   mainMenuColumns: 2,
   showFeaturedOnMain: true,
-  featuredPrefix: '⭐',
+  featuredPrefix: '',
 
   // 2. Quick actions
   showOrdersBtn: true,
-  ordersBtnLabel: '📦 Đơn của tôi',
+  ordersBtnLabel: 'Đơn của tôi',
   showWarrantyBtn: true,
-  warrantyBtnLabel: '🛠 Bảo hành',
+  warrantyBtnLabel: 'Bảo hành',
   showRefreshBtn: true,
-  refreshBtnLabel: '🔄 Làm mới',
+  refreshBtnLabel: 'Làm mới',
   showHomeBtn: true,
-  homeBtnLabel: '🏠 Menu chính',
+  homeBtnLabel: 'Menu chính',
   customQuickButtons: [],
-  supportContact: 'Liên hệ hỗ trợ qua nút Bảo hành / Hỗ trợ ngay trên menu.',
+  supportContact: 'Liên hệ hỗ trợ qua mục Bảo hành ngay trên menu.',
 
   // 3. Danh mục
-  categoryHeaderTemplate: '{{icon}}{{name}}\nChọn sản phẩm bạn muốn mua:',
+  categoryHeaderTemplate: '{{name}}\nChọn sản phẩm bạn muốn mua:',
   subCategoryColumns: 2,
-  backCategoryLabel: '⬅️ Quay lại',
+  backCategoryLabel: 'Quay lại',
   emptyCategoryText: 'Hiện chưa có sản phẩm nào trong danh mục này.',
 
   // 4. Sản phẩm
@@ -103,13 +103,13 @@ export const DEFAULT_BOT_UI_CONFIG: BotUiConfig = {
 
   // 5. Chi tiết sản phẩm
   productDetailTemplate:
-    '{{name}}\n💰 Giá: {{price}}\n📦 Kho: {{stock}}\n🛡 Bảo hành: {{warranty}}\n\n{{description}}',
-  buyButtonPrefix: '🛒 Mua',
-  restockButtonLabel: '🔔 Báo cho tôi khi có hàng',
+    '{{name}}\nGiá: {{price}}\nKho: {{stock}}\nBảo hành: {{warranty}}\n\n{{description}}',
+  buyButtonPrefix: 'Mua',
+  restockButtonLabel: 'Báo cho tôi khi có hàng',
   paymentGuide:
     'Vui lòng kiểm tra thông tin đơn hàng. Sau khi xác nhận thanh toán, hệ thống sẽ gửi tài khoản tự động ngay lập tức.',
   deliveryTemplate:
-    '✅ Đơn hàng {{orderCode}} đã hoàn tất!\nSản phẩm: {{productName}}\nHạn bảo hành: {{warrantyInfo}}\n\nThông tin tài khoản:\n{{credentials}}',
+    'Đơn hàng {{orderCode}} đã hoàn tất.\nSản phẩm: {{productName}}\nHạn bảo hành: {{warrantyInfo}}\n\nThông tin tài khoản:\n{{credentials}}',
 };
 
 export function mergeBotUiConfig(raw?: Partial<BotUiConfig> | null): BotUiConfig {

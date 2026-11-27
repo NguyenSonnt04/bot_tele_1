@@ -392,7 +392,7 @@ export function createShopBot(
     });
 
     await ctx.answerCallbackQuery({
-      text: '✅ Đã đăng ký! Bot sẽ nhắn ngay khi có hàng về.',
+      text: 'Đã đăng ký. Bot sẽ nhắn ngay khi có hàng về.',
       show_alert: true,
     });
   });
@@ -419,20 +419,20 @@ export function createShopBot(
       const ui = await getBotConfig();
       const snapshot = order.productSnapshotJson as { name?: string };
       const text = [
-        `🧾 <b>Đơn hàng ${escapeHtml(order.orderCode)}</b>`,
-        `📦 Sản phẩm: ${escapeHtml(snapshot.name ?? '')}`,
-        `🔢 Số lượng: <b>${order.quantity}</b>`,
-        `💵 Tổng tiền: <b>${formatVnd(order.totalVnd)}</b>`,
-        `⏳ Trạng thái: <b>Đang giữ kho (10 phút)</b>`,
+        `<b>Đơn hàng ${escapeHtml(order.orderCode)}</b>`,
+        `Sản phẩm: ${escapeHtml(snapshot.name ?? '')}`,
+        `Số lượng: <b>${order.quantity}</b>`,
+        `Tổng tiền: <b>${formatVnd(order.totalVnd)}</b>`,
+        `Trạng thái: <b>Đang giữ kho (10 phút)</b>`,
         '',
         escapeHtml(ui.paymentGuide),
       ].join('\n');
 
       const kb = new InlineKeyboard()
-        .text('🔄 Kiểm tra trạng thái', `ord:view:${order.id}`)
-        .text('❌ Huỷ đơn', `ord:cancel:${order.id}`)
+        .text('Kiểm tra trạng thái', `ord:view:${order.id}`)
+        .text('Huỷ đơn', `ord:cancel:${order.id}`)
         .row()
-        .text('🏠 Menu chính', 'menu:home');
+        .text(ui.homeBtnLabel, 'menu:home');
 
       await safeEditOrReply(ctx, text, kb);
     } catch (err) {
@@ -456,10 +456,11 @@ export function createShopBot(
 
     try {
       await deps.ordersService.cancelOrder(orderId);
-      const kb = new InlineKeyboard().text('🏠 Menu chính', 'menu:home');
+      const ui = await getBotConfig();
+      const kb = new InlineKeyboard().text(ui.homeBtnLabel, 'menu:home');
       await safeEditOrReply(
         ctx,
-        `❌ Đơn hàng <b>${escapeHtml(owned.orderCode)}</b> đã được huỷ và nhả kho giữ.`,
+        `Đơn hàng <b>${escapeHtml(owned.orderCode)}</b> đã được huỷ và nhả kho giữ.`,
         kb,
       );
     } catch (err) {
@@ -472,11 +473,14 @@ export function createShopBot(
     const user = await upsertUser(ctx);
     if (!user) return;
 
-    const orders = await deps.prisma.order.findMany({
-      where: { botId, botUserId: user.id },
-      orderBy: { id: 'desc' },
-      take: 10,
-    });
+    const [ui, orders] = await Promise.all([
+      getBotConfig(),
+      deps.prisma.order.findMany({
+        where: { botId, botUserId: user.id },
+        orderBy: { id: 'desc' },
+        take: 10,
+      }),
+    ]);
 
     const kb = new InlineKeyboard();
     for (const o of orders) {
@@ -486,12 +490,12 @@ export function createShopBot(
         `ord:view:${o.id}`,
       ).row();
     }
-    kb.text('🏠 Menu chính', 'menu:home');
+    kb.text(ui.homeBtnLabel, 'menu:home');
 
     const text =
       orders.length > 0
-        ? '📦 <b>10 đơn hàng gần nhất của bạn</b>\nBấm vào đơn để xem chi tiết hoặc lấy lại tài khoản:'
-        : '📦 Bạn chưa có đơn hàng nào.';
+        ? '<b>10 đơn hàng gần nhất của bạn</b>\nBấm vào đơn để xem chi tiết hoặc lấy lại tài khoản:'
+        : 'Bạn chưa có đơn hàng nào.';
     await safeEditOrReply(ctx, text, kb);
   });
 
@@ -500,18 +504,21 @@ export function createShopBot(
     if (!user) return;
     const orderId = BigInt(ctx.match[1]);
 
-    const order = await deps.prisma.order.findFirst({
-      where: { id: orderId, botId, botUserId: user.id },
-      include: {
-        product: true,
-        accounts: {
-          where: {
-            status: { in: [AccountStatus.SOLD, AccountStatus.WARRANTY_REPLACED] },
+    const [ui, order] = await Promise.all([
+      getBotConfig(),
+      deps.prisma.order.findFirst({
+        where: { id: orderId, botId, botUserId: user.id },
+        include: {
+          product: true,
+          accounts: {
+            where: {
+              status: { in: [AccountStatus.SOLD, AccountStatus.WARRANTY_REPLACED] },
+            },
+            orderBy: { id: 'asc' },
           },
-          orderBy: { id: 'asc' },
         },
-      },
-    });
+      }),
+    ]);
     if (!order) {
       await ctx.answerCallbackQuery({ text: 'Không tìm thấy đơn hàng' });
       return;
@@ -519,15 +526,15 @@ export function createShopBot(
 
     const snap = order.productSnapshotJson as { name?: string };
     const lines = [
-      `🧾 <b>Đơn hàng ${escapeHtml(order.orderCode)}</b>`,
-      `📦 ${escapeHtml(snap.name ?? order.product.name)} × ${order.quantity}`,
-      `💵 Tổng: <b>${formatVnd(order.totalVnd)}</b>`,
-      `📌 Trạng thái: <b>${order.status}</b>`,
+      `<b>Đơn hàng ${escapeHtml(order.orderCode)}</b>`,
+      `Sản phẩm: ${escapeHtml(snap.name ?? order.product.name)} × ${order.quantity}`,
+      `Tổng tiền: <b>${formatVnd(order.totalVnd)}</b>`,
+      `Trạng thái: <b>${order.status}</b>`,
     ];
 
     if (order.warrantyExpiresAt) {
       lines.push(
-        `🛡 Hạn bảo hành: ${order.warrantyExpiresAt.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
+        `Hạn bảo hành: ${order.warrantyExpiresAt.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
       );
     }
 
@@ -538,31 +545,31 @@ export function createShopBot(
         const content = order.product.infiniteContentEncrypted
           ? deps.crypto.decrypt(order.product.infiniteContentEncrypted)
           : '(Trống)';
-        lines.push('', `🔑 <b>Nội dung:</b>\n<code>${escapeHtml(content)}</code>`);
+        lines.push('', `<b>Nội dung:</b>\n<code>${escapeHtml(content)}</code>`);
       } else if (order.accounts.length <= 10) {
         const creds = order.accounts.map((a) =>
           deps.crypto.decrypt(a.credentialEncrypted),
         );
         lines.push(
           '',
-          `🔑 <b>Tài khoản (${creds.length}):</b>\n<code>${escapeHtml(creds.join('\n'))}</code>`,
+          `<b>Tài khoản (${creds.length}):</b>\n<code>${escapeHtml(creds.join('\n'))}</code>`,
         );
       } else {
         lines.push(
           '',
-          `🔑 Đơn gồm ${order.accounts.length} tài khoản (bấm tải tệp .txt bên dưới).`,
+          `Đơn gồm ${order.accounts.length} tài khoản (bấm tải tệp .txt bên dưới).`,
         );
-        kb.text('📄 Tải tệp tài khoản (.txt)', `ord:txt:${order.id}`).row();
+        kb.text('Tải tệp tài khoản (.txt)', `ord:txt:${order.id}`).row();
       }
 
-      kb.text('🛠 Báo lỗi / Bảo hành đơn này', `ticket:open:${order.id}`).row();
+      kb.text('Báo lỗi / Bảo hành đơn này', `ticket:open:${order.id}`).row();
     } else if (order.status === OrderStatus.PENDING_PAYMENT) {
-      kb.text('🔄 Kiểm tra lại', `ord:view:${order.id}`)
-        .text('❌ Huỷ đơn', `ord:cancel:${order.id}`)
+      kb.text('Kiểm tra lại', `ord:view:${order.id}`)
+        .text('Huỷ đơn', `ord:cancel:${order.id}`)
         .row();
     }
 
-    kb.text('📦 Danh sách đơn', 'orders:list').text('🏠 Menu chính', 'menu:home');
+    kb.text('Danh sách đơn', 'orders:list').text(ui.homeBtnLabel, 'menu:home');
     await safeEditOrReply(ctx, lines.join('\n'), kb);
   });
 
@@ -602,12 +609,12 @@ export function createShopBot(
   bot.callbackQuery('tickets:help', async (ctx) => {
     const ui = await getBotConfig();
     const kb = new InlineKeyboard()
-      .text('📦 Chọn đơn cần bảo hành', 'orders:list')
+      .text('Chọn đơn cần bảo hành', 'orders:list')
       .row()
-      .text('🏠 Menu chính', 'menu:home');
+      .text(ui.homeBtnLabel, 'menu:home');
     await safeEditOrReply(
       ctx,
-      `🛠 <b>Hỗ trợ & Bảo hành</b>\n${escapeHtml(ui.supportContact)}\n\nĐể gửi yêu cầu bảo hành, hãy mở <b>Đơn của tôi</b> và bấm <b>Báo lỗi / Bảo hành</b> trên đơn cần hỗ trợ.`,
+      `<b>Hỗ trợ & Bảo hành</b>\n${escapeHtml(ui.supportContact)}\n\nĐể gửi yêu cầu bảo hành, hãy mở <b>${escapeHtml(ui.ordersBtnLabel)}</b> và bấm <b>Báo lỗi / Bảo hành</b> trên đơn cần hỗ trợ.`,
       kb,
     );
   });
@@ -620,7 +627,7 @@ export function createShopBot(
 
     await ctx.answerCallbackQuery();
     await ctx.reply(
-      '✍️ Vui lòng nhắn mô tả lỗi bạn gặp phải (tài khoản sai mật khẩu, checkpoint, hết hạn...) để mở ticket bảo hành ngay:',
+      'Vui lòng nhắn mô tả lỗi bạn gặp phải (tài khoản sai mật khẩu, checkpoint, hết hạn...) để mở ticket bảo hành ngay:',
     );
   });
 
@@ -643,7 +650,7 @@ export function createShopBot(
         message: text,
       });
       await ctx.reply(
-        `✅ Đã tạo yêu cầu bảo hành <b>#${ticket.id}</b>. Nhân viên hỗ trợ sẽ kiểm tra và phản hồi sớm nhất!`,
+        `Đã tạo yêu cầu bảo hành <b>#${ticket.id}</b>. Nhân viên hỗ trợ sẽ kiểm tra và phản hồi sớm nhất.`,
         { parse_mode: 'HTML' },
       );
       return;
@@ -676,7 +683,7 @@ export function createShopBot(
           },
         }),
       ]);
-      await ctx.reply(`📩 Đã ghi nhận phản hồi của bạn vào ticket #${openTicket.id}.`);
+      await ctx.reply(`Đã ghi nhận phản hồi của bạn vào ticket #${openTicket.id}.`);
     }
   });
 
