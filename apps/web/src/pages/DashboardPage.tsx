@@ -2,12 +2,17 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowUpRight,
-  CheckCircle2,
+  Bot,
+  Clock,
+  LifeBuoy,
+  PackagePlus,
   Plus,
+  TrendingUp,
+  Users,
 } from 'lucide-react';
 import { OrderStatus, formatVnd } from '@bot/shared';
 import { apiFetch } from '../lib/api';
-import { SurfaceCard } from '../components/ui';
+import { BTN_PRIMARY, BTN_SECONDARY, PageHeader, SurfaceCard } from '../components/ui';
 
 interface RevenueBlock {
   totalVnd: number;
@@ -47,7 +52,7 @@ interface DashboardSummary {
 
 function buildSmoothAreaPaths(values: number[], width: number, height: number) {
   const padX = 6;
-  const padY = 10;
+  const padY = 12;
   const innerW = width - padX * 2;
   const innerH = height - padY * 2;
   const max = Math.max(1, ...values);
@@ -75,11 +80,11 @@ function buildSmoothAreaPaths(values: number[], width: number, height: number) {
 const ORDER_PILL: Record<OrderStatus, { label: string; cls: string }> = {
   DELIVERED: {
     label: 'Đã giao',
-    cls: 'bg-[#e8f7ef] text-[#24945f] dark:bg-emerald-500/15 dark:text-emerald-400',
+    cls: 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300',
   },
   PAID: {
     label: 'Đã thanh toán',
-    cls: 'bg-primary-50 text-primary-600 dark:bg-primary-500/15 dark:text-primary-400',
+    cls: 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
   },
   PENDING_PAYMENT: {
     label: 'Chờ thanh toán',
@@ -87,11 +92,11 @@ const ORDER_PILL: Record<OrderStatus, { label: string; cls: string }> = {
   },
   EXPIRED: {
     label: 'Hết hạn',
-    cls: 'bg-[#f3f4f6] text-[#6d7878] dark:bg-white/[0.08] dark:text-slate-400',
+    cls: 'bg-[#f2f1ec] text-[#64706c] dark:bg-white/[0.08] dark:text-slate-400',
   },
   CANCELLED: {
     label: 'Đã huỷ',
-    cls: 'bg-[#f3f4f6] text-[#6d7878] dark:bg-white/[0.08] dark:text-slate-400',
+    cls: 'bg-[#f2f1ec] text-[#64706c] dark:bg-white/[0.08] dark:text-slate-400',
   },
   EXCEPTION: {
     label: 'Ngoại lệ',
@@ -116,8 +121,8 @@ export function DashboardPage() {
 
   if (!botId) {
     return (
-      <SurfaceCard className="p-8 text-center text-sm text-[#6d7878]">
-        Vui lòng chọn hoặc tạo một Bot để xem Tổng quan.
+      <SurfaceCard className="p-8 text-center text-sm text-[#64706c]">
+        Vui lòng chọn hoặc tạo một Bot để xem Bảng điều khiển.
       </SurfaceCard>
     );
   }
@@ -125,9 +130,10 @@ export function DashboardPage() {
   if (isLoading || !data) {
     return (
       <div className="space-y-4">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <SurfaceCard className="h-52 animate-pulse" />
-          <SurfaceCard className="h-52 animate-pulse" />
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <SurfaceCard className="h-32 animate-pulse" />
+          <SurfaceCard className="h-32 animate-pulse" />
+          <SurfaceCard className="h-32 animate-pulse" />
         </div>
         <SurfaceCard className="h-60 animate-pulse" />
       </div>
@@ -137,93 +143,138 @@ export function DashboardPage() {
   const chartPoints = data.chart ?? [];
   const { line, area } = buildSmoothAreaPaths(
     chartPoints.map((c) => c.totalVnd),
-    560,
-    130,
+    620,
+    145,
   );
 
-  const quickActions = [
-    { label: 'Đặt giá & Sản phẩm', to: `/admin/products?bot_id=${botId}` },
-    { label: 'Quản lý danh mục', to: `/admin/categories?bot_id=${botId}` },
-    { label: 'Tạo đơn test', to: `/admin/orders?bot_id=${botId}` },
-    { label: 'Kết nối Bot', to: `/admin/bots?bot_id=${botId}` },
-  ];
-
   return (
-    <div className="space-y-5">
-      {/* Quick Action Pill Bar — exact partner.roboticvn.com vibe */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {quickActions.map((a) => (
-            <Link
-              key={a.label}
-              to={a.to}
-              className="rounded-full border border-[#e6e6e6] bg-white px-3.5 py-1.5 text-xs font-medium text-[#252b31] transition hover:bg-[#f5f5f5] dark:border-white/10 dark:bg-[#12161f] dark:text-slate-200 dark:hover:bg-white/[0.06]"
-            >
-              {a.label}
+    <div className="space-y-6">
+      <PageHeader
+        title="Bảng điều khiển"
+        subtitle={`Tổng quan vận hành của ${data.bot?.name ?? `Bot #${botId}`} · Múi giờ Asia/Ho_Chi_Minh`}
+        actions={
+          <>
+            <Link to={`/admin/products?bot_id=${botId}`} className={BTN_SECONDARY}>
+              <PackagePlus className="h-4 w-4" />
+              Nạp kho sản phẩm
             </Link>
-          ))}
-        </div>
+            <Link to={`/admin/orders?bot_id=${botId}`} className={BTN_PRIMARY}>
+              <Plus className="h-4 w-4" />
+              Tạo đơn test
+            </Link>
+          </>
+        }
+      />
 
-        <Link
-          to={`/admin/orders?bot_id=${botId}&status=PENDING_PAYMENT`}
-          className="text-xs font-medium text-[#6d7878] hover:text-[#252b31] dark:text-slate-400 dark:hover:text-white"
-        >
-          Đơn chờ thanh toán:{' '}
-          <span className="font-semibold text-[#252b31] dark:text-white">
-            {data.operations.pendingOrders}
-          </span>
-        </Link>
+      {/* Top 3-Column Summary Strip (Distinct Layout) */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <SurfaceCard className="p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
+              Doanh thu tháng
+            </span>
+            <div className="flex h-8.5 w-8.5 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/15 dark:text-primary-300">
+              <TrendingUp className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="mt-2.5 text-2xl font-bold tracking-tight text-[#1c2220] dark:text-white">
+            {formatVnd(data.revenue.month.totalVnd)}
+          </div>
+          <div className="mt-2 flex items-center justify-between text-xs text-[#64706c] dark:text-slate-400">
+            <span>Hôm nay: <strong className="text-[#1c2220] dark:text-white">{formatVnd(data.revenue.today.totalVnd)}</strong></span>
+            <span>AOV: <strong className="text-primary-600 dark:text-primary-300">{formatVnd(data.revenue.averageOrderValueMonth)}</strong></span>
+          </div>
+        </SurfaceCard>
+
+        <SurfaceCard className="p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
+              Khách hàng Telegram
+            </span>
+            <div className="flex h-8.5 w-8.5 items-center justify-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300">
+              <Users className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="mt-2.5 text-2xl font-bold tracking-tight text-[#1c2220] dark:text-white">
+            {data.users.total.toLocaleString('en-US')}
+          </div>
+          <div className="mt-2 flex items-center justify-between text-xs text-[#64706c] dark:text-slate-400">
+            <span>Hôm nay: <strong className="text-primary-600">+{data.users.today}</strong></span>
+            <span>Tuần: <strong className="text-[#1c2220] dark:text-white">+{data.users.week}</strong> · Tháng: +{data.users.month}</span>
+          </div>
+        </SurfaceCard>
+
+        <SurfaceCard className="p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
+              Vận hành & Bảo hành
+            </span>
+            <div className="flex h-8.5 w-8.5 items-center justify-center rounded-xl bg-[#f2f1ec] text-[#1c2220] dark:bg-white/[0.08] dark:text-white">
+              <LifeBuoy className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="mt-2.5 flex items-baseline gap-3">
+            <span className="text-2xl font-bold text-[#1c2220] dark:text-white">
+              {data.tickets.needReply}
+            </span>
+            <span className="text-xs text-[#64706c]">ticket cần phản hồi</span>
+          </div>
+          <div className="mt-2 flex items-center justify-between text-xs text-[#64706c] dark:text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <Clock className="h-3.5 w-3.5 text-amber-500" />
+              Đơn chờ: <strong className="text-[#1c2220] dark:text-white">{data.operations.pendingOrders}</strong>
+            </span>
+            <span>Khẩn cấp: <strong className="text-red-500">{data.tickets.urgent}</strong></span>
+          </div>
+        </SurfaceCard>
       </div>
 
-      {/* Main 2-Card Hero Row: Smooth Revenue Wave + Bot Status Card */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Left: Revenue Wave Card */}
-        <SurfaceCard className="p-5 lg:col-span-7">
-          <div className="flex items-start justify-between gap-4">
+      {/* Middle Row: 14-day Revenue Area Chart + Bot & Ticket Quick Panel */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <SurfaceCard className="p-5 xl:col-span-8">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[#6d7878] dark:text-slate-400">
-                <span>Doanh thu tháng này</span>
-                <CheckCircle2 className="h-3.5 w-3.5 text-[#24945f]" />
-              </div>
-              <div className="mt-1.5 text-3xl font-semibold tracking-[-0.03em] text-[#252b31] dark:text-white">
-                {formatVnd(data.revenue.month.totalVnd)}
-              </div>
-              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#6d7878] dark:text-slate-400">
-                <span>Hôm nay: <strong className="text-[#252b31] dark:text-white">{formatVnd(data.revenue.today.totalVnd)}</strong></span>
-                <span>Tuần này: <strong className="text-[#252b31] dark:text-white">{formatVnd(data.revenue.week.totalVnd)}</strong></span>
-                <span>TB đơn: <strong className="text-primary-500">{formatVnd(data.revenue.averageOrderValueMonth)}</strong></span>
-              </div>
+              <h2 className="text-sm font-bold text-[#1c2220] dark:text-white">
+                Nhịp doanh thu 14 ngày gần nhất
+              </h2>
+              <p className="text-xs text-[#64706c] dark:text-slate-400">
+                Tuần này: {formatVnd(data.revenue.week.totalVnd)} ({data.revenue.week.ordersCount} đơn) · Loại trừ đơn bằng điểm
+              </p>
             </div>
-            <span className="rounded-full bg-[#f5f5f5] px-2.5 py-1 text-[11px] font-medium text-[#6d7878] dark:bg-white/[0.06] dark:text-slate-300">
-              {data.revenue.month.ordersCount} đơn tháng
-            </span>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="rounded-lg bg-primary-50 px-2.5 py-1 font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">
+                Trực tiếp: {formatVnd(data.revenue.month.directVnd)}
+              </span>
+              <span className="rounded-lg bg-[#f2f1ec] px-2.5 py-1 font-medium text-[#64706c] dark:bg-white/[0.06] dark:text-slate-300">
+                Qua Chợ: {formatVnd(data.revenue.month.marketplaceVnd)}
+              </span>
+            </div>
           </div>
 
-          {/* Smooth SVG Area Chart */}
           <div className="mt-4">
             <svg
-              viewBox="0 0 560 130"
-              className="h-32 w-full overflow-visible"
+              viewBox="0 0 620 145"
+              className="h-36 w-full overflow-visible"
               preserveAspectRatio="none"
             >
               <defs>
-                <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#0d6cf2" stopOpacity="0.18" />
-                  <stop offset="100%" stopColor="#0d6cf2" stopOpacity="0.0" />
+                <linearGradient id="tealRevGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#0f766e" stopOpacity="0.22" />
+                  <stop offset="100%" stopColor="#0f766e" stopOpacity="0.0" />
                 </linearGradient>
               </defs>
-              {area && <path d={area} fill="url(#revGrad)" />}
+              {area && <path d={area} fill="url(#tealRevGrad)" />}
               {line && (
                 <path
                   d={line}
                   fill="none"
-                  stroke="#0d6cf2"
-                  strokeWidth="2.2"
+                  stroke="#0f766e"
+                  strokeWidth="2.4"
                   strokeLinecap="round"
                 />
               )}
             </svg>
-            <div className="mt-1 flex justify-between text-[10px] text-[#9aa3a3]">
+            <div className="mt-1 flex justify-between text-[10px] text-[#8b9490]">
               <span>{chartPoints[0]?.label ?? ''}</span>
               <span>{chartPoints[Math.floor(chartPoints.length / 2)]?.label ?? ''}</span>
               <span>{chartPoints[chartPoints.length - 1]?.label ?? ''}</span>
@@ -231,129 +282,90 @@ export function DashboardPage() {
           </div>
         </SurfaceCard>
 
-        {/* Right: Bot Status & Quick Stats Card ("Bot của bạn") */}
-        <SurfaceCard className="flex flex-col justify-between p-5 lg:col-span-5">
-          <div>
+        <SurfaceCard className="flex flex-col justify-between p-5 xl:col-span-4">
+          <div className="space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-[#252b31] dark:text-white">
-                Bot của bạn
-              </h2>
-              <Link
-                to={`/admin/bots?bot_id=${botId}`}
-                title="Quản lý Bot"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[#6d7878] transition hover:bg-[#f5f5f5] hover:text-[#252b31] dark:hover:bg-white/[0.06]"
+              <div className="flex items-center gap-2">
+                <Bot className="h-4.5 w-4.5 text-primary-600 dark:text-primary-400" />
+                <h2 className="text-sm font-bold text-[#1c2220] dark:text-white">
+                  Trạng thái Bot & Hàng đợi
+                </h2>
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  data.bot?.isActive
+                    ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
+                    : 'bg-[#f2f1ec] text-[#64706c]'
+                }`}
               >
-                <Plus className="h-4 w-4" />
-              </Link>
+                {data.bot?.isActive ? 'Đang bật' : 'Tạm tắt'}
+              </span>
             </div>
 
-            <div className="mt-4 space-y-3">
-              <div className="flex items-center justify-between rounded-xl border border-[#f0f0f0] bg-[#fafafa] px-3.5 py-2.5 dark:border-white/[0.06] dark:bg-white/[0.03]">
-                <div>
-                  <div className="text-sm font-semibold text-[#252b31] dark:text-white">
-                    {data.bot?.name ?? `Bot #${botId}`}
-                  </div>
-                  <div className="text-xs text-[#6d7878] dark:text-slate-400">
-                    {data.bot?.username ? `@${data.bot.username}` : 'Chưa gắn username'}
-                  </div>
-                </div>
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                    data.bot?.isActive
-                      ? 'bg-[#e8f7ef] text-[#24945f] dark:bg-emerald-500/15 dark:text-emerald-400'
-                      : 'bg-[#f3f4f6] text-[#6d7878]'
-                  }`}
+            <div className="space-y-2">
+              {[
+                { label: 'Ticket cần phản hồi', val: data.tickets.needReply, to: `/admin/tickets?bot_id=${botId}&status=NEED_REPLY` },
+                { label: 'Chờ khách hàng', val: data.tickets.waitingCustomer, to: `/admin/tickets?bot_id=${botId}&status=WAITING_CUSTOMER` },
+                { label: 'Ticket khẩn cấp', val: data.tickets.urgent, to: `/admin/tickets?bot_id=${botId}&is_urgent=true` },
+                { label: 'Ticket chưa đọc', val: data.tickets.unread, to: `/admin/tickets?bot_id=${botId}&unread=true` },
+              ].map((row) => (
+                <Link
+                  key={row.label}
+                  to={row.to}
+                  className="flex items-center justify-between rounded-xl border border-[#efede8] bg-[#faf9f6] px-3.5 py-2 text-xs transition hover:border-primary-300 dark:border-white/[0.06] dark:bg-white/[0.03]"
                 >
-                  {data.bot?.isActive ? 'Đang chạy' : 'Tạm tắt'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-xl border border-[#f0f0f0] px-3.5 py-2.5 dark:border-white/[0.06]">
-                  <div className="text-[11px] text-[#6d7878] dark:text-slate-400">
-                    Tổng khách hàng
-                  </div>
-                  <div className="mt-0.5 text-lg font-semibold text-[#252b31] dark:text-white">
-                    {data.users.total}{' '}
-                    <span className="text-xs font-normal text-[#24945f]">
-                      +{data.users.today} hôm nay
-                    </span>
-                  </div>
-                </div>
-                <div className="rounded-xl border border-[#f0f0f0] px-3.5 py-2.5 dark:border-white/[0.06]">
-                  <div className="text-[11px] text-[#6d7878] dark:text-slate-400">
-                    Bảo hành cần xử lý
-                  </div>
-                  <div className="mt-0.5 text-lg font-semibold text-[#252b31] dark:text-white">
-                    {data.tickets.needReply}{' '}
-                    <span className="text-xs font-normal text-[#6d7878]">
-                      / {data.tickets.unread} chưa đọc
-                    </span>
-                  </div>
-                </div>
-              </div>
+                  <span className="font-medium text-[#1c2220] dark:text-slate-200">
+                    {row.label}
+                  </span>
+                  <span className="font-bold text-primary-600 dark:text-primary-300">
+                    {row.val} →
+                  </span>
+                </Link>
+              ))}
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap gap-2 border-t border-[#f0f0f0] pt-3.5 text-xs dark:border-white/[0.06]">
-            {[
-              { label: `Cần phản hồi (${data.tickets.needReply})`, to: `/admin/tickets?bot_id=${botId}&status=NEED_REPLY` },
-              { label: `Khẩn cấp (${data.tickets.urgent})`, to: `/admin/tickets?bot_id=${botId}&is_urgent=true` },
-              { label: `Chờ khách (${data.tickets.waitingCustomer})`, to: `/admin/tickets?bot_id=${botId}&status=WAITING_CUSTOMER` },
-            ].map((chip) => (
-              <Link
-                key={chip.label}
-                to={chip.to}
-                className="rounded-full bg-[#f5f5f5] px-2.5 py-1 text-[11px] font-medium text-[#252b31] transition hover:bg-[#eaecef] dark:bg-white/[0.06] dark:text-slate-300"
-              >
-                {chip.label}
-              </Link>
-            ))}
-          </div>
+          <Link
+            to={`/admin/bots?bot_id=${botId}`}
+            className="mt-4 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e3e1db] py-2 text-xs font-semibold text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:text-slate-200 dark:hover:bg-white/[0.05]"
+          >
+            Cấu hình Bot & Bật Polling
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </Link>
         </SurfaceCard>
       </div>
 
-      {/* Recent Orders Card ("Đơn gần đây") */}
+      {/* Bottom: Recent Orders Table */}
       <SurfaceCard className="overflow-hidden">
-        <div className="flex items-center justify-between border-b border-[#f0f0f0] px-5 py-3.5 dark:border-white/[0.07]">
-          <h2 className="text-sm font-semibold text-[#252b31] dark:text-white">
-            Đơn gần đây
+        <div className="flex items-center justify-between border-b border-[#efede8] px-5 py-3.5 dark:border-white/[0.07]">
+          <h2 className="text-sm font-bold text-[#1c2220] dark:text-white">
+            Đơn hàng gần đây
           </h2>
           <Link
             to={`/admin/orders?bot_id=${botId}`}
-            className="inline-flex items-center gap-1 text-xs font-medium text-[#6d7878] hover:text-[#252b31] dark:text-slate-400 dark:hover:text-white"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-primary-600 hover:underline dark:text-primary-400"
           >
-            Xem tất cả
+            Xem toàn bộ
             <ArrowUpRight className="h-3.5 w-3.5" />
           </Link>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left">
-            <thead className="text-[11px] font-medium text-[#6d7878] dark:text-slate-400">
-              <tr className="border-b border-[#f2f2f2] dark:border-white/[0.06]">
-                <th className="px-5 py-3">Ngày</th>
-                <th className="px-5 py-3">Mô tả</th>
+            <thead className="bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:bg-white/[0.03] dark:text-slate-400">
+              <tr>
+                <th className="px-5 py-3">Thời gian</th>
+                <th className="px-5 py-3">Mã đơn & Sản phẩm</th>
                 <th className="px-5 py-3">Khách hàng</th>
-                <th className="px-5 py-3 text-right">Số tiền</th>
+                <th className="px-5 py-3 text-right">Tổng tiền</th>
                 <th className="px-5 py-3 text-right">Trạng thái</th>
               </tr>
             </thead>
             <tbody>
               {(data.recentOrders ?? []).length === 0 ? (
                 <tr>
-                  <td
-                    colSpan={5}
-                    className="px-5 py-8 text-center text-sm text-[#6d7878]"
-                  >
-                    Chưa có đơn hàng nào. Vào mục{' '}
-                    <Link
-                      to={`/admin/orders?bot_id=${botId}`}
-                      className="font-medium text-primary-500 underline"
-                    >
-                      Đơn hàng
-                    </Link>{' '}
-                    để tạo đơn test ngay.
+                  <td colSpan={5} className="px-5 py-8 text-center text-sm text-[#64706c]">
+                    Chưa có đơn hàng nào. Bấm «Tạo đơn test» ở góc trên để thử luồng giữ kho & nhả tài khoản.
                   </td>
                 </tr>
               ) : (
@@ -362,30 +374,30 @@ export function DashboardPage() {
                   return (
                     <tr
                       key={o.id}
-                      className="border-t border-[#f4f4f5] text-sm transition hover:bg-[#fafafa] dark:border-white/[0.05] dark:hover:bg-white/[0.02]"
+                      className="border-t border-[#f2f1ec] text-sm transition hover:bg-[#faf9f6] dark:border-white/[0.05] dark:hover:bg-white/[0.02]"
                     >
-                      <td className="px-5 py-3 text-xs text-[#6d7878] whitespace-nowrap">
-                        {new Date(o.createdAt).toLocaleDateString('vi-VN')}
+                      <td className="px-5 py-3 text-xs text-[#64706c] whitespace-nowrap">
+                        {new Date(o.createdAt).toLocaleString('vi-VN')}
                       </td>
                       <td className="px-5 py-3">
-                        <span className="font-mono text-xs text-[#6d7878] mr-2">
+                        <span className="mr-2 font-mono text-xs font-semibold text-[#64706c]">
                           {o.orderCode}
                         </span>
-                        <span className="font-medium text-[#252b31] dark:text-white">
+                        <span className="font-medium text-[#1c2220] dark:text-white">
                           {o.productSnapshotJson?.name ?? ''} ×{o.quantity}
                         </span>
                       </td>
-                      <td className="px-5 py-3 text-xs text-[#6d7878] dark:text-slate-400">
+                      <td className="px-5 py-3 text-xs text-[#64706c] dark:text-slate-400">
                         {o.botUser.username
                           ? `@${o.botUser.username}`
                           : o.botUser.firstName ?? 'Khách'}
                       </td>
-                      <td className="px-5 py-3 text-right font-semibold text-[#252b31] dark:text-white whitespace-nowrap">
+                      <td className="px-5 py-3 text-right font-semibold text-[#1c2220] dark:text-white whitespace-nowrap">
                         {formatVnd(o.totalVnd)}
                       </td>
                       <td className="px-5 py-3 text-right whitespace-nowrap">
                         <span
-                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-medium ${pill.cls}`}
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${pill.cls}`}
                         >
                           {pill.label}
                         </span>

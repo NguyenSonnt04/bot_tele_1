@@ -3,28 +3,27 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-display: "Noto Serif Display", Georgia, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Playfair Display", Georgia, "Times New Roman", serif;
 
-  /* Roboticvn Partner cobalt & charcoal palette */
-  --color-primary-50: #edf4ff;
-  --color-primary-100: #d8e8ff;
-  --color-primary-200: #b8d5ff;
-  --color-primary-300: #87b8ff;
-  --color-primary-400: #4d93ff;
-  --color-primary-500: #0d6cf2;
-  --color-primary-600: #0a5bd0;
-  --color-primary-700: #0848a8;
+  /* Original Warm Ivory + Deep Emerald-Teal Palette */
+  --color-primary-50: #eefaf7;
+  --color-primary-100: #d5f3eb;
+  --color-primary-200: #ace6d8;
+  --color-primary-300: #77d3bf;
+  --color-primary-400: #3eb8a0;
+  --color-primary-500: #0f766e;
+  --color-primary-600: #0c625b;
+  --color-primary-700: #0a4f4a;
 
-  --color-ink: #252b31;
-  --color-muted-ink: #6d7878;
-  --color-hairline: #e6e6e6;
+  --color-ink: #1c2220;
+  --color-muted-ink: #64706c;
+  --color-hairline: #e7e5e0;
 }
 
 @layer base {
   body {
     font-family: var(--font-sans);
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     font-variant-numeric: tabular-nums;
   }
 }
@@ -33,49 +32,59 @@
   font-family: var(--font-display);
 }
 
+/* Warm pearl, mint-sage & champagne ambient background */
 .hero-mesh {
   background:
-    radial-gradient(60% 55% at 18% 22%, rgba(77, 147, 255, 0.22) 0%, transparent 70%),
-    radial-gradient(50% 55% at 88% 18%, rgba(167, 139, 250, 0.16) 0%, transparent 68%),
-    radial-gradient(50% 50% at 62% 85%, rgba(56, 189, 248, 0.14) 0%, transparent 70%),
-    #ffffff;
+    radial-gradient(52% 48% at 85% 18%, rgba(20, 184, 166, 0.16) 0%, transparent 68%),
+    radial-gradient(46% 48% at 15% 82%, rgba(245, 158, 11, 0.12) 0%, transparent 70%),
+    radial-gradient(48% 42% at 48% 12%, rgba(16, 185, 129, 0.1) 0%, transparent 68%),
+    #faf9f5;
 }
 
 .dark .hero-mesh {
   background:
-    radial-gradient(60% 55% at 18% 22%, rgba(13, 108, 242, 0.2) 0%, transparent 70%),
-    radial-gradient(50% 55% at 88% 18%, rgba(139, 92, 246, 0.15) 0%, transparent 68%),
-    #0b0e14;
+    radial-gradient(52% 48% at 85% 18%, rgba(15, 118, 110, 0.24) 0%, transparent 68%),
+    radial-gradient(46% 48% at 15% 82%, rgba(217, 119, 6, 0.12) 0%, transparent 70%),
+    #0b0f0e;
+}
+
+.subtle-dots {
+  background-image: radial-gradient(rgba(28, 34, 32, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.dark .subtle-dots {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
 }
 
 .shadow-dashboard {
   box-shadow:
-    0 25px 80px -12px rgba(0, 0, 0, 0.08),
-    0 0 0 1px rgba(0, 0, 0, 0.06);
+    0 24px 70px -16px rgba(18, 34, 28, 0.1),
+    0 0 0 1px rgba(28, 34, 32, 0.06);
 }
 
 .dark .shadow-dashboard {
   box-shadow:
-    0 25px 80px -12px rgba(0, 0, 0, 0.65),
+    0 24px 70px -16px rgba(0, 0, 0, 0.65),
     0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
 .telegram-preview-canvas {
-  background-color: #f4f7fb;
-  background-image: radial-gradient(rgba(13, 108, 242, 0.1) 1px, transparent 1px);
+  background-color: #f2f5f2;
+  background-image: radial-gradient(rgba(15, 118, 110, 0.11) 1px, transparent 1px);
   background-size: 20px 20px;
 }
 
 .dark .telegram-preview-canvas {
-  background-color: #0e131d;
-  background-image: radial-gradient(rgba(77, 147, 255, 0.14) 1px, transparent 1px);
+  background-color: #0e1513;
+  background-image: radial-gradient(rgba(62, 184, 160, 0.14) 1px, transparent 1px);
 }
 
 .thin-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(180, 188, 196, 0.7) transparent;
+  scrollbar-color: rgba(168, 176, 172, 0.65) transparent;
 }
 
 .dark .thin-scroll {
-  scrollbar-color: rgba(71, 85, 105, 0.7) transparent;
+  scrollbar-color: rgba(71, 85, 80, 0.7) transparent;
 }
