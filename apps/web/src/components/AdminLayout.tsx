@@ -11,10 +11,12 @@ import {
   ChevronDown,
   CreditCard,
   FolderTree,
+  History,
   Layers,
   LayoutDashboard,
   LifeBuoy,
   LogOut,
+  Megaphone,
   Menu,
   Moon,
   Package,
@@ -23,6 +25,7 @@ import {
   Send,
   ShoppingCart,
   Sun,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -69,6 +72,14 @@ const NAV_GROUPS: NavGroup[] = [
       { label: 'Đơn hàng', to: '/admin/orders', icon: ShoppingCart },
       { label: 'Khách hàng', to: '/admin/users', icon: Users },
       { label: 'Bảo hành', to: '/admin/tickets', icon: LifeBuoy },
+      { label: 'Gửi tin Broadcast', to: '/admin/broadcast', icon: Megaphone },
+    ],
+  },
+  {
+    label: 'Hệ thống',
+    items: [
+      { label: 'Nhân sự & Phân quyền', to: '/admin/staff', icon: UserCog },
+      { label: 'Nhật ký Audit', to: '/admin/audit', icon: History },
     ],
   },
   {

@@ -12,6 +12,9 @@ import { ProductAccountsPage } from './pages/ProductAccountsPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { UsersPage } from './pages/UsersPage';
 import { TicketsPage } from './pages/TicketsPage';
+import { StaffPage } from './pages/StaffPage';
+import { BroadcastPage } from './pages/BroadcastPage';
+import { AuditLogsPage } from './pages/AuditLogsPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -38,6 +41,9 @@ function ProtectedRoutes() {
         <Route path="/admin/orders" element={<OrdersPage />} />
         <Route path="/admin/users" element={<UsersPage />} />
         <Route path="/admin/tickets" element={<TicketsPage />} />
+        <Route path="/admin/broadcast" element={<BroadcastPage />} />
+        <Route path="/admin/staff" element={<StaffPage />} />
+        <Route path="/admin/audit" element={<AuditLogsPage />} />
         <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
       </Routes>
     </AdminLayout>

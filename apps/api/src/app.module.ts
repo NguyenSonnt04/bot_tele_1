@@ -13,6 +13,7 @@ import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { UsersModule } from './modules/users/users.module';
 import { TicketsModule } from './modules/tickets/tickets.module';
 import { TelegramModule } from './modules/telegram/telegram.module';
+import { OperationsModule } from './modules/operations/operations.module';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { TelegramModule } from './modules/telegram/telegram.module';
     UsersModule,
     TicketsModule,
     TelegramModule,
+    OperationsModule,
   ],
   controllers: [HealthController],
 })

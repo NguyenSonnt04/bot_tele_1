@@ -2,6 +2,7 @@ import { FormEvent, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Download,
   Filter,
   RotateCcw,
   Search,
@@ -11,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatVnd } from '@bot/shared';
-import { apiFetch } from '../lib/api';
+import { apiDownloadCsv, apiFetch } from '../lib/api';
 import {
   BTN_PRIMARY,
   INPUT_CLS,
@@ -307,6 +308,24 @@ export function UsersPage() {
                 {(data?.totalAllForBot ?? 0).toLocaleString('en-US')}
               </strong>
             </span>
+            <button
+              type="button"
+              onClick={() =>
+                apiDownloadCsv(
+                  `/admin/exports/users.csv?bot_id=${botId}`,
+                  `users-bot-${botId}.csv`,
+                ).catch((err) =>
+                  setNotice({
+                    msg: err instanceof Error ? err.message : 'Lỗi xuất CSV',
+                    tone: 'error',
+                  }),
+                )
+              }
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#e3e1db] bg-white px-2.5 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Xuất CSV
+            </button>
             <button
               type="button"
               onClick={() => demoMutation.mutate()}

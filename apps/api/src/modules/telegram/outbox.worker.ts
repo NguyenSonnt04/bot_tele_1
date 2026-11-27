@@ -92,7 +92,7 @@ export class OutboxWorker {
       } else if (job.jobType === 'TICKET_ADMIN_REPLY') {
         await bot.api.sendMessage(
           chatId,
-          `💬 <b>Phản hồi ticket #${payload.ticketId}:</b>\n${String(payload.content ?? '')}`,
+          `<b>Phản hồi ticket #${payload.ticketId}:</b>\n${String(payload.content ?? '')}`,
           { parse_mode: 'HTML' },
         );
       } else if (job.jobType === 'RESTOCK_ALERT') {
@@ -101,6 +101,19 @@ export class OutboxWorker {
           chatId,
           BigInt(Number(payload.productId)),
         );
+      } else if (job.jobType === 'BROADCAST_MESSAGE') {
+        const text = String(payload.text ?? '');
+        const buttonLabel = payload.buttonLabel
+          ? String(payload.buttonLabel)
+          : '';
+        const buttonUrl = payload.buttonUrl ? String(payload.buttonUrl) : '';
+        const replyMarkup =
+          buttonLabel && /^https?:\/\//i.test(buttonUrl)
+            ? new InlineKeyboard().url(buttonLabel.slice(0, 48), buttonUrl)
+            : undefined;
+        await bot.api.sendMessage(chatId, text, {
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        });
       }
 
       await this.prisma.jobOutbox.update({
@@ -188,7 +201,7 @@ export class OutboxWorker {
     const plain = this.crypto.decrypt(acc.credentialEncrypted);
     await bot.api.sendMessage(
       chatId,
-      `🛡 Bảo hành đơn ${orderCode}: shop đã cấp tài khoản đổi mới cho bạn:\n\n${plain}`,
+      `Bảo hành đơn ${orderCode}: shop đã cấp tài khoản đổi mới cho bạn:\n\n${plain}`,
     );
   }
 
@@ -202,14 +215,14 @@ export class OutboxWorker {
     });
     if (!prod || !prod.isActive) return;
 
-    const kb = new InlineKeyboard().text('🛒 Mua ngay', `prod:${prod.id}`);
+    const kb = new InlineKeyboard().text('Mua ngay', `prod:${prod.id}`);
     const stockText =
       prod.stockMode === StockMode.INFINITE
         ? 'Còn ∞'
         : `Còn ${prod.availableCount}`;
     await bot.api.sendMessage(
       chatId,
-      `🔔 Hàng đã về kho!\n\n📦 ${prod.name}\n💰 Giá: ${formatVnd(prod.priceVnd)}\n📊 Tồn kho: ${stockText}`,
+      `Hàng đã về kho.\n\nSản phẩm: ${prod.name}\nGiá: ${formatVnd(prod.priceVnd)}\nTồn kho: ${stockText}`,
       { reply_markup: kb },
     );
   }

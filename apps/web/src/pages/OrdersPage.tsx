@@ -1,11 +1,20 @@
 import { FormEvent, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Plus, Search, ShoppingBag, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  Download,
+  Eye,
+  Plus,
+  Search,
+  ShoppingBag,
+  XCircle,
+} from 'lucide-react';
 import { OrderStatus, formatVnd } from '@bot/shared';
-import { apiFetch } from '../lib/api';
+import { apiDownloadCsv, apiFetch } from '../lib/api';
 import {
   BTN_PRIMARY,
+  BTN_SECONDARY,
   INPUT_CLS,
   Modal,
   NoticeBanner,
@@ -29,6 +38,23 @@ interface OrderListItem {
   productSnapshotJson: { name?: string };
   botUser: { id: number; telegramUserId: string; username: string | null; firstName: string | null };
   product: { id: number; name: string };
+}
+
+interface OrderDetail extends OrderListItem {
+  warrantyExpiresAt: string | null;
+  accounts: {
+    id: number;
+    status: string;
+    maskedCredential: string;
+    defectReason: string | null;
+    soldAt: string | null;
+  }[];
+  tickets: {
+    id: number;
+    subject: string;
+    status: string;
+    createdAt: string;
+  }[];
 }
 
 interface OrdersResponse {
@@ -76,10 +102,17 @@ export function OrdersPage() {
   const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [search, setSearch] = useState('');
   const [showTestModal, setShowTestModal] = useState(false);
+  const [detailOrderId, setDetailOrderId] = useState<number | null>(null);
   const [testUserId, setTestUserId] = useState('');
   const [testProductId, setTestProductId] = useState('');
   const [testQty, setTestQty] = useState('1');
   const [notice, setNotice] = useState<{ msg: string; tone: 'info' | 'success' | 'error' } | null>(null);
+
+  const { data: orderDetail, isLoading: detailLoading } = useQuery({
+    queryKey: ['order-detail', detailOrderId],
+    queryFn: () => apiFetch<OrderDetail>(`/admin/orders/${detailOrderId}`),
+    enabled: Boolean(detailOrderId),
+  });
 
   const { data, isLoading } = useQuery({
     queryKey: ['orders', botId, statusFilter, search],
@@ -188,13 +221,35 @@ export function OrdersPage() {
         title="Đơn hàng"
         subtitle="Chế độ trước cổng thanh toán: bấm «Xác nhận thu tiền» để test nhả tài khoản tự động."
         actions={
-          <button
-            onClick={() => setShowTestModal((v) => !v)}
-            className={BTN_PRIMARY}
-          >
-            <Plus className="h-4 w-4" />
-            Tạo đơn test giữ kho
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                const qs = new URLSearchParams({ bot_id: botId });
+                if (statusFilter) qs.set('status', statusFilter);
+                apiDownloadCsv(
+                  `/admin/exports/orders.csv?${qs.toString()}`,
+                  `orders-bot-${botId}.csv`,
+                ).catch((err) =>
+                  setNotice({
+                    msg: err instanceof Error ? err.message : 'Lỗi xuất CSV',
+                    tone: 'error',
+                  }),
+                );
+              }}
+              className={BTN_SECONDARY}
+            >
+              <Download className="h-3.5 w-3.5" />
+              Xuất CSV
+            </button>
+            <button
+              onClick={() => setShowTestModal((v) => !v)}
+              className={BTN_PRIMARY}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Tạo đơn test giữ kho
+            </button>
+          </>
         }
       />
 
@@ -384,6 +439,14 @@ export function OrdersPage() {
                         {new Date(o.createdAt).toLocaleString('vi-VN')}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setDetailOrderId(o.id)}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
+                        >
+                          <Eye className="h-3 w-3" />
+                          Chi tiết
+                        </button>
                         {o.status === 'PENDING_PAYMENT' && (
                           <>
                             <button
@@ -411,6 +474,116 @@ export function OrdersPage() {
           </table>
         </div>
       </SurfaceCard>
+
+      {/* Order Detail Animated Modal */}
+      <Modal
+        open={Boolean(detailOrderId)}
+        onClose={() => setDetailOrderId(null)}
+        title={
+          orderDetail
+            ? `Chi tiết đơn hàng ${orderDetail.orderCode}`
+            : 'Chi tiết đơn hàng'
+        }
+        subtitle="Thông tin khách hàng, tài khoản đã giao (dạng che bảo mật) và lịch sử bảo hành."
+        icon={<ShoppingBag className="h-4.5 w-4.5" />}
+        maxWidthClass="max-w-2xl"
+        footer={
+          <>
+            <span className="text-[11px] text-[#8b9490]">
+              Xem rõ tài khoản gốc tại mục Kho acc của sản phẩm (có ghi Audit log)
+            </span>
+            <button
+              type="button"
+              onClick={() => setDetailOrderId(null)}
+              className={BTN_SECONDARY}
+            >
+              Đóng
+            </button>
+          </>
+        }
+      >
+        {detailLoading || !orderDetail ? (
+          <div className="py-8 text-center text-xs text-[#8b9490]">
+            Đang tải chi tiết đơn hàng...
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-lg border border-[#ebe9e3] bg-[#faf9f6] p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
+                <div className="text-[10.5px] text-[#8b9490]">Trạng thái</div>
+                <div className="mt-1">
+                  <span
+                    className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${ORDER_PILL[orderDetail.status].cls}`}
+                  >
+                    {ORDER_PILL[orderDetail.status].label}
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#ebe9e3] bg-[#faf9f6] p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
+                <div className="text-[10.5px] text-[#8b9490]">Tổng tiền</div>
+                <div className="mt-1 text-sm font-bold text-[#1c2220] dark:text-white">
+                  {formatVnd(orderDetail.totalVnd)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#ebe9e3] bg-[#faf9f6] p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
+                <div className="text-[10.5px] text-[#8b9490]">Khách hàng</div>
+                <div className="mt-1 truncate text-xs font-semibold text-[#1c2220] dark:text-white">
+                  {orderDetail.botUser.username
+                    ? `@${orderDetail.botUser.username}`
+                    : orderDetail.botUser.firstName ?? 'Khách'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#ebe9e3] bg-[#faf9f6] p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
+                <div className="text-[10.5px] text-[#8b9490]">Phương thức</div>
+                <div className="mt-1 font-mono text-xs font-semibold text-[#1c2220] dark:text-white">
+                  {orderDetail.paymentMethod}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] p-3.5 text-xs space-y-1 dark:border-white/[0.07] dark:bg-white/[0.02]">
+              <div className="font-semibold text-[#1c2220] dark:text-white">
+                {orderDetail.productSnapshotJson?.name ?? orderDetail.product.name} ×{' '}
+                {orderDetail.quantity}
+              </div>
+              <div className="text-[#64706c]">
+                Tạo lúc: {new Date(orderDetail.createdAt).toLocaleString('vi-VN')}
+                {orderDetail.paidAt &&
+                  ` · Thanh toán: ${new Date(orderDetail.paidAt).toLocaleString('vi-VN')}`}
+                {orderDetail.warrantyExpiresAt &&
+                  ` · Hạn BH: ${new Date(orderDetail.warrantyExpiresAt).toLocaleString('vi-VN')}`}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                Tài khoản gắn với đơn ({orderDetail.accounts.length})
+              </div>
+              {orderDetail.accounts.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[#e3e1db] p-4 text-center text-xs text-[#8b9490] dark:border-white/10">
+                  Không có dòng tài khoản gắn với đơn này.
+                </div>
+              ) : (
+                <div className="max-h-52 divide-y divide-[#efede8] overflow-y-auto rounded-xl border border-[#e7e5e0] dark:divide-white/[0.06] dark:border-white/10">
+                  {orderDetail.accounts.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="flex flex-wrap items-center justify-between gap-2 bg-white px-3.5 py-2 text-xs dark:bg-[#121816]"
+                    >
+                      <span className="font-mono text-[#1c2220] dark:text-slate-200">
+                        #{acc.id} · {acc.maskedCredential}
+                      </span>
+                      <span className="rounded-full bg-[#f2f1ec] px-2 py-0.5 text-[10.5px] font-semibold text-[#55615d] dark:bg-white/[0.08] dark:text-slate-300">
+                        {acc.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
