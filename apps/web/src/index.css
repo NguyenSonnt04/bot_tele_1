@@ -157,3 +157,60 @@
 .animate-drawer-in {
   animation: drawer-in 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+@keyframes check-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes check-draw {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes check-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-3px);
+  }
+  45% {
+    transform: translateX(3px);
+  }
+  70% {
+    transform: translateX(-2px);
+  }
+  85% {
+    transform: translateX(2px);
+  }
+}
+
+.animate-check-pop {
+  animation: check-pop 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-check-draw {
+  stroke-dasharray: 28;
+  stroke-dashoffset: 28;
+  animation: check-draw 280ms 60ms ease-out forwards;
+}
+
+.animate-check-shake {
+  animation: check-shake 340ms ease-in-out;
+}

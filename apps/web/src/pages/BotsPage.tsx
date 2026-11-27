@@ -1,13 +1,13 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpRight,
-  CheckCircle2,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   Palette,
   Play,
   Plus,
@@ -52,6 +52,110 @@ interface ConnectionCheckResult {
   pollingRunning?: boolean;
   webhookUrl?: string | null;
   error?: string;
+  checkedAt?: number;
+}
+
+function ConnectionCheckButton({
+  checking,
+  result,
+  label = 'Kiểm tra',
+  onClick,
+}: {
+  checking: boolean;
+  result?: ConnectionCheckResult;
+  label?: string;
+  onClick: () => void;
+}) {
+  if (checking) {
+    return (
+      <button
+        type="button"
+        disabled
+        className="inline-flex h-7 items-center gap-1.5 rounded-md border border-primary-200 bg-primary-50/70 px-2.5 text-[11.5px] font-medium text-primary-700 transition dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-300"
+      >
+        <Loader2 className="h-3 w-3 animate-spin" />
+        <span>Đang test...</span>
+      </button>
+    );
+  }
+
+  if (result?.ok) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        title={`Telegram API OK (${result.latencyMs}ms) · ${
+          result.webhookUrl ? `Webhook: ${result.webhookUrl}` : 'Sẵn sàng Polling'
+        } — Bấm để kiểm tra lại`}
+        className="inline-flex h-7 items-center gap-1.5 rounded-md border border-emerald-300/80 bg-emerald-50 px-2.5 text-[11.5px] font-semibold text-emerald-700 transition hover:bg-emerald-100/80 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300 cursor-pointer"
+      >
+        <span
+          key={`ok-${result.checkedAt}`}
+          className="animate-check-pop inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500 text-white"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            className="h-2.5 w-2.5"
+            aria-hidden="true"
+          >
+            <path
+              d="M3.5 8.5L6.5 11.5L12.5 4.5"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="animate-check-draw"
+            />
+          </svg>
+        </span>
+        <span>OK · {result.latencyMs}ms</span>
+      </button>
+    );
+  }
+
+  if (result && !result.ok) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        title={`${result.error ?? 'Token không hợp lệ hoặc mất mạng'} — Bấm để thử lại`}
+        className="animate-check-shake inline-flex h-7 items-center gap-1.5 rounded-md border border-red-300/80 bg-red-50 px-2.5 text-[11.5px] font-semibold text-red-600 transition hover:bg-red-100/80 dark:border-red-500/35 dark:bg-red-500/15 dark:text-red-300 cursor-pointer"
+      >
+        <span
+          key={`err-${result.checkedAt}`}
+          className="animate-check-pop inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-red-500 text-white"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            className="h-2.5 w-2.5"
+            aria-hidden="true"
+          >
+            <path
+              d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5"
+              stroke="currentColor"
+              strokeWidth="2.3"
+              strokeLinecap="round"
+              className="animate-check-draw"
+            />
+          </svg>
+        </span>
+        <span>Lỗi kết nối</span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
+    >
+      <Wifi className="h-3 w-3 text-primary-500" />
+      <span>{label}</span>
+    </button>
+  );
 }
 
 export function BotsPage() {
@@ -83,6 +187,24 @@ export function BotsPage() {
     Record<number, ConnectionCheckResult>
   >({});
   const [checkingBotId, setCheckingBotId] = useState<number | null>(null);
+  const checkTimersRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
+
+  const scheduleCheckClear = (id: number) => {
+    if (checkTimersRef.current[id]) clearTimeout(checkTimersRef.current[id]);
+    checkTimersRef.current[id] = setTimeout(() => {
+      setCheckResults((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 6000);
+  };
+
+  useEffect(() => {
+    return () => {
+      Object.values(checkTimersRef.current).forEach(clearTimeout);
+    };
+  }, []);
 
   const { data: bots = [], isLoading } = useQuery({
     queryKey: ['bots'],
@@ -196,26 +318,25 @@ export function BotsPage() {
     },
     onSuccess: (res, id) => {
       setCheckingBotId(null);
-      setCheckResults((prev) => ({ ...prev, [id]: res }));
+      setCheckResults((prev) => ({
+        ...prev,
+        [id]: { ...res, checkedAt: Date.now() },
+      }));
+      scheduleCheckClear(id);
       qc.invalidateQueries({ queryKey: ['bots'] });
-      setNotice(
-        res.ok
-          ? {
-              msg: `Kết nối Bot #${id} (@${res.username ?? 'bot'}) thành công (${res.latencyMs}ms).`,
-              tone: 'success',
-            }
-          : {
-              msg: `Bot #${id} kết nối thất bại: ${res.error ?? 'Token không hợp lệ'}`,
-              tone: 'error',
-            },
-      );
     },
     onError: (err, id) => {
       setCheckingBotId(null);
-      setNotice({
-        msg: `Lỗi kiểm tra Bot #${id}: ${err instanceof Error ? err.message : 'Không xác định'}`,
-        tone: 'error',
-      });
+      setCheckResults((prev) => ({
+        ...prev,
+        [id]: {
+          ok: false,
+          latencyMs: 0,
+          error: err instanceof Error ? err.message : 'Không kết nối được API',
+          checkedAt: Date.now(),
+        },
+      }));
+      scheduleCheckClear(id);
     },
   });
 
@@ -575,71 +696,51 @@ export function BotsPage() {
                         { label: 'Khách', val: bot._count?.botUsers ?? 0 },
                         { label: 'Đơn', val: bot._count?.orders ?? 0 },
                       ].map((s) => (
-                        <div key={s.label} className="flex-1">
-                          <span className="font-bold text-[#1c2220] dark:text-white">
-                            {s.val}
-                          </span>{' '}
-                          <span className="text-[11px] text-[#64706c] dark:text-slate-400">
-                            {s.label}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-
-                    {check && (
-                      <div
-                        className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-medium ${
-                          check.ok
-                            ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
-                            : 'bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-300'
-                        }`}
-                      >
-                        <span className="flex items-center gap-1.5 truncate">
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                          {check.ok
-                            ? `Telegram OK · ${check.latencyMs}ms · ${check.webhookUrl ? 'Webhook' : 'Sẵn sàng Polling'}`
-                            : check.error}
+                      <div className="flex-1" key={s.label}>
+                        <span className="font-bold text-[#1c2220] dark:text-white">
+                          {s.val}
+                        </span>{' '}
+                        <span className="text-[11px] text-[#64706c] dark:text-slate-400">
+                          {s.label}
                         </span>
                       </div>
-                    )}
+                    ))}
                   </div>
+                </div>
 
-                  {/* Quick card actions */}
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#f0eee9] pt-2.5 dark:border-white/[0.06]">
-                    <div className="flex items-center gap-1.5">
-                      {bot.pollingRunning ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            pollingMutation.mutate({ id: bot.id, action: 'stop' })
-                          }
-                          className="inline-flex h-7 items-center gap-1 rounded-md bg-amber-50 px-2.5 text-[11.5px] font-semibold text-amber-700 transition hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300 cursor-pointer"
-                        >
-                          <Square className="h-3 w-3" />
-                          Dừng
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            pollingMutation.mutate({ id: bot.id, action: 'start' })
-                          }
-                          className="inline-flex h-7 items-center gap-1 rounded-md bg-primary-500 px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
-                        >
-                          <Play className="h-3 w-3" />
-                          Chạy bot
-                        </button>
-                      )}
-
+                {/* Quick card actions */}
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#f0eee9] pt-2.5 dark:border-white/[0.06]">
+                  <div className="flex items-center gap-1.5">
+                    {bot.pollingRunning ? (
                       <button
                         type="button"
-                        disabled={checkingBotId === bot.id}
-                        onClick={() => checkConnectionMutation.mutate(bot.id)}
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
+                        onClick={() =>
+                          pollingMutation.mutate({ id: bot.id, action: 'stop' })
+                        }
+                        className="inline-flex h-7 items-center gap-1 rounded-md bg-amber-50 px-2.5 text-[11.5px] font-semibold text-amber-700 transition hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300 cursor-pointer"
                       >
-                        <Wifi className="h-3 w-3 text-primary-500" />
-                        {checkingBotId === bot.id ? 'Đang test...' : 'Kiểm tra'}
+                        <Square className="h-3 w-3" />
+                        Dừng
                       </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          pollingMutation.mutate({ id: bot.id, action: 'start' })
+                        }
+                        className="inline-flex h-7 items-center gap-1 rounded-md bg-primary-500 px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
+                      >
+                        <Play className="h-3 w-3" />
+                        Chạy bot
+                      </button>
+                    )}
+
+                    <ConnectionCheckButton
+                      checking={checkingBotId === bot.id}
+                      result={check}
+                      label="Kiểm tra"
+                      onClick={() => checkConnectionMutation.mutate(bot.id)}
+                    />
 
                       <Link
                         to={`/admin/bot-ui?bot_id=${bot.id}`}
@@ -858,19 +959,14 @@ export function BotsPage() {
                           Chạy Polling
                         </button>
                       )}
-                      <button
-                        type="button"
-                        disabled={checkingBotId === selectedBot.id}
+                      <ConnectionCheckButton
+                        checking={checkingBotId === selectedBot.id}
+                        result={selectedCheck}
+                        label="Kiểm tra API"
                         onClick={() =>
                           checkConnectionMutation.mutate(selectedBot.id)
                         }
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] hover:bg-[#f4f3ee] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
-                      >
-                        <Wifi className="h-3 w-3 text-primary-500" />
-                        {checkingBotId === selectedBot.id
-                          ? 'Đang kiểm tra...'
-                          : 'Kiểm tra API'}
-                      </button>
+                      />
                     </div>
                   </div>
 
@@ -914,24 +1010,6 @@ export function BotsPage() {
                       </div>
                     </div>
                   </div>
-
-                  {selectedCheck && (
-                    <div
-                      className={`rounded-lg px-3 py-2 text-xs font-medium ${
-                        selectedCheck.ok
-                          ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
-                          : 'bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-300'
-                      }`}
-                    >
-                      {selectedCheck.ok
-                        ? `Telegram API phản hồi OK (${selectedCheck.latencyMs}ms) · ${
-                            selectedCheck.webhookUrl
-                              ? `Webhook: ${selectedCheck.webhookUrl}`
-                              : 'Chưa gắn Webhook (sẵn sàng Polling)'
-                          }`
-                        : `Lỗi kết nối: ${selectedCheck.error}`}
-                    </div>
-                  )}
 
                   {/* Quick Jumps to Bot Data */}
                   <div className="grid grid-cols-2 gap-2 pt-1 sm:grid-cols-4">
