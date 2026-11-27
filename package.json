@@ -7,14 +7,16 @@
     "apps/*"
   ],
   "scripts": {
+    "dev": "node scripts/dev.mjs",
     "dev:api": "npm --workspace @bot/api run start:dev",
     "dev:web": "npm --workspace @bot/web run dev",
     "build": "npm --workspace @bot/shared run build && npm --workspace @bot/api run build && npm --workspace @bot/web run build",
     "test": "npm --workspace @bot/api run test",
-    "db:generate": "npm --workspace @bot/api run db:generate",
-    "db:migrate": "npm --workspace @bot/api run db:migrate",
-    "db:push": "npm --workspace @bot/api run db:push",
-    "db:triggers": "npm --workspace @bot/api run db:triggers",
-    "db:seed": "npm --workspace @bot/api run db:seed"
+    "db:generate": "node scripts/with-env.mjs npm --workspace @bot/api run db:generate",
+    "db:migrate": "node scripts/with-env.mjs npm --workspace @bot/api run db:migrate",
+    "db:push": "node scripts/with-env.mjs npm --workspace @bot/api run db:push",
+    "db:triggers": "node scripts/with-env.mjs npm --workspace @bot/api run db:triggers",
+    "db:seed": "node scripts/with-env.mjs npm --workspace @bot/api run db:seed",
+    "db:setup": "npm run db:generate && npm run db:push && npm run db:triggers && npm run db:seed"
   }
 }
