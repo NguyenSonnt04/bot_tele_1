@@ -70,14 +70,20 @@
 }
 
 .telegram-preview-canvas {
-  background-color: #f2f5f2;
-  background-image: radial-gradient(rgba(15, 118, 110, 0.11) 1px, transparent 1px);
-  background-size: 20px 20px;
+  background-color: #dbe8d2;
+  background-image:
+    radial-gradient(65% 55% at 15% 15%, rgba(169, 214, 166, 0.55) 0%, transparent 65%),
+    radial-gradient(55% 60% at 88% 82%, rgba(145, 201, 182, 0.55) 0%, transparent 65%),
+    radial-gradient(45% 45% at 72% 18%, rgba(235, 244, 198, 0.65) 0%, transparent 60%),
+    linear-gradient(145deg, #d6e7cf 0%, #e8f1d7 50%, #cde2d4 100%);
 }
 
 .dark .telegram-preview-canvas {
-  background-color: #0e1513;
-  background-image: radial-gradient(rgba(62, 184, 160, 0.14) 1px, transparent 1px);
+  background-color: #0e1621;
+  background-image:
+    radial-gradient(60% 50% at 20% 20%, rgba(34, 92, 118, 0.28) 0%, transparent 65%),
+    radial-gradient(50% 55% at 85% 80%, rgba(15, 118, 110, 0.22) 0%, transparent 65%),
+    linear-gradient(160deg, #0e1621 0%, #101d28 55%, #0c141d 100%);
 }
 
 .thin-scroll {

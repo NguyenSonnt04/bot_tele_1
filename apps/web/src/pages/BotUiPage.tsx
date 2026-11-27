@@ -2,10 +2,14 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ChevronLeft,
   ExternalLink,
+  MoreVertical,
+  Paperclip,
   Plus,
   RotateCcw,
   Save,
+  SendHorizontal,
   Settings2,
   Trash2,
 } from 'lucide-react';
@@ -42,6 +46,17 @@ interface BotRecord {
   isActive: boolean;
   pollingRunning?: boolean;
   uiConfigJson: Partial<BotUiConfig> | null;
+}
+
+const TG_BTN_CLS =
+  'flex-1 min-w-0 truncate rounded-[9px] bg-[#162721]/42 px-2.5 py-[7px] text-center text-[11.5px] font-medium text-white backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition hover:bg-[#162721]/56 active:scale-[0.99] dark:bg-[#233240]/85 dark:hover:bg-[#2c3f50] cursor-pointer';
+
+function chunkPreview<T>(items: T[], size: number): T[][] {
+  const rows: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    rows.push(items.slice(i, i + size));
+  }
+  return rows;
 }
 
 export function BotUiPage() {
@@ -751,7 +766,7 @@ export function BotUiPage() {
             )}
           </div>
 
-          {/* Right: Synced Sticky Live Telegram Preview */}
+          {/* Right: Authentic Interactive Telegram Mockup */}
           <div className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-20">
             <div className="mb-2 flex items-center justify-between text-xs font-semibold text-[#64706c] dark:text-slate-400">
               <span>
@@ -760,257 +775,382 @@ export function BotUiPage() {
                   {STUDIO_TABS.find((t) => t.id === studioTab)?.label}
                 </span>
               </span>
-              <span className="font-mono text-[11px] text-primary-600 dark:text-primary-400">
-                {activeBot.username ? `@${activeBot.username}` : activeBot.name}
+              <span className="text-[11px] font-normal text-[#8b9490]">
+                Bấm nút mẫu để chuyển màn
               </span>
             </div>
 
-            <div className="telegram-preview-canvas rounded-2xl border border-[#e3e1db] p-4 dark:border-white/10">
-              {/* PREVIEW: MENU CHÍNH & QUICK ACTIONS */}
-              {(studioTab === 'main' || studioTab === 'quick') && (
+            {/* Telegram Chat Window Shell */}
+            <div className="overflow-hidden rounded-[22px] border border-[#dcdad3] bg-white shadow-[0_14px_38px_-14px_rgba(20,36,28,0.18)] dark:border-white/10 dark:bg-[#17212b]">
+              {/* Telegram Top Chat Header */}
+              <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] bg-white/95 px-3.5 py-2.5 dark:border-white/[0.06] dark:bg-[#17212b]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ChevronLeft className="h-4.5 w-4.5 shrink-0 text-[#6e7b76] dark:text-slate-400" />
+                  <TelegramLogo className="h-8 w-8 shrink-0" />
+                  <div className="min-w-0 leading-tight">
+                    <div className="truncate text-[13px] font-bold text-[#1c2220] dark:text-white">
+                      {activeBot.name}
+                    </div>
+                    <div className="truncate text-[11px] text-[#707579] dark:text-slate-400">
+                      {activeBot.username ? `@${activeBot.username}` : 'bot'}
+                    </div>
+                  </div>
+                </div>
+                <MoreVertical className="h-4 w-4 shrink-0 text-[#707579] dark:text-slate-400" />
+              </div>
+
+              {/* Telegram Wallpaper Chat Area */}
+              <div className="telegram-preview-canvas min-h-[370px] px-3.5 py-4 flex flex-col justify-between gap-3">
                 <div className="space-y-2.5">
-                  <div className="flex justify-end">
-                    <span className="rounded-xl rounded-br-xs bg-primary-500 px-3 py-1 text-xs font-medium text-white">
-                      /start
+                  {/* Date pill */}
+                  <div className="flex justify-center">
+                    <span className="rounded-full bg-[#162721]/28 px-2.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-xs">
+                      Hôm nay
                     </span>
                   </div>
 
-                  <div className="rounded-xl rounded-tl-xs border border-[#e5e3dd] bg-white p-3.5 text-xs leading-relaxed text-[#1c2220] shadow-2xs dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100 whitespace-pre-wrap">
-                    {uiDraft.welcomeMessage}
-                  </div>
-
-                  <div className="space-y-1 text-center text-[11px] font-medium text-white">
-                    <div
-                      className={`grid gap-1 ${
-                        uiDraft.mainMenuColumns === 1
-                          ? 'grid-cols-1'
-                          : uiDraft.mainMenuColumns === 3
-                            ? 'grid-cols-3'
-                            : 'grid-cols-2'
-                      }`}
-                    >
-                      {['Tài khoản AI', 'Giải trí', 'Phần mềm'].map(
-                        (c) => (
-                          <div
-                            key={c}
-                            className="truncate rounded-lg bg-[#24322e]/90 px-2 py-2"
-                          >
-                            {c}
-                          </div>
-                        ),
-                      )}
-                    </div>
-
-                    {uiDraft.showFeaturedOnMain && (
-                      <div className="truncate rounded-lg bg-[#24322e]/90 px-2.5 py-2">
-                        {`${uiDraft.featuredPrefix ? `${uiDraft.featuredPrefix} ` : ''}${uiDraft.productButtonTemplate
-                          .replace(/\{\{name\}\}/g, 'ChatGPT Plus')
-                          .replace(/\{\{price\}\}/g, '45,000đ')
-                          .replace(
-                            /\{\{stock\}\}/g,
-                            uiDraft.stockAvailableLabel.replace(
-                              /\{\{count\}\}/g,
-                              '12',
-                            ),
-                          )}`}
-                      </div>
-                    )}
-
-                    <div
-                      className={`space-y-1 rounded-lg transition ${
-                        studioTab === 'quick'
-                          ? 'ring-2 ring-primary-500/70 p-1 bg-primary-500/10'
-                          : ''
-                      }`}
-                    >
-                      {(uiDraft.showOrdersBtn || uiDraft.showWarrantyBtn) && (
-                        <div className="flex gap-1">
-                          {uiDraft.showOrdersBtn && (
-                            <div className="flex-1 truncate rounded-lg bg-[#24322e]/90 px-2 py-2">
-                              {uiDraft.ordersBtnLabel}
-                            </div>
-                          )}
-                          {uiDraft.showWarrantyBtn && (
-                            <div className="flex-1 truncate rounded-lg bg-[#24322e]/90 px-2 py-2">
-                              {uiDraft.warrantyBtnLabel}
-                            </div>
-                          )}
+                  {/* PREVIEW: MENU CHÍNH & QUICK ACTIONS */}
+                  {(studioTab === 'main' || studioTab === 'quick') && (
+                    <div className="space-y-2">
+                      {/* Outgoing /start bubble */}
+                      <div className="flex justify-end">
+                        <div className="inline-flex items-end gap-1.5 rounded-[14px] rounded-br-[4px] bg-[#effdde] px-3 py-1.5 text-[12px] text-[#1c2220] shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-[#2b5278] dark:text-white">
+                          <span className="font-medium">/start</span>
+                          <span className="text-[9.5px] text-[#4fae4e] dark:text-sky-200/80">
+                            04:00 ✓✓
+                          </span>
                         </div>
-                      )}
+                      </div>
 
-                      {uiDraft.customQuickButtons.length > 0 && (
-                        <div className="grid grid-cols-2 gap-1">
-                          {uiDraft.customQuickButtons.map((b, i) => (
-                            <div
-                              key={i}
-                              className="flex items-center justify-center gap-1 truncate rounded-lg bg-[#24322e]/90 px-2 py-2"
-                            >
-                              <span className="truncate">
-                                {b.label || 'Nút liên kết'}
-                              </span>
-                              <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-70" />
+                      {/* Incoming Bot bubble */}
+                      <div className="max-w-[96%] space-y-1.5">
+                        <div className="rounded-[15px] rounded-bl-[4px] bg-white px-3.5 py-2.5 text-[12px] leading-[1.48] text-[#1c2220] shadow-[0_1px_2px_rgba(0,0,0,0.09)] dark:bg-[#182533] dark:text-slate-100 whitespace-pre-wrap">
+                          {uiDraft.welcomeMessage}
+                          <div className="mt-1 text-right text-[9.5px] text-[#9aa3a0] dark:text-slate-400">
+                            04:00
+                          </div>
+                        </div>
+
+                        {/* Inline Keyboard (authentic full-width per row) */}
+                        <div className="space-y-[5px]">
+                          {chunkPreview(
+                            ['Tài khoản AI', 'Giải trí', 'Phần mềm'],
+                            uiDraft.mainMenuColumns,
+                          ).map((row, rIdx) => (
+                            <div key={rIdx} className="flex gap-[5px]">
+                              {row.map((c) => (
+                                <button
+                                  key={c}
+                                  type="button"
+                                  onClick={() => setStudioTab('category')}
+                                  className={TG_BTN_CLS}
+                                >
+                                  {c}
+                                </button>
+                              ))}
                             </div>
                           ))}
-                        </div>
-                      )}
 
-                      {(uiDraft.showRefreshBtn || uiDraft.showHomeBtn) && (
-                        <div className="flex gap-1">
+                          {uiDraft.showFeaturedOnMain && (
+                            <div className="flex">
+                              <button
+                                type="button"
+                                onClick={() => setStudioTab('detail')}
+                                className={TG_BTN_CLS}
+                              >
+                                {`${uiDraft.featuredPrefix ? `${uiDraft.featuredPrefix} ` : ''}${uiDraft.productButtonTemplate
+                                  .replace(/\{\{name\}\}/g, 'ChatGPT Plus')
+                                  .replace(/\{\{price\}\}/g, '45,000đ')
+                                  .replace(
+                                    /\{\{stock\}\}/g,
+                                    uiDraft.stockAvailableLabel.replace(
+                                      /\{\{count\}\}/g,
+                                      '12',
+                                    ),
+                                  )}`}
+                              </button>
+                            </div>
+                          )}
+
+                          <div
+                            className={`space-y-[5px] rounded-[11px] transition ${
+                              studioTab === 'quick'
+                                ? 'ring-2 ring-white/85 p-1 bg-white/15 backdrop-blur-xs'
+                                : ''
+                            }`}
+                          >
+                            {(uiDraft.showOrdersBtn ||
+                              uiDraft.showWarrantyBtn) && (
+                              <div className="flex gap-[5px]">
+                                {uiDraft.showOrdersBtn && (
+                                  <button type="button" className={TG_BTN_CLS}>
+                                    {uiDraft.ordersBtnLabel}
+                                  </button>
+                                )}
+                                {uiDraft.showWarrantyBtn && (
+                                  <button type="button" className={TG_BTN_CLS}>
+                                    {uiDraft.warrantyBtnLabel}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {uiDraft.customQuickButtons.length > 0 &&
+                              chunkPreview(uiDraft.customQuickButtons, 2).map(
+                                (row, rIdx) => (
+                                  <div key={rIdx} className="flex gap-[5px]">
+                                    {row.map((b, i) => (
+                                      <button
+                                        key={i}
+                                        type="button"
+                                        className={`${TG_BTN_CLS} inline-flex items-center justify-center gap-1`}
+                                      >
+                                        <span className="truncate">
+                                          {b.label || 'Nút liên kết'}
+                                        </span>
+                                        <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                                      </button>
+                                    ))}
+                                  </div>
+                                ),
+                              )}
+
+                            {(uiDraft.showRefreshBtn ||
+                              uiDraft.showHomeBtn) && (
+                              <div className="flex gap-[5px]">
+                                {uiDraft.showRefreshBtn && (
+                                  <button type="button" className={TG_BTN_CLS}>
+                                    {uiDraft.refreshBtnLabel}
+                                  </button>
+                                )}
+                                {uiDraft.showHomeBtn && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setStudioTab('main')}
+                                    className={TG_BTN_CLS}
+                                  >
+                                    {uiDraft.homeBtnLabel}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* PREVIEW: DANH MỤC */}
+                  {studioTab === 'category' && (
+                    <div className="max-w-[96%] space-y-1.5">
+                      <div className="rounded-[15px] rounded-bl-[4px] bg-white px-3.5 py-2.5 text-[12px] leading-[1.48] text-[#1c2220] shadow-[0_1px_2px_rgba(0,0,0,0.09)] dark:bg-[#182533] dark:text-slate-100 whitespace-pre-wrap">
+                        {uiDraft.categoryHeaderTemplate
+                          .replace(/\{\{icon\}\}/g, '')
+                          .replace(/\{\{name\}\}/g, 'Tài khoản AI')}
+                        <div className="mt-1 text-right text-[9.5px] text-[#9aa3a0] dark:text-slate-400">
+                          04:01
+                        </div>
+                      </div>
+
+                      <div className="space-y-[5px]">
+                        {chunkPreview(
+                          ['ChatGPT', 'Midjourney', 'Claude'],
+                          uiDraft.subCategoryColumns,
+                        ).map((row, rIdx) => (
+                          <div key={rIdx} className="flex gap-[5px]">
+                            {row.map((sub) => (
+                              <button
+                                key={sub}
+                                type="button"
+                                onClick={() => setStudioTab('product')}
+                                className={TG_BTN_CLS}
+                              >
+                                {sub}
+                              </button>
+                            ))}
+                          </div>
+                        ))}
+                        <div className="flex gap-[5px]">
+                          <button
+                            type="button"
+                            onClick={() => setStudioTab('main')}
+                            className={TG_BTN_CLS}
+                          >
+                            {uiDraft.backCategoryLabel}
+                          </button>
                           {uiDraft.showRefreshBtn && (
-                            <div className="flex-1 truncate rounded-lg bg-[#24322e]/90 px-2 py-2">
+                            <button type="button" className={TG_BTN_CLS}>
                               {uiDraft.refreshBtnLabel}
-                            </div>
+                            </button>
                           )}
-                          {uiDraft.showHomeBtn && (
-                            <div className="flex-1 truncate rounded-lg bg-[#24322e]/90 px-2 py-2">
-                              {uiDraft.homeBtnLabel}
-                            </div>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => setStudioTab('main')}
+                            className={TG_BTN_CLS}
+                          >
+                            {uiDraft.homeBtnLabel}
+                          </button>
                         </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* PREVIEW: DANH MỤC */}
-              {studioTab === 'category' && (
-                <div className="space-y-2.5">
-                  <div className="rounded-xl rounded-tl-xs border border-[#e5e3dd] bg-white p-3.5 text-xs leading-relaxed text-[#1c2220] shadow-2xs dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100 whitespace-pre-wrap">
-                    {uiDraft.categoryHeaderTemplate
-                      .replace(/\{\{icon\}\}/g, '')
-                      .replace(/\{\{name\}\}/g, 'Tài khoản AI')}
-                  </div>
-
-                  <div className="space-y-1 text-center text-[11px] font-medium text-white">
-                    <div
-                      className={`grid gap-1 ${
-                        uiDraft.subCategoryColumns === 1
-                          ? 'grid-cols-1'
-                          : uiDraft.subCategoryColumns === 3
-                            ? 'grid-cols-3'
-                            : 'grid-cols-2'
-                      }`}
-                    >
-                      {['ChatGPT', 'Midjourney', 'Claude'].map((sub) => (
-                        <div
-                          key={sub}
-                          className="truncate rounded-lg bg-[#24322e]/90 px-2 py-2"
-                        >
-                          {sub}
-                        </div>
-                      ))}
-                    </div>
-                    <div className="flex gap-1 pt-0.5">
-                      <div className="flex-1 truncate rounded-lg bg-[#24322e]/85 px-2 py-2">
-                        {uiDraft.backCategoryLabel}
-                      </div>
-                      {uiDraft.showRefreshBtn && (
-                        <div className="flex-1 truncate rounded-lg bg-[#24322e]/85 px-2 py-2">
-                          {uiDraft.refreshBtnLabel}
-                        </div>
-                      )}
-                      <div className="flex-1 truncate rounded-lg bg-[#24322e]/85 px-2 py-2">
-                        {uiDraft.homeBtnLabel}
                       </div>
                     </div>
-                  </div>
-                </div>
-              )}
+                  )}
 
-              {/* PREVIEW: SẢN PHẨM */}
-              {studioTab === 'product' && (
-                <div className="space-y-2.5">
-                  <div className="rounded-xl rounded-tl-xs border border-[#e5e3dd] bg-white p-3.5 text-xs leading-relaxed text-[#1c2220] shadow-2xs dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100 whitespace-pre-wrap">
-                    {uiDraft.categoryHeaderTemplate
-                      .replace(/\{\{icon\}\}/g, '')
-                      .replace(/\{\{name\}\}/g, 'ChatGPT')}
-                  </div>
+                  {/* PREVIEW: SẢN PHẨM */}
+                  {studioTab === 'product' && (
+                    <div className="max-w-[96%] space-y-1.5">
+                      <div className="rounded-[15px] rounded-bl-[4px] bg-white px-3.5 py-2.5 text-[12px] leading-[1.48] text-[#1c2220] shadow-[0_1px_2px_rgba(0,0,0,0.09)] dark:bg-[#182533] dark:text-slate-100 whitespace-pre-wrap">
+                        {uiDraft.categoryHeaderTemplate
+                          .replace(/\{\{icon\}\}/g, '')
+                          .replace(/\{\{name\}\}/g, 'ChatGPT')}
+                        <div className="mt-1 text-right text-[9.5px] text-[#9aa3a0] dark:text-slate-400">
+                          04:01
+                        </div>
+                      </div>
 
-                  <div className="space-y-1 text-center text-[11px] font-medium text-white">
-                    <div className="truncate rounded-lg bg-[#24322e]/90 px-2.5 py-2">
-                      {uiDraft.productButtonTemplate
-                        .replace(/\{\{name\}\}/g, 'ChatGPT Business BH2D')
-                        .replace(/\{\{price\}\}/g, '45,000đ')
-                        .replace(
-                          /\{\{stock\}\}/g,
-                          uiDraft.stockAvailableLabel.replace(
-                            /\{\{count\}\}/g,
-                            '18',
-                          ),
+                      <div className="space-y-[5px]">
+                        <div className="flex">
+                          <button
+                            type="button"
+                            onClick={() => setStudioTab('detail')}
+                            className={TG_BTN_CLS}
+                          >
+                            {uiDraft.productButtonTemplate
+                              .replace(/\{\{name\}\}/g, 'ChatGPT Business BH2D')
+                              .replace(/\{\{price\}\}/g, '45,000đ')
+                              .replace(
+                                /\{\{stock\}\}/g,
+                                uiDraft.stockAvailableLabel.replace(
+                                  /\{\{count\}\}/g,
+                                  '18',
+                                ),
+                              )}
+                          </button>
+                        </div>
+                        <div className="flex">
+                          <button
+                            type="button"
+                            onClick={() => setStudioTab('detail')}
+                            className={TG_BTN_CLS}
+                          >
+                            {uiDraft.productButtonTemplate
+                              .replace(/\{\{name\}\}/g, 'Tài liệu Prompt Pro')
+                              .replace(/\{\{price\}\}/g, '19,000đ')
+                              .replace(
+                                /\{\{stock\}\}/g,
+                                uiDraft.stockInfiniteLabel,
+                              )}
+                          </button>
+                        </div>
+                        {!uiDraft.hideOutOfStock && (
+                          <div className="flex">
+                            <button
+                              type="button"
+                              onClick={() => setStudioTab('detail')}
+                              className={`${TG_BTN_CLS} opacity-75`}
+                            >
+                              {uiDraft.productButtonTemplate
+                                .replace(/\{\{name\}\}/g, 'ChatGPT Team 1 Tháng')
+                                .replace(/\{\{price\}\}/g, '99,000đ')
+                                .replace(
+                                  /\{\{stock\}\}/g,
+                                  uiDraft.stockOutLabel,
+                                )}
+                            </button>
+                          </div>
                         )}
-                    </div>
-                    <div className="truncate rounded-lg bg-[#24322e]/90 px-2.5 py-2">
-                      {uiDraft.productButtonTemplate
-                        .replace(/\{\{name\}\}/g, 'Tài liệu Prompt Pro')
-                        .replace(/\{\{price\}\}/g, '19,000đ')
-                        .replace(/\{\{stock\}\}/g, uiDraft.stockInfiniteLabel)}
-                    </div>
-                    {!uiDraft.hideOutOfStock && (
-                      <div className="truncate rounded-lg bg-[#24322e]/65 px-2.5 py-2">
-                        {uiDraft.productButtonTemplate
-                          .replace(/\{\{name\}\}/g, 'ChatGPT Team 1 Tháng')
-                          .replace(/\{\{price\}\}/g, '99,000đ')
-                          .replace(/\{\{stock\}\}/g, uiDraft.stockOutLabel)}
-                      </div>
-                    )}
-                    <div className="flex gap-1 pt-0.5">
-                      <div className="flex-1 truncate rounded-lg bg-[#24322e]/85 px-2 py-2">
-                        {uiDraft.backCategoryLabel}
-                      </div>
-                      <div className="flex-1 truncate rounded-lg bg-[#24322e]/85 px-2 py-2">
-                        {uiDraft.homeBtnLabel}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* PREVIEW: CHI TIẾT SẢN PHẨM */}
-              {studioTab === 'detail' && (
-                <div className="space-y-2.5">
-                  <div className="rounded-xl rounded-tl-xs border border-[#e5e3dd] bg-white p-3.5 text-xs leading-relaxed text-[#1c2220] shadow-2xs dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100 whitespace-pre-wrap">
-                    {uiDraft.productDetailTemplate
-                      .replace(/\{\{name\}\}/g, 'ChatGPT Business BH2D')
-                      .replace(/\{\{price\}\}/g, '45,000đ')
-                      .replace(/\{\{stock\}\}/g, 'Còn 18')
-                      .replace(/\{\{warranty\}\}/g, 'BH2D (48h)')
-                      .replace(
-                        /\{\{description\}\}/g,
-                        'Tài khoản cấp riêng qua Gmail, giao tự động ngay sau khi thanh toán.',
-                      )}
-                  </div>
-
-                  <div className="space-y-1 text-center text-[11px] font-medium text-white">
-                    <div className="grid grid-cols-4 gap-1">
-                      {[1, 2, 3, 5].map((q) => (
-                        <div
-                          key={q}
-                          className="truncate rounded-lg bg-primary-600 px-1.5 py-2"
-                        >
-                          {`${uiDraft.buyButtonPrefix} ${q}`.trim()}
+                        <div className="flex gap-[5px]">
+                          <button
+                            type="button"
+                            onClick={() => setStudioTab('category')}
+                            className={TG_BTN_CLS}
+                          >
+                            {uiDraft.backCategoryLabel}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setStudioTab('main')}
+                            className={TG_BTN_CLS}
+                          >
+                            {uiDraft.homeBtnLabel}
+                          </button>
                         </div>
-                      ))}
-                    </div>
-                    <div className="truncate rounded-lg bg-[#24322e]/70 px-2 py-1.5 text-[10.5px]">
-                      (Khi hết hàng: {uiDraft.restockButtonLabel})
-                    </div>
-                    <div className="flex gap-1">
-                      <div className="flex-1 truncate rounded-lg bg-[#24322e]/85 px-2 py-2">
-                        {uiDraft.backCategoryLabel}
                       </div>
-                      {uiDraft.showRefreshBtn && (
-                        <div className="flex-1 truncate rounded-lg bg-[#24322e]/85 px-2 py-2">
-                          {uiDraft.refreshBtnLabel}
+                    </div>
+                  )}
+
+                  {/* PREVIEW: CHI TIẾT SẢN PHẨM */}
+                  {studioTab === 'detail' && (
+                    <div className="max-w-[96%] space-y-1.5">
+                      <div className="rounded-[15px] rounded-bl-[4px] bg-white px-3.5 py-2.5 text-[12px] leading-[1.48] text-[#1c2220] shadow-[0_1px_2px_rgba(0,0,0,0.09)] dark:bg-[#182533] dark:text-slate-100 whitespace-pre-wrap">
+                        {uiDraft.productDetailTemplate
+                          .replace(/\{\{name\}\}/g, 'ChatGPT Business BH2D')
+                          .replace(/\{\{price\}\}/g, '45,000đ')
+                          .replace(/\{\{stock\}\}/g, 'Còn 18')
+                          .replace(/\{\{warranty\}\}/g, 'BH2D (48h)')
+                          .replace(
+                            /\{\{description\}\}/g,
+                            'Tài khoản cấp riêng qua Gmail, giao tự động ngay sau khi thanh toán.',
+                          )}
+                        <div className="mt-1 text-right text-[9.5px] text-[#9aa3a0] dark:text-slate-400">
+                          04:02
                         </div>
-                      )}
-                      <div className="flex-1 truncate rounded-lg bg-[#24322e]/85 px-2 py-2">
-                        {uiDraft.homeBtnLabel}
+                      </div>
+
+                      <div className="space-y-[5px]">
+                        <div className="flex gap-[5px]">
+                          {[1, 2, 3, 5].map((q) => (
+                            <button
+                              key={q}
+                              type="button"
+                              className={TG_BTN_CLS}
+                            >
+                              {`${uiDraft.buyButtonPrefix} ${q}`.trim()}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex">
+                          <div className="flex-1 truncate rounded-[9px] bg-[#162721]/28 px-2.5 py-1.5 text-center text-[10.5px] font-medium text-white/90 backdrop-blur-sm">
+                            Khi hết hàng: {uiDraft.restockButtonLabel}
+                          </div>
+                        </div>
+                        <div className="flex gap-[5px]">
+                          <button
+                            type="button"
+                            onClick={() => setStudioTab('product')}
+                            className={TG_BTN_CLS}
+                          >
+                            {uiDraft.backCategoryLabel}
+                          </button>
+                          {uiDraft.showRefreshBtn && (
+                            <button type="button" className={TG_BTN_CLS}>
+                              {uiDraft.refreshBtnLabel}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setStudioTab('main')}
+                            className={TG_BTN_CLS}
+                          >
+                            {uiDraft.homeBtnLabel}
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  )}
                 </div>
-              )}
+              </div>
+
+              {/* Telegram Bottom Composer Mock Bar */}
+              <div className="flex items-center gap-2 border-t border-black/[0.06] bg-white px-3 py-2 dark:border-white/[0.06] dark:bg-[#17212b]">
+                <span className="rounded-full bg-[#229ED9]/12 px-2.5 py-1 text-[11px] font-semibold text-[#1884ba] dark:bg-[#229ED9]/20 dark:text-[#6bc4f0]">
+                  Menu
+                </span>
+                <span className="flex-1 text-xs text-[#9aa3a0] dark:text-slate-500">
+                  Nhắn tin cho bot...
+                </span>
+                <Paperclip className="h-3.5 w-3.5 text-[#8b9490]" />
+                <SendHorizontal className="h-3.5 w-3.5 text-[#229ED9]" />
+              </div>
             </div>
           </div>
         </div>
