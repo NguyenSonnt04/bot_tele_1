@@ -130,8 +130,67 @@ export class DashboardService {
         ? Math.round(monthRev.totalVnd / monthRev.ordersCount)
         : 0;
 
+    // 14-day daily revenue series (excluding POINTS)
+    const OFFSET_MS = 7 * 60 * 60 * 1000;
+    const fourteenDaysAgo = new Date(startOfToday.getTime() - 13 * 86400 * 1000);
+    const recentPaidOrders = await this.prisma.order.findMany({
+      where: {
+        botId,
+        status: { in: paidStatuses },
+        paymentMethod: { in: cashMethods },
+        paidAt: { gte: fourteenDaysAgo },
+      },
+      select: { paidAt: true, totalVnd: true },
+    });
+
+    const dayBuckets = new Map<string, { totalVnd: number; ordersCount: number }>();
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(startOfToday.getTime() - i * 86400 * 1000 + OFFSET_MS);
+      const key = `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      dayBuckets.set(key, { totalVnd: 0, ordersCount: 0 });
+    }
+    for (const o of recentPaidOrders) {
+      if (!o.paidAt) continue;
+      const d = new Date(o.paidAt.getTime() + OFFSET_MS);
+      const key = `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      const b = dayBuckets.get(key);
+      if (b) {
+        b.totalVnd += Number(o.totalVnd);
+        b.ordersCount += 1;
+      }
+    }
+
+    const dailyChart = Array.from(dayBuckets.entries()).map(([label, v]) => ({
+      label,
+      totalVnd: v.totalVnd,
+      ordersCount: v.ordersCount,
+    }));
+
+    const [botInfo, recentOrders] = await Promise.all([
+      this.prisma.bot.findUnique({
+        where: { id: botId },
+        select: { id: true, name: true, username: true, isActive: true },
+      }),
+      this.prisma.order.findMany({
+        where: { botId },
+        orderBy: { id: 'desc' },
+        take: 6,
+        select: {
+          id: true,
+          orderCode: true,
+          quantity: true,
+          totalVnd: true,
+          status: true,
+          createdAt: true,
+          productSnapshotJson: true,
+          botUser: { select: { username: true, firstName: true } },
+        },
+      }),
+    ]);
+
     return {
       botId,
+      bot: botInfo,
       timezone: 'Asia/Ho_Chi_Minh',
       revenue: {
         today: todayRev,
@@ -139,6 +198,8 @@ export class DashboardService {
         month: monthRev,
         averageOrderValueMonth,
       },
+      chart: dailyChart,
+      recentOrders,
       users: {
         today: usersToday,
         week: usersWeek,

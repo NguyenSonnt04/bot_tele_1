@@ -1,8 +1,17 @@
 import { FormEvent, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Play, Plus, Save, Square } from 'lucide-react';
+import { Bot, Play, Plus, Save, Settings2, Square } from 'lucide-react';
 import { BotUiConfig, DEFAULT_BOT_UI_CONFIG } from '@bot/shared';
 import { apiFetch } from '../lib/api';
+import {
+  BTN_PRIMARY,
+  BTN_SECONDARY,
+  INPUT_CLS,
+  NoticeBanner,
+  PageHeader,
+  SurfaceCard,
+  ToggleSwitch,
+} from '../components/ui';
 
 interface BotRecord {
   id: number;
@@ -29,7 +38,7 @@ export function BotsPage() {
   const [editingBot, setEditingBot] = useState<BotRecord | null>(null);
   const [uiDraft, setUiDraft] = useState<BotUiConfig>(DEFAULT_BOT_UI_CONFIG);
   const [editToken, setEditToken] = useState('');
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ msg: string; tone: 'info' | 'success' | 'error' } | null>(null);
 
   const { data: bots = [], isLoading } = useQuery({
     queryKey: ['bots'],
@@ -48,8 +57,10 @@ export function BotsPage() {
       setName('');
       setToken('');
       setUsername('');
-      setNotice('Đã thêm Bot mới thành công.');
+      setNotice({ msg: 'Đã thêm Bot mới và mã hóa Token thành công.', tone: 'success' });
     },
+    onError: (err) =>
+      setNotice({ msg: err instanceof Error ? err.message : 'Lỗi tạo Bot', tone: 'error' }),
   });
 
   const updateMutation = useMutation({
@@ -62,8 +73,10 @@ export function BotsPage() {
       qc.invalidateQueries({ queryKey: ['bots'] });
       setEditingBot(null);
       setEditToken('');
-      setNotice('Đã lưu cấu hình Bot.');
+      setNotice({ msg: 'Đã lưu cấu hình Giao diện Bot.', tone: 'success' });
     },
+    onError: (err) =>
+      setNotice({ msg: err instanceof Error ? err.message : 'Lỗi cập nhật', tone: 'error' }),
   });
 
   const pollingMutation = useMutation({
@@ -74,15 +87,19 @@ export function BotsPage() {
       ),
     onSuccess: (res, vars) => {
       qc.invalidateQueries({ queryKey: ['bots'] });
-      setNotice(
-        vars.action === 'start'
-          ? `Bot #${vars.id} (@${res.username ?? 'bot'}) đã bật polling nhận tin Telegram!`
-          : `Bot #${vars.id} đã dừng polling.`,
-      );
+      setNotice({
+        msg:
+          vars.action === 'start'
+            ? `Bot #${vars.id} (@${res.username ?? 'bot'}) đã bật Polling nhận tin Telegram!`
+            : `Bot #${vars.id} đã dừng Polling.`,
+        tone: 'success',
+      });
     },
-    onError: (err) => {
-      setNotice(err instanceof Error ? err.message : 'Lỗi kết nối Telegram');
-    },
+    onError: (err) =>
+      setNotice({
+        msg: err instanceof Error ? err.message : 'Lỗi kết nối Telegram (kiểm tra lại Bot Token)',
+        tone: 'error',
+      }),
   });
 
   const openEditor = (bot: BotRecord) => {
@@ -98,276 +115,314 @@ export function BotsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">
-            Quản lý Bots & Giao diện Bot
-          </h1>
-          <p className="text-sm text-slate-500">
-            Token bot được mã hóa AES-256-GCM. Bật Polling để chạy thử trực tiếp trên máy local.
-          </p>
-        </div>
-        <button
-          onClick={() => setShowCreate((v) => !v)}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          Thêm Bot mới
-        </button>
-      </div>
+      <PageHeader
+        title="Quản lý Bots & Giao diện Bot"
+        subtitle="Mỗi Bot được cô lập dữ liệu độc lập theo bot_id, mã hóa Token AES-256-GCM và xem trước trực tiếp bố cục Telegram."
+        actions={
+          <button onClick={() => setShowCreate((v) => !v)} className={BTN_PRIMARY}>
+            <Plus className="h-4 w-4" />
+            Thêm Bot mới
+          </button>
+        }
+      />
 
       {notice && (
-        <div className="p-3 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-sm flex justify-between">
-          <span>{notice}</span>
-          <button
-            onClick={() => setNotice(null)}
-            className="text-xs underline cursor-pointer"
-          >
-            Đóng
-          </button>
-        </div>
+        <NoticeBanner
+          message={notice.msg}
+          tone={notice.tone}
+          onClose={() => setNotice(null)}
+        />
       )}
 
       {showCreate && (
-        <form
-          onSubmit={handleCreate}
-          className="bg-white rounded-xl border border-slate-200 p-5 grid grid-cols-1 md:grid-cols-3 gap-4"
-        >
-          <div>
-            <label className="text-xs font-medium text-slate-600">Tên cửa hàng / Bot *</label>
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Ví dụ: Nexora Hub Store"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-medium text-slate-600">Telegram Bot Token (@BotFather) *</label>
-            <input
-              required
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="123456:ABC-DEF..."
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-medium text-slate-600">Username (tùy chọn)</label>
-            <input
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="my_shop_bot"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div className="md:col-span-3 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowCreate(false)}
-              className="px-4 py-2 rounded-lg border border-slate-300 text-sm cursor-pointer"
-            >
-              Huỷ
-            </button>
-            <button
-              type="submit"
-              disabled={createMutation.isPending}
-              className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium cursor-pointer"
-            >
-              Lưu Bot
-            </button>
-          </div>
-        </form>
+        <SurfaceCard className="p-5">
+          <h2 className="mb-4 text-sm font-bold text-slate-900 dark:text-white">
+            Kết nối Bot Telegram mới
+          </h2>
+          <form onSubmit={handleCreate} className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Tên cửa hàng / Bot *
+              </label>
+              <input
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="VD: Nexora Hub Store"
+                className={INPUT_CLS}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Telegram Bot Token (@BotFather) *
+              </label>
+              <input
+                required
+                type="password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="123456:ABC-DEF..."
+                className={INPUT_CLS}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Username (tùy chọn)
+              </label>
+              <input
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="nexora_shop_bot"
+                className={INPUT_CLS}
+              />
+            </div>
+            <div className="flex justify-end gap-2 md:col-span-3">
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                className={BTN_SECONDARY}
+              >
+                Huỷ
+              </button>
+              <button
+                type="submit"
+                disabled={createMutation.isPending}
+                className={BTN_PRIMARY}
+              >
+                Lưu Bot
+              </button>
+            </div>
+          </form>
+        </SurfaceCard>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {isLoading ? (
-          <div className="text-sm text-slate-500">Đang tải danh sách bot...</div>
+          <SurfaceCard className="h-44 animate-pulse p-5" />
         ) : (
           bots.map((bot) => (
-            <div
-              key={bot.id}
-              className="bg-white rounded-xl border border-slate-200 p-5 space-y-4"
-            >
+            <SurfaceCard key={bot.id} className="p-5 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
-                    <Bot className="w-5 h-5" />
+                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-500/15 dark:text-primary-400">
+                    <Bot className="h-5 w-5" />
                   </div>
                   <div>
-                    <div className="font-semibold text-slate-900">
+                    <div className="font-bold text-slate-900 dark:text-white">
                       #{bot.id} · {bot.name}
                     </div>
-                    <div className="text-xs text-slate-500">
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
                       {bot.username ? `@${bot.username}` : 'Chưa đồng bộ username'}
                     </div>
                   </div>
                 </div>
-                <button
-                  onClick={() =>
+                <ToggleSwitch
+                  checked={bot.isActive}
+                  label="Bật/tắt Bot"
+                  onChange={() =>
                     updateMutation.mutate({
                       id: bot.id,
                       body: { isActive: !bot.isActive },
                     })
                   }
-                  className={`px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                    bot.isActive
-                      ? 'bg-emerald-100 text-emerald-700'
-                      : 'bg-slate-200 text-slate-600'
-                  }`}
-                >
-                  {bot.isActive ? 'Đang bật' : 'Đang tắt'}
-                </button>
+                />
               </div>
 
-              <div className="grid grid-cols-4 gap-2 text-center bg-slate-50 rounded-lg p-2.5 text-xs">
-                <div>
-                  <div className="font-bold text-slate-900">{bot._count?.categories ?? 0}</div>
-                  <div className="text-slate-500">Danh mục</div>
-                </div>
-                <div>
-                  <div className="font-bold text-slate-900">{bot._count?.products ?? 0}</div>
-                  <div className="text-slate-500">Sản phẩm</div>
-                </div>
-                <div>
-                  <div className="font-bold text-slate-900">{bot._count?.botUsers ?? 0}</div>
-                  <div className="text-slate-500">Users</div>
-                </div>
-                <div>
-                  <div className="font-bold text-slate-900">{bot._count?.orders ?? 0}</div>
-                  <div className="text-slate-500">Đơn hàng</div>
-                </div>
+              <div className="grid grid-cols-4 gap-2 rounded-xl bg-slate-50 p-3 text-center text-xs dark:bg-white/[0.03]">
+                {[
+                  { label: 'Danh mục', val: bot._count?.categories ?? 0 },
+                  { label: 'Sản phẩm', val: bot._count?.products ?? 0 },
+                  { label: 'Users', val: bot._count?.botUsers ?? 0 },
+                  { label: 'Đơn hàng', val: bot._count?.orders ?? 0 },
+                ].map((s) => (
+                  <div key={s.label}>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white">
+                      {s.val}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {s.label}
+                    </div>
+                  </div>
+                ))}
               </div>
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   onClick={() => openEditor(bot)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
                 >
-                  Sửa giao diện & Token
+                  <Settings2 className="h-3.5 w-3.5" />
+                  Giao diện & Token
                 </button>
                 <button
                   onClick={() => pollingMutation.mutate({ id: bot.id, action: 'start' })}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-600 cursor-pointer"
                 >
-                  <Play className="w-3.5 h-3.5" />
-                  Bật Polling (Dev)
+                  <Play className="h-3.5 w-3.5" />
+                  Bật Polling (Local)
                 </button>
                 <button
                   onClick={() => pollingMutation.mutate({ id: bot.id, action: 'stop' })}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-200 dark:bg-white/[0.06] dark:text-slate-300 cursor-pointer"
                 >
-                  <Square className="w-3.5 h-3.5" />
+                  <Square className="h-3.5 w-3.5" />
                   Dừng
                 </button>
               </div>
-            </div>
+            </SurfaceCard>
           ))
         )}
       </div>
 
+      {/* Live Telegram UI Editor + Preview */}
       {editingBot && (
-        <div className="bg-white rounded-xl border border-indigo-200 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-semibold text-slate-900">
-              Cấu hình Giao diện Bot: {editingBot.name}
-            </h2>
+        <SurfaceCard className="overflow-hidden border-primary-200 dark:border-primary-500/30">
+          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-white/[0.07]">
+            <div>
+              <h2 className="font-bold text-slate-900 dark:text-white">
+                Giao diện Bot: {editingBot.name}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Tuỳ chỉnh văn bản lời chào /start, hướng dẫn và mẫu trả tài khoản
+              </p>
+            </div>
             <button
               onClick={() => setEditingBot(null)}
-              className="text-xs text-slate-500 underline cursor-pointer"
+              className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
             >
               Đóng
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="text-xs font-medium text-slate-600">
-                Lời chào đầu menu (/start)
-              </label>
-              <textarea
-                rows={3}
-                value={uiDraft.welcomeMessage}
-                onChange={(e) =>
-                  setUiDraft({ ...uiDraft, welcomeMessage: e.target.value })
-                }
-                className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-sm"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-slate-600">
-                Hướng dẫn thanh toán (hiển thị khi tạo đơn)
-              </label>
-              <textarea
-                rows={3}
-                value={uiDraft.paymentGuide}
-                onChange={(e) =>
-                  setUiDraft({ ...uiDraft, paymentGuide: e.target.value })
-                }
-                className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-sm"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-slate-600">
-                Mẫu tin trả tài khoản ({'{{orderCode}}, {{productName}}, {{warrantyInfo}}, {{credentials}}'})
-              </label>
-              <textarea
-                rows={4}
-                value={uiDraft.deliveryTemplate}
-                onChange={(e) =>
-                  setUiDraft({ ...uiDraft, deliveryTemplate: e.target.value })
-                }
-                className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-sm font-mono text-xs"
-              />
-            </div>
-            <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-6 p-5 xl:grid-cols-12">
+            {/* Form fields */}
+            <div className="space-y-4 xl:col-span-7">
               <div>
-                <label className="text-xs font-medium text-slate-600">
-                  Thông tin liên hệ hỗ trợ / bảo hành
+                <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Lời dẫn đầu menu (/start)
                 </label>
-                <input
-                  value={uiDraft.supportContact}
+                <textarea
+                  rows={3}
+                  value={uiDraft.welcomeMessage}
                   onChange={(e) =>
-                    setUiDraft({ ...uiDraft, supportContact: e.target.value })
+                    setUiDraft({ ...uiDraft, welcomeMessage: e.target.value })
                   }
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className={INPUT_CLS}
                 />
               </div>
+
               <div>
-                <label className="text-xs font-medium text-slate-600">
-                  Đổi Bot Token mới (để trống nếu giữ nguyên)
+                <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Hướng dẫn thanh toán (hiện khi tạo đơn)
                 </label>
-                <input
-                  type="password"
-                  value={editToken}
-                  onChange={(e) => setEditToken(e.target.value)}
-                  placeholder="Nhập token mới từ @BotFather nếu cần xoay token"
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                <textarea
+                  rows={2}
+                  value={uiDraft.paymentGuide}
+                  onChange={(e) =>
+                    setUiDraft({ ...uiDraft, paymentGuide: e.target.value })
+                  }
+                  className={INPUT_CLS}
                 />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Mẫu tin trả tài khoản ({'{{orderCode}}, {{productName}}, {{warrantyInfo}}, {{credentials}}'})
+                </label>
+                <textarea
+                  rows={4}
+                  value={uiDraft.deliveryTemplate}
+                  onChange={(e) =>
+                    setUiDraft({ ...uiDraft, deliveryTemplate: e.target.value })
+                  }
+                  className={`${INPUT_CLS} font-mono text-xs`}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Liên hệ hỗ trợ / bảo hành
+                  </label>
+                  <input
+                    value={uiDraft.supportContact}
+                    onChange={(e) =>
+                      setUiDraft({ ...uiDraft, supportContact: e.target.value })
+                    }
+                    className={INPUT_CLS}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Xoay Bot Token mới (để trống nếu giữ nguyên)
+                  </label>
+                  <input
+                    type="password"
+                    value={editToken}
+                    onChange={(e) => setEditToken(e.target.value)}
+                    placeholder="Dán token mới từ @BotFather"
+                    className={INPUT_CLS}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button
+                  onClick={() =>
+                    updateMutation.mutate({
+                      id: editingBot.id,
+                      body: {
+                        uiConfigJson: uiDraft,
+                        ...(editToken.trim() ? { token: editToken.trim() } : {}),
+                      },
+                    })
+                  }
+                  className={BTN_PRIMARY}
+                >
+                  <Save className="h-4 w-4" />
+                  Lưu cấu hình Bot
+                </button>
+              </div>
+            </div>
+
+            {/* Live Telegram Preview Canvas */}
+            <div className="xl:col-span-5">
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Xem trước khung chat Telegram
+              </div>
+              <div className="telegram-preview-canvas rounded-2xl border border-slate-200 p-4 dark:border-white/10">
+                <div className="max-w-sm space-y-2">
+                  <div className="rounded-2xl rounded-tl-sm bg-white p-3.5 text-xs leading-relaxed text-slate-800 shadow-sm dark:bg-[#182234] dark:text-slate-100 whitespace-pre-wrap">
+                    {uiDraft.welcomeMessage}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 text-center text-[11px] font-medium text-white">
+                    <div className="rounded-lg bg-slate-800/75 py-2 backdrop-blur">
+                      🤖 ChatGPT
+                    </div>
+                    <div className="rounded-lg bg-slate-800/75 py-2 backdrop-blur">
+                      🛠️ Công cụ AI
+                    </div>
+                    <div className="col-span-2 rounded-lg bg-slate-800/75 py-2 backdrop-blur">
+                      ⭐ ChatGPT Business 45,000đ (Còn 5)
+                    </div>
+                    <div className="rounded-lg bg-slate-800/75 py-2 backdrop-blur">
+                      📦 Đơn của tôi
+                    </div>
+                    <div className="rounded-lg bg-slate-800/75 py-2 backdrop-blur">
+                      🛠 Bảo hành
+                    </div>
+                    <div className="rounded-lg bg-slate-800/75 py-2 backdrop-blur">
+                      🔄 Làm mới
+                    </div>
+                    <div className="rounded-lg bg-slate-800/75 py-2 backdrop-blur">
+                      🏠 Menu chính
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-
-          <div className="flex justify-end">
-            <button
-              onClick={() =>
-                updateMutation.mutate({
-                  id: editingBot.id,
-                  body: {
-                    uiConfigJson: uiDraft,
-                    ...(editToken.trim() ? { token: editToken.trim() } : {}),
-                  },
-                })
-              }
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium cursor-pointer"
-            >
-              <Save className="w-4 h-4" />
-              Lưu cấu hình
-            </button>
-          </div>
-        </div>
+        </SurfaceCard>
       )}
     </div>
   );

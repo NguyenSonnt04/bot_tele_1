@@ -16,8 +16,18 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowUpDown, GripVertical, Plus, Trash2 } from 'lucide-react';
+import { ArrowUpDown, GripVertical, Package, Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import {
+  BTN_PRIMARY,
+  BTN_SECONDARY,
+  INPUT_CLS,
+  NoticeBanner,
+  PageHeader,
+  SELECT_CLS,
+  SurfaceCard,
+  ToggleSwitch,
+} from '../components/ui';
 
 interface CategoryItem {
   id: number;
@@ -56,62 +66,86 @@ function SortableCategoryRow({
   };
 
   return (
-    <tr ref={setNodeRef} style={style} className="border-t border-slate-100 hover:bg-slate-50">
-      <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
+    <tr
+      ref={setNodeRef}
+      style={style}
+      className="border-t border-slate-100 transition hover:bg-slate-50/80 dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
+    >
+      <td className="px-4 py-3.5 text-xs font-mono text-slate-500 whitespace-nowrap">
         <div className="flex items-center gap-2">
           {sortMode && (
             <button
               {...attributes}
               {...listeners}
-              className="text-slate-400 hover:text-slate-700 cursor-grab"
+              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-grab dark:hover:bg-white/10"
               title="Kéo thả sắp xếp"
             >
-              <GripVertical className="w-4 h-4" />
+              <GripVertical className="h-4 w-4" />
             </button>
           )}
           #{cat.id}
         </div>
       </td>
-      <td className="px-4 py-3 text-sm font-medium text-slate-900">
-        <span className="mr-2">{cat.iconEmoji || '📁'}</span>
-        {cat.name}
+      <td className="px-4 py-3.5">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-base dark:bg-white/[0.06]">
+            {cat.iconEmoji || '📁'}
+          </span>
+          <div>
+            <div className="text-sm font-semibold text-slate-900 dark:text-white">
+              {cat.name}
+            </div>
+            {cat.parent && (
+              <div className="text-[11px] text-slate-400">
+                Thuộc: {cat.parent.name}
+              </div>
+            )}
+          </div>
+        </div>
       </td>
-      <td className="px-4 py-3 text-xs text-slate-500">
-        {cat.parent ? cat.parent.name : '—'}
+      <td className="px-4 py-3.5 text-xs text-slate-500 dark:text-slate-400">
+        {cat.parent ? (
+          <span className="rounded-lg bg-slate-100 px-2 py-1 font-medium text-slate-700 dark:bg-white/[0.06] dark:text-slate-300">
+            {cat.parent.name}
+          </span>
+        ) : (
+          '—'
+        )}
       </td>
-      <td className="px-4 py-3 text-xs text-slate-600">{cat.sortOrder}</td>
-      <td className="px-4 py-3">
-        <button
-          onClick={() => onToggle(cat)}
-          className={`px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-            cat.isActive
-              ? 'bg-emerald-100 text-emerald-700'
-              : 'bg-slate-200 text-slate-600'
-          }`}
-        >
-          {cat.isActive ? 'Bật' : 'Tắt'}
-        </button>
+      <td className="px-4 py-3.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+        {cat.sortOrder}
       </td>
-      <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-        <Link
-          to={`/admin/products?bot_id=${botId}&category_id=${cat.id}`}
-          className="px-2.5 py-1 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs font-medium"
-        >
-          Sản phẩm ({cat._count?.products ?? 0})
-        </Link>
-        <button
-          onClick={() => onEdit(cat)}
-          className="px-2.5 py-1 rounded-md border border-slate-300 hover:bg-slate-100 text-xs cursor-pointer"
-        >
-          Sửa
-        </button>
-        <button
-          onClick={() => onDelete(cat)}
-          className="px-2 py-1 rounded-md text-red-600 hover:bg-red-50 text-xs cursor-pointer"
-          title="Xoá danh mục"
-        >
-          <Trash2 className="w-3.5 h-3.5 inline" />
-        </button>
+      <td className="px-4 py-3.5">
+        <ToggleSwitch
+          checked={cat.isActive}
+          label={`Bật/tắt ${cat.name}`}
+          onChange={() => onToggle(cat)}
+        />
+      </td>
+      <td className="px-4 py-3.5 text-right whitespace-nowrap">
+        <div className="inline-flex items-center gap-1.5">
+          <Link
+            to={`/admin/products?bot_id=${botId}&category_id=${cat.id}`}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary-50 px-2.5 py-1.5 text-xs font-semibold text-primary-600 transition hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300"
+          >
+            <Package className="h-3.5 w-3.5" />
+            Sản phẩm ({cat._count?.products ?? 0})
+          </Link>
+          <button
+            onClick={() => onEdit(cat)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-white/10 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            Sửa
+          </button>
+          <button
+            onClick={() => onDelete(cat)}
+            className="rounded-lg p-1.5 text-red-500 transition hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+            title="Xoá danh mục"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
       </td>
     </tr>
   );
@@ -130,7 +164,7 @@ export function CategoriesPage() {
   const [iconEmoji, setIconEmoji] = useState('📁');
   const [parentId, setParentId] = useState('');
   const [sortOrder, setSortOrder] = useState('0');
-  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ msg: string; tone: 'error' | 'success' } | null>(null);
 
   const sensors = useSensors(useSensor(PointerSensor));
 
@@ -167,8 +201,10 @@ export function CategoriesPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['categories', botId] });
       resetForm();
+      setNotice({ msg: 'Đã lưu danh mục thành công.', tone: 'success' });
     },
-    onError: (err) => setError(err instanceof Error ? err.message : 'Lỗi lưu'),
+    onError: (err) =>
+      setNotice({ msg: err instanceof Error ? err.message : 'Lỗi lưu', tone: 'error' }),
   });
 
   const toggleMutation = useMutation({
@@ -183,8 +219,12 @@ export function CategoriesPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) =>
       apiFetch(`/admin/categories/${id}`, { method: 'DELETE' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['categories', botId] }),
-    onError: (err) => setError(err instanceof Error ? err.message : 'Không thể xoá'),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['categories', botId] });
+      setNotice({ msg: 'Đã xoá danh mục.', tone: 'success' });
+    },
+    onError: (err) =>
+      setNotice({ msg: err instanceof Error ? err.message : 'Không thể xoá', tone: 'error' }),
   });
 
   const reorderMutation = useMutation({
@@ -197,6 +237,7 @@ export function CategoriesPage() {
       qc.invalidateQueries({ queryKey: ['categories', botId] });
       setSortMode(false);
       setLocalOrder(null);
+      setNotice({ msg: 'Đã lưu thứ tự hiển thị mới.', tone: 'success' });
     },
   });
 
@@ -207,7 +248,6 @@ export function CategoriesPage() {
     setIconEmoji('📁');
     setParentId('');
     setSortOrder('0');
-    setError(null);
   };
 
   const startEdit = (cat: CategoryItem) => {
@@ -217,7 +257,6 @@ export function CategoriesPage() {
     setParentId(cat.parentId ? String(cat.parentId) : '');
     setSortOrder(String(cat.sortOrder));
     setShowForm(true);
-    setError(null);
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -234,193 +273,204 @@ export function CategoriesPage() {
   };
 
   if (!botId) {
-    return <div className="text-sm text-slate-500">Chọn Bot để xem Danh mục.</div>;
+    return (
+      <SurfaceCard className="p-8 text-center text-sm text-slate-500">
+        Chọn Bot để quản lý Danh mục.
+      </SurfaceCard>
+    );
   }
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">Quản lý Danh mục</h1>
-          <p className="text-sm text-slate-500">
-            Hỗ trợ danh mục 2 cấp (Cha → Con), bật/tắt tức thì trên menu Bot.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {sortMode ? (
-            <>
+      <PageHeader
+        title="Quản lý Danh mục"
+        subtitle="Danh mục cấp 1 hiện dạng lưới 2–3 cột trên menu chính Bot, hỗ trợ kéo thả thứ tự và bật/tắt tức thì."
+        actions={
+          <>
+            {sortMode ? (
+              <>
+                <button
+                  onClick={() => {
+                    setSortMode(false);
+                    setLocalOrder(null);
+                  }}
+                  className={BTN_SECONDARY}
+                >
+                  Huỷ sắp xếp
+                </button>
+                <button
+                  onClick={() => reorderMutation.mutate(displayList.map((c) => c.id))}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-600 cursor-pointer"
+                >
+                  Lưu thứ tự
+                </button>
+              </>
+            ) : (
               <button
                 onClick={() => {
-                  setSortMode(false);
-                  setLocalOrder(null);
+                  setLocalOrder(categories);
+                  setSortMode(true);
                 }}
-                className="px-3 py-2 rounded-lg border border-slate-300 text-sm cursor-pointer"
+                className={BTN_SECONDARY}
               >
-                Huỷ sắp xếp
+                <ArrowUpDown className="h-4 w-4" />
+                Sắp xếp thứ tự
               </button>
-              <button
-                onClick={() =>
-                  reorderMutation.mutate(displayList.map((c) => c.id))
-                }
-                className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium cursor-pointer"
-              >
-                Lưu thứ tự
-              </button>
-            </>
-          ) : (
+            )}
             <button
               onClick={() => {
-                setLocalOrder(categories);
-                setSortMode(true);
+                resetForm();
+                setShowForm(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm cursor-pointer"
+              className={BTN_PRIMARY}
             >
-              <ArrowUpDown className="w-4 h-4" />
-              Sắp xếp thứ tự
+              <Plus className="h-4 w-4" />
+              Thêm danh mục
             </button>
-          )}
-          <button
-            onClick={() => {
-              resetForm();
-              setShowForm(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Thêm danh mục
-          </button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
-      {error && (
-        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
-          {error}
-        </div>
+      {notice && (
+        <NoticeBanner
+          message={notice.msg}
+          tone={notice.tone}
+          onClose={() => setNotice(null)}
+        />
       )}
 
       {showForm && (
-        <form
-          onSubmit={handleSubmit}
-          className="bg-white rounded-xl border border-slate-200 p-5 grid grid-cols-1 md:grid-cols-4 gap-4"
-        >
-          <div>
-            <label className="text-xs font-medium text-slate-600">Icon nút</label>
-            <input
-              value={iconEmoji}
-              onChange={(e) => setIconEmoji(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-medium text-slate-600">Tên danh mục *</label>
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-medium text-slate-600">Danh mục cha</label>
-            <select
-              value={parentId}
-              onChange={(e) => setParentId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-            >
-              <option value="">— Cấp 1 (Gốc) —</option>
-              {rootCategories
-                .filter((c) => c.id !== editingId)
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.iconEmoji} {c.name}
-                  </option>
-                ))}
-            </select>
-          </div>
-          <div>
-            <label className="text-xs font-medium text-slate-600">Thứ tự</label>
-            <input
-              type="number"
-              value={sortOrder}
-              onChange={(e) => setSortOrder(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div className="md:col-span-4 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={resetForm}
-              className="px-4 py-2 rounded-lg border border-slate-300 text-sm cursor-pointer"
-            >
-              Huỷ
-            </button>
-            <button
-              type="submit"
-              disabled={saveMutation.isPending}
-              className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium cursor-pointer"
-            >
-              {editingId ? 'Cập nhật' : 'Tạo danh mục'}
-            </button>
-          </div>
-        </form>
+        <SurfaceCard className="p-5 border-primary-200 dark:border-primary-500/30">
+          <form
+            onSubmit={handleSubmit}
+            className="grid grid-cols-1 gap-4 md:grid-cols-4"
+          >
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Icon nút
+              </label>
+              <input
+                value={iconEmoji}
+                onChange={(e) => setIconEmoji(e.target.value)}
+                className={INPUT_CLS}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Tên danh mục *
+              </label>
+              <input
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="VD: ChatGPT"
+                className={INPUT_CLS}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Danh mục cha
+              </label>
+              <select
+                value={parentId}
+                onChange={(e) => setParentId(e.target.value)}
+                className={`${SELECT_CLS} w-full`}
+              >
+                <option value="">— Cấp 1 (Gốc) —</option>
+                {rootCategories
+                  .filter((c) => c.id !== editingId)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.iconEmoji} {c.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Thứ tự sắp xếp
+              </label>
+              <input
+                type="number"
+                value={sortOrder}
+                onChange={(e) => setSortOrder(e.target.value)}
+                className={INPUT_CLS}
+              />
+            </div>
+            <div className="flex justify-end gap-2 md:col-span-4">
+              <button type="button" onClick={resetForm} className={BTN_SECONDARY}>
+                Huỷ
+              </button>
+              <button
+                type="submit"
+                disabled={saveMutation.isPending}
+                className={BTN_PRIMARY}
+              >
+                {editingId ? 'Cập nhật' : 'Tạo danh mục'}
+              </button>
+            </div>
+          </form>
+        </SurfaceCard>
       )}
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-        <DndContext
-          sensors={sensors}
-          collisionDetection={closestCenter}
-          onDragEnd={handleDragEnd}
-        >
-          <table className="w-full text-left">
-            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-4 py-3">ID</th>
-                <th className="px-4 py-3">Tên danh mục</th>
-                <th className="px-4 py-3">Danh mục cha</th>
-                <th className="px-4 py-3">Thứ tự</th>
-                <th className="px-4 py-3">Trạng thái</th>
-                <th className="px-4 py-3 text-right">Thao tác</th>
-              </tr>
-            </thead>
-            <tbody>
-              {isLoading ? (
+      <SurfaceCard className="overflow-hidden">
+        <div className="overflow-x-auto">
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            onDragEnd={handleDragEnd}
+          >
+            <table className="w-full text-left">
+              <thead className="bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:bg-white/[0.03] dark:text-slate-400">
                 <tr>
-                  <td colSpan={6} className="px-4 py-6 text-center text-sm text-slate-500">
-                    Đang tải...
-                  </td>
+                  <th className="px-4 py-3.5">ID</th>
+                  <th className="px-4 py-3.5">Tên danh mục</th>
+                  <th className="px-4 py-3.5">Danh mục cha</th>
+                  <th className="px-4 py-3.5">Thứ tự</th>
+                  <th className="px-4 py-3.5">Trạng thái</th>
+                  <th className="px-4 py-3.5 text-right">Thao tác</th>
                 </tr>
-              ) : displayList.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-4 py-6 text-center text-sm text-slate-500">
-                    Chưa có danh mục nào.
-                  </td>
-                </tr>
-              ) : (
-                <SortableContext
-                  items={displayList.map((c) => c.id)}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {displayList.map((cat) => (
-                    <SortableCategoryRow
-                      key={cat.id}
-                      cat={cat}
-                      botId={botId}
-                      sortMode={sortMode}
-                      onToggle={(c) => toggleMutation.mutate(c)}
-                      onEdit={startEdit}
-                      onDelete={(c) => {
-                        if (window.confirm(`Xoá danh mục "${c.name}"?`)) {
-                          deleteMutation.mutate(c.id);
-                        }
-                      }}
-                    />
-                  ))}
-                </SortableContext>
-              )}
-            </tbody>
-          </table>
-        </DndContext>
-      </div>
+              </thead>
+              <tbody>
+                {isLoading ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-400">
+                      Đang tải danh mục...
+                    </td>
+                  </tr>
+                ) : displayList.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-400">
+                      Chưa có danh mục nào. Bấm «Thêm danh mục» để bắt đầu.
+                    </td>
+                  </tr>
+                ) : (
+                  <SortableContext
+                    items={displayList.map((c) => c.id)}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    {displayList.map((cat) => (
+                      <SortableCategoryRow
+                        key={cat.id}
+                        cat={cat}
+                        botId={botId}
+                        sortMode={sortMode}
+                        onToggle={(c) => toggleMutation.mutate(c)}
+                        onEdit={startEdit}
+                        onDelete={(c) => {
+                          if (window.confirm(`Xoá danh mục "${c.name}"?`)) {
+                            deleteMutation.mutate(c.id);
+                          }
+                        }}
+                      />
+                    ))}
+                  </SortableContext>
+                )}
+              </tbody>
+            </table>
+          </DndContext>
+        </div>
+      </SurfaceCard>
     </div>
   );
 }

@@ -1,9 +1,18 @@
 import { FormEvent, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Plus, XCircle } from 'lucide-react';
+import { CheckCircle2, Plus, Search, XCircle } from 'lucide-react';
 import { OrderStatus, formatVnd } from '@bot/shared';
 import { apiFetch } from '../lib/api';
+import {
+  BTN_PRIMARY,
+  BTN_SECONDARY,
+  INPUT_CLS,
+  NoticeBanner,
+  PageHeader,
+  SELECT_CLS,
+  SurfaceCard,
+} from '../components/ui';
 
 interface OrderListItem {
   id: number;
@@ -27,28 +36,50 @@ interface OrdersResponse {
   items: OrderListItem[];
 }
 
-const ORDER_STATUS_STYLE: Record<OrderStatus, string> = {
-  PENDING_PAYMENT: 'bg-amber-100 text-amber-800',
-  PAID: 'bg-blue-100 text-blue-800',
-  DELIVERED: 'bg-emerald-100 text-emerald-800',
-  EXPIRED: 'bg-slate-200 text-slate-600',
-  CANCELLED: 'bg-slate-200 text-slate-600',
-  EXCEPTION: 'bg-red-100 text-red-700',
-  REFUNDED: 'bg-rose-100 text-rose-700',
+const ORDER_PILL: Record<OrderStatus, { label: string; cls: string }> = {
+  PENDING_PAYMENT: {
+    label: 'Chờ thanh toán',
+    cls: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
+  },
+  PAID: {
+    label: 'Đã thanh toán',
+    cls: 'bg-primary-50 text-primary-600 dark:bg-primary-500/15 dark:text-primary-300',
+  },
+  DELIVERED: {
+    label: 'Đã giao',
+    cls: 'bg-[#e8f7ef] text-[#24945f] dark:bg-emerald-500/15 dark:text-emerald-400',
+  },
+  EXPIRED: {
+    label: 'Hết hạn',
+    cls: 'bg-[#f3f4f6] text-[#6d7878] dark:bg-white/[0.08] dark:text-slate-400',
+  },
+  CANCELLED: {
+    label: 'Đã huỷ',
+    cls: 'bg-[#f3f4f6] text-[#6d7878] dark:bg-white/[0.08] dark:text-slate-400',
+  },
+  EXCEPTION: {
+    label: 'Ngoại lệ',
+    cls: 'bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-400',
+  },
+  REFUNDED: {
+    label: 'Đã hoàn',
+    cls: 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400',
+  },
 };
 
 export function OrdersPage() {
   const [searchParams] = useSearchParams();
   const botId = searchParams.get('bot_id') ?? '';
+  const initialStatus = searchParams.get('status') ?? '';
   const qc = useQueryClient();
 
-  const [statusFilter, setStatusFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [search, setSearch] = useState('');
   const [showTestModal, setShowTestModal] = useState(false);
   const [testUserId, setTestUserId] = useState('');
   const [testProductId, setTestProductId] = useState('');
   const [testQty, setTestQty] = useState('1');
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ msg: string; tone: 'info' | 'success' | 'error' } | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ['orders', botId, statusFilter, search],
@@ -92,12 +123,13 @@ export function OrdersPage() {
       }),
     onSuccess: () => {
       setShowTestModal(false);
-      setNotice('Đã tạo đơn test & khoá giữ kho thành công!');
+      setNotice({ msg: 'Đã tạo đơn test & khoá giữ kho thành công!', tone: 'success' });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['products'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
-    onError: (err) => setNotice(err instanceof Error ? err.message : 'Lỗi tạo đơn'),
+    onError: (err) =>
+      setNotice({ msg: err instanceof Error ? err.message : 'Lỗi tạo đơn', tone: 'error' }),
   });
 
   const confirmMutation = useMutation({
@@ -107,14 +139,16 @@ export function OrdersPage() {
         body: JSON.stringify({ note: 'Xác nhận thủ công từ Web Admin' }),
       }),
     onSuccess: (res) => {
-      setNotice(
-        `Đã xác nhận đơn, chuyển ${res.deliveredCount} tài khoản sang SOLD và đưa vào hàng đợi gửi Telegram!`,
-      );
+      setNotice({
+        msg: `Đã xác nhận đơn, chuyển ${res.deliveredCount} tài khoản sang SOLD và đưa vào hàng đợi gửi Telegram!`,
+        tone: 'success',
+      });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['products'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
-    onError: (err) => setNotice(err instanceof Error ? err.message : 'Lỗi xác nhận'),
+    onError: (err) =>
+      setNotice({ msg: err instanceof Error ? err.message : 'Lỗi xác nhận', tone: 'error' }),
   });
 
   const cancelMutation = useMutation({
@@ -123,12 +157,16 @@ export function OrdersPage() {
         method: 'POST',
       }),
     onSuccess: (res) => {
-      setNotice(`Đã huỷ đơn và nhả ${res.releasedAccounts} tài khoản về Còn lại.`);
+      setNotice({
+        msg: `Đã huỷ đơn và nhả ${res.releasedAccounts} tài khoản về Còn lại.`,
+        tone: 'info',
+      });
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['products'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
-    onError: (err) => setNotice(err instanceof Error ? err.message : 'Lỗi huỷ đơn'),
+    onError: (err) =>
+      setNotice({ msg: err instanceof Error ? err.message : 'Lỗi huỷ đơn', tone: 'error' }),
   });
 
   const handleTestSubmit = (e: FormEvent) => {
@@ -137,206 +175,226 @@ export function OrdersPage() {
   };
 
   if (!botId) {
-    return <div className="text-sm text-slate-500">Chọn Bot để xem Đơn hàng.</div>;
+    return (
+      <SurfaceCard className="p-8 text-center text-sm text-[#6d7878]">
+        Chọn Bot để xem Đơn hàng.
+      </SurfaceCard>
+    );
   }
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">Quản lý Đơn hàng</h1>
-          <p className="text-sm text-slate-500">
-            Chế độ trước cổng thanh toán: bấm «Xác nhận thu tiền» để test nhả tài khoản tự động.
-          </p>
-        </div>
-        <button
-          onClick={() => setShowTestModal((v) => !v)}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          Tạo đơn test giữ kho
-        </button>
-      </div>
+      <PageHeader
+        title="Đơn hàng"
+        subtitle="Chế độ trước cổng thanh toán: bấm «Xác nhận thu tiền» để test nhả tài khoản tự động."
+        actions={
+          <button
+            onClick={() => setShowTestModal((v) => !v)}
+            className={BTN_PRIMARY}
+          >
+            <Plus className="h-4 w-4" />
+            Tạo đơn test giữ kho
+          </button>
+        }
+      />
 
       {notice && (
-        <div className="p-3 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-sm flex justify-between">
-          <span>{notice}</span>
-          <button onClick={() => setNotice(null)} className="text-xs underline cursor-pointer">
-            Đóng
-          </button>
-        </div>
+        <NoticeBanner
+          message={notice.msg}
+          tone={notice.tone}
+          onClose={() => setNotice(null)}
+        />
       )}
 
       {showTestModal && (
-        <form
-          onSubmit={handleTestSubmit}
-          className="bg-white rounded-xl border border-indigo-200 p-5 grid grid-cols-1 md:grid-cols-4 gap-4"
-        >
-          <div>
-            <label className="text-xs font-medium text-slate-600">Khách hàng</label>
-            <select
-              value={testUserId}
-              onChange={(e) => setTestUserId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-            >
-              {(usersData?.items ?? []).length === 0 ? (
-                <option value="">(Hãy tạo user demo ở mục Người dùng)</option>
-              ) : (
-                usersData?.items.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    #{u.id} · {u.username ? `@${u.username}` : u.firstName}
+        <SurfaceCard className="p-5 border-primary-200 dark:border-primary-500/30">
+          <form
+            onSubmit={handleTestSubmit}
+            className="grid grid-cols-1 gap-4 md:grid-cols-4"
+          >
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-[#6d7878]">
+                Khách hàng
+              </label>
+              <select
+                value={testUserId}
+                onChange={(e) => setTestUserId(e.target.value)}
+                className={`${SELECT_CLS} w-full`}
+              >
+                {(usersData?.items ?? []).length === 0 ? (
+                  <option value="">(Tạo user demo ở mục Khách hàng trước)</option>
+                ) : (
+                  usersData?.items.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      #{u.id} · {u.username ? `@${u.username}` : u.firstName}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+            <div className="md:col-span-2">
+              <label className="mb-1.5 block text-xs font-medium text-[#6d7878]">
+                Sản phẩm
+              </label>
+              <select
+                value={testProductId}
+                onChange={(e) => setTestProductId(e.target.value)}
+                className={`${SELECT_CLS} w-full`}
+              >
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    #{p.id} · {p.name} (
+                    {p.stockMode === 'INFINITE' ? '∞' : `Còn ${p.availableCount}`})
                   </option>
-                ))
-              )}
-            </select>
-          </div>
-          <div className="md:col-span-2">
-            <label className="text-xs font-medium text-slate-600">Sản phẩm</label>
-            <select
-              value={testProductId}
-              onChange={(e) => setTestProductId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-            >
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  #{p.id} · {p.name} (
-                  {p.stockMode === 'INFINITE' ? '∞' : `Còn ${p.availableCount}`})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="text-xs font-medium text-slate-600">Số lượng</label>
-            <input
-              type="number"
-              min={1}
-              value={testQty}
-              onChange={(e) => setTestQty(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div className="md:col-span-4 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowTestModal(false)}
-              className="px-4 py-2 rounded-lg border border-slate-300 text-sm cursor-pointer"
-            >
-              Huỷ
-            </button>
-            <button
-              type="submit"
-              disabled={createTestMutation.isPending}
-              className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium cursor-pointer"
-            >
-              Khóa kho & Tạo đơn
-            </button>
-          </div>
-        </form>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-[#6d7878]">
+                Số lượng
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={testQty}
+                onChange={(e) => setTestQty(e.target.value)}
+                className={INPUT_CLS}
+              />
+            </div>
+            <div className="flex justify-end gap-2 md:col-span-4">
+              <button
+                type="button"
+                onClick={() => setShowTestModal(false)}
+                className={BTN_SECONDARY}
+              >
+                Huỷ
+              </button>
+              <button
+                type="submit"
+                disabled={createTestMutation.isPending}
+                className={BTN_PRIMARY}
+              >
+                Khoá kho & Tạo đơn
+              </button>
+            </div>
+          </form>
+        </SurfaceCard>
       )}
 
-      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center gap-3">
+      <SurfaceCard className="p-4 flex flex-wrap items-center gap-3">
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+          className={SELECT_CLS}
         >
           <option value="">Tất cả trạng thái</option>
           <option value="PENDING_PAYMENT">Chờ thanh toán</option>
-          <option value="DELIVERED">Đã giao (DELIVERED)</option>
+          <option value="DELIVERED">Đã giao</option>
           <option value="EXPIRED">Hết hạn</option>
           <option value="CANCELLED">Đã huỷ</option>
         </select>
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Tìm theo mã đơn (NT...) hoặc username..."
-          className="flex-1 min-w-[220px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
-      </div>
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9aa3a3]" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Tìm theo mã đơn (NT...) hoặc username..."
+            className={`${INPUT_CLS} pl-10`}
+          />
+        </div>
+      </SurfaceCard>
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-        <table className="w-full text-left">
-          <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-            <tr>
-              <th className="px-4 py-3">Mã đơn</th>
-              <th className="px-4 py-3">Khách hàng</th>
-              <th className="px-4 py-3">Sản phẩm × SL</th>
-              <th className="px-4 py-3">Tổng tiền</th>
-              <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3">Thời gian</th>
-              <th className="px-4 py-3 text-right">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
+      <SurfaceCard className="overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead className="bg-[#fafafa] text-[11px] font-medium uppercase tracking-wider text-[#6d7878] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
-                <td colSpan={7} className="px-4 py-6 text-center text-sm text-slate-500">
-                  Đang tải...
-                </td>
+                <th className="px-4 py-3">Mã đơn</th>
+                <th className="px-4 py-3">Khách hàng</th>
+                <th className="px-4 py-3">Sản phẩm × SL</th>
+                <th className="px-4 py-3 text-right">Tổng tiền</th>
+                <th className="px-4 py-3">Trạng thái</th>
+                <th className="px-4 py-3">Thời gian</th>
+                <th className="px-4 py-3 text-right">Thao tác</th>
               </tr>
-            ) : (data?.items.length ?? 0) === 0 ? (
-              <tr>
-                <td colSpan={7} className="px-4 py-6 text-center text-sm text-slate-500">
-                  Chưa có đơn hàng nào.
-                </td>
-              </tr>
-            ) : (
-              data?.items.map((o) => (
-                <tr key={o.id} className="border-t border-slate-100 hover:bg-slate-50">
-                  <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-900">
-                    {o.orderCode}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-700">
-                    <div className="font-medium">
-                      {o.botUser.username
-                        ? `@${o.botUser.username}`
-                        : o.botUser.firstName ?? 'User'}
-                    </div>
-                    <div className="text-slate-400">{o.botUser.telegramUserId}</div>
-                  </td>
-                  <td className="px-4 py-3 text-sm text-slate-800">
-                    {o.productSnapshotJson?.name ?? o.product.name}{' '}
-                    <span className="font-semibold text-indigo-600">×{o.quantity}</span>
-                  </td>
-                  <td className="px-4 py-3 text-sm font-semibold text-slate-900 whitespace-nowrap">
-                    {formatVnd(o.totalVnd)}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-xs font-medium ${ORDER_STATUS_STYLE[o.status]}`}
-                    >
-                      {o.status}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
-                    {new Date(o.createdAt).toLocaleString('vi-VN')}
-                  </td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
-                    {o.status === 'PENDING_PAYMENT' && (
-                      <>
-                        <button
-                          onClick={() => confirmMutation.mutate(o.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Xác nhận thu tiền
-                        </button>
-                        <button
-                          onClick={() => cancelMutation.mutate(o.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs cursor-pointer"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          Huỷ
-                        </button>
-                      </>
-                    )}
+            </thead>
+            <tbody>
+              {isLoading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#6d7878]">
+                    Đang tải đơn hàng...
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              ) : (data?.items.length ?? 0) === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#6d7878]">
+                    Chưa có đơn hàng nào.
+                  </td>
+                </tr>
+              ) : (
+                data?.items.map((o) => {
+                  const pill = ORDER_PILL[o.status];
+                  return (
+                    <tr
+                      key={o.id}
+                      className="border-t border-[#f2f2f2] transition hover:bg-[#fafafa] dark:border-white/[0.05] dark:hover:bg-white/[0.02]"
+                    >
+                      <td className="px-4 py-3.5 font-mono text-xs font-semibold text-[#252b31] dark:text-white">
+                        {o.orderCode}
+                      </td>
+                      <td className="px-4 py-3.5 text-xs">
+                        <div className="font-medium text-[#252b31] dark:text-slate-200">
+                          {o.botUser.username
+                            ? `@${o.botUser.username}`
+                            : o.botUser.firstName ?? 'Khách'}
+                        </div>
+                        <div className="text-[#9aa3a3]">{o.botUser.telegramUserId}</div>
+                      </td>
+                      <td className="px-4 py-3.5 text-sm text-[#252b31] dark:text-slate-200">
+                        {o.productSnapshotJson?.name ?? o.product.name}{' '}
+                        <span className="font-semibold text-primary-500">×{o.quantity}</span>
+                      </td>
+                      <td className="px-4 py-3.5 text-right text-sm font-semibold text-[#252b31] dark:text-white whitespace-nowrap">
+                        {formatVnd(o.totalVnd)}
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-medium ${pill.cls}`}
+                        >
+                          {pill.label}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 text-xs text-[#6d7878] whitespace-nowrap">
+                        {new Date(o.createdAt).toLocaleString('vi-VN')}
+                      </td>
+                      <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-1.5">
+                        {o.status === 'PENDING_PAYMENT' && (
+                          <>
+                            <button
+                              onClick={() => confirmMutation.mutate(o.id)}
+                              className="inline-flex items-center gap-1 rounded-full bg-[#24945f] px-3 py-1 text-xs font-medium text-white transition hover:bg-[#1e7d50] cursor-pointer"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Xác nhận thu tiền
+                            </button>
+                            <button
+                              onClick={() => cancelMutation.mutate(o.id)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#e6e6e6] px-2.5 py-1 text-xs text-[#6d7878] hover:bg-[#f5f5f5] dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              Huỷ
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </SurfaceCard>
     </div>
   );
 }

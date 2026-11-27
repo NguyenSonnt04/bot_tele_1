@@ -1,9 +1,15 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { UserPlus } from 'lucide-react';
+import { Search, UserPlus } from 'lucide-react';
 import { formatVnd } from '@bot/shared';
 import { apiFetch } from '../lib/api';
+import {
+  BTN_SECONDARY,
+  INPUT_CLS,
+  PageHeader,
+  SurfaceCard,
+} from '../components/ui';
 
 interface UserRow {
   id: number;
@@ -48,98 +54,110 @@ export function UsersPage() {
   });
 
   if (!botId) {
-    return <div className="text-sm text-slate-500">Chọn Bot để xem Người dùng.</div>;
+    return (
+      <SurfaceCard className="p-8 text-center text-sm text-[#6d7878]">
+        Chọn Bot để xem Khách hàng.
+      </SurfaceCard>
+    );
   }
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">Người dùng Bot</h1>
-          <p className="text-sm text-slate-500">
-            Tổng cộng {data?.pagination.total ?? 0} khách hàng đã tương tác với Bot.
-          </p>
+      <PageHeader
+        title="Khách hàng"
+        subtitle={`Tổng cộng ${data?.pagination.total ?? 0} khách hàng Telegram đã tương tác với Bot.`}
+        actions={
+          <button
+            onClick={() => demoMutation.mutate()}
+            disabled={demoMutation.isPending}
+            className={BTN_SECONDARY}
+          >
+            <UserPlus className="h-4 w-4" />
+            Tạo khách demo (test)
+          </button>
+        }
+      />
+
+      <SurfaceCard className="p-4">
+        <div className="relative max-w-md">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9aa3a3]" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Tìm theo username, tên hoặc Telegram ID..."
+            className={`${INPUT_CLS} pl-10`}
+          />
         </div>
-        <button
-          onClick={() => demoMutation.mutate()}
-          disabled={demoMutation.isPending}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium cursor-pointer"
-        >
-          <UserPlus className="w-4 h-4" />
-          Tạo user demo (test)
-        </button>
-      </div>
+      </SurfaceCard>
 
-      <div className="bg-white rounded-xl border border-slate-200 p-4">
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Tìm theo username, tên hoặc Telegram ID..."
-          className="w-full max-w-md rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
-      </div>
-
-      <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-        <table className="w-full text-left">
-          <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-            <tr>
-              <th className="px-4 py-3">Telegram ID</th>
-              <th className="px-4 py-3">Khách hàng</th>
-              <th className="px-4 py-3">Số đơn</th>
-              <th className="px-4 py-3">Tổng chi tiêu</th>
-              <th className="px-4 py-3">Trạng thái Bot</th>
-              <th className="px-4 py-3">Lần đầu vào</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
+      <SurfaceCard className="overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead className="bg-[#fafafa] text-[11px] font-medium uppercase tracking-wider text-[#6d7878] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
-                <td colSpan={6} className="px-4 py-6 text-center text-sm text-slate-500">
-                  Đang tải...
-                </td>
+                <th className="px-4 py-3">Telegram ID</th>
+                <th className="px-4 py-3">Khách hàng</th>
+                <th className="px-4 py-3">Số đơn</th>
+                <th className="px-4 py-3 text-right">Tổng chi tiêu</th>
+                <th className="px-4 py-3">Trạng thái</th>
+                <th className="px-4 py-3">Lần đầu vào</th>
               </tr>
-            ) : (data?.items.length ?? 0) === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-4 py-6 text-center text-sm text-slate-500">
-                  Chưa có người dùng nào.
-                </td>
-              </tr>
-            ) : (
-              data?.items.map((u) => (
-                <tr key={u.id} className="border-t border-slate-100 hover:bg-slate-50">
-                  <td className="px-4 py-3 font-mono text-xs text-slate-700">
-                    {u.telegramUserId}
-                  </td>
-                  <td className="px-4 py-3 text-sm font-medium text-slate-900">
-                    {u.username ? `@${u.username}` : '—'}{' '}
-                    <span className="text-slate-500 font-normal">
-                      ({u.firstName ?? ''})
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-sm text-slate-700">{u.ordersCount}</td>
-                  <td className="px-4 py-3 text-sm font-semibold text-slate-900">
-                    {formatVnd(u.totalSpentVnd)}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                        u.isBlocked
-                          ? 'bg-red-100 text-red-700'
-                          : 'bg-emerald-100 text-emerald-700'
-                      }`}
-                    >
-                      {u.isBlocked ? 'Đã chặn bot' : 'Bình thường'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-500">
-                    {new Date(u.firstSeenAt).toLocaleString('vi-VN')}
+            </thead>
+            <tbody>
+              {isLoading ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-sm text-[#6d7878]">
+                    Đang tải...
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              ) : (data?.items.length ?? 0) === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-sm text-[#6d7878]">
+                    Chưa có khách hàng nào.
+                  </td>
+                </tr>
+              ) : (
+                data?.items.map((u) => (
+                  <tr
+                    key={u.id}
+                    className="border-t border-[#f2f2f2] transition hover:bg-[#fafafa] dark:border-white/[0.05] dark:hover:bg-white/[0.02]"
+                  >
+                    <td className="px-4 py-3.5 font-mono text-xs text-[#6d7878]">
+                      {u.telegramUserId}
+                    </td>
+                    <td className="px-4 py-3.5 text-sm font-medium text-[#252b31] dark:text-white">
+                      {u.username ? `@${u.username}` : '—'}{' '}
+                      <span className="font-normal text-[#6d7878]">
+                        ({u.firstName ?? ''})
+                      </span>
+                    </td>
+                    <td className="px-4 py-3.5 text-sm text-[#252b31] dark:text-slate-300">
+                      {u.ordersCount}
+                    </td>
+                    <td className="px-4 py-3.5 text-right text-sm font-semibold text-[#252b31] dark:text-white">
+                      {formatVnd(u.totalSpentVnd)}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <span
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                          u.isBlocked
+                            ? 'bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-400'
+                            : 'bg-[#e8f7ef] text-[#24945f] dark:bg-emerald-500/15 dark:text-emerald-400'
+                        }`}
+                      >
+                        {u.isBlocked ? 'Đã chặn bot' : 'Hoạt động'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3.5 text-xs text-[#6d7878]">
+                      {new Date(u.firstSeenAt).toLocaleString('vi-VN')}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </SurfaceCard>
     </div>
   );
 }

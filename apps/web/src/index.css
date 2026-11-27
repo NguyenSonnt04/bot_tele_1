@@ -1,1 +1,81 @@
 @import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Noto Serif Display", Georgia, "Times New Roman", serif;
+
+  /* Roboticvn Partner cobalt & charcoal palette */
+  --color-primary-50: #edf4ff;
+  --color-primary-100: #d8e8ff;
+  --color-primary-200: #b8d5ff;
+  --color-primary-300: #87b8ff;
+  --color-primary-400: #4d93ff;
+  --color-primary-500: #0d6cf2;
+  --color-primary-600: #0a5bd0;
+  --color-primary-700: #0848a8;
+
+  --color-ink: #252b31;
+  --color-muted-ink: #6d7878;
+  --color-hairline: #e6e6e6;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.hero-mesh {
+  background:
+    radial-gradient(60% 55% at 18% 22%, rgba(77, 147, 255, 0.22) 0%, transparent 70%),
+    radial-gradient(50% 55% at 88% 18%, rgba(167, 139, 250, 0.16) 0%, transparent 68%),
+    radial-gradient(50% 50% at 62% 85%, rgba(56, 189, 248, 0.14) 0%, transparent 70%),
+    #ffffff;
+}
+
+.dark .hero-mesh {
+  background:
+    radial-gradient(60% 55% at 18% 22%, rgba(13, 108, 242, 0.2) 0%, transparent 70%),
+    radial-gradient(50% 55% at 88% 18%, rgba(139, 92, 246, 0.15) 0%, transparent 68%),
+    #0b0e14;
+}
+
+.shadow-dashboard {
+  box-shadow:
+    0 25px 80px -12px rgba(0, 0, 0, 0.08),
+    0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+
+.dark .shadow-dashboard {
+  box-shadow:
+    0 25px 80px -12px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.telegram-preview-canvas {
+  background-color: #f4f7fb;
+  background-image: radial-gradient(rgba(13, 108, 242, 0.1) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.dark .telegram-preview-canvas {
+  background-color: #0e131d;
+  background-image: radial-gradient(rgba(77, 147, 255, 0.14) 1px, transparent 1px);
+}
+
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(180, 188, 196, 0.7) transparent;
+}
+
+.dark .thin-scroll {
+  scrollbar-color: rgba(71, 85, 105, 0.7) transparent;
+}

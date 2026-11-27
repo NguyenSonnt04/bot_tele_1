@@ -4,6 +4,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, RefreshCw, Send } from 'lucide-react';
 import { TicketStatus } from '@bot/shared';
 import { apiFetch } from '../lib/api';
+import {
+  BTN_PRIMARY,
+  INPUT_CLS,
+  NoticeBanner,
+  PageHeader,
+  SurfaceCard,
+} from '../components/ui';
 
 interface TicketRow {
   id: number;
@@ -52,7 +59,7 @@ export function TicketsPage() {
   const qc = useQueryClient();
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [replyText, setReplyText] = useState('');
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ msg: string; tone: 'success' | 'error' } | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ['tickets', botId, statusParam, urgentParam, unreadParam],
@@ -106,11 +113,18 @@ export function TicketsPage() {
         body: JSON.stringify(payload),
       }),
     onSuccess: () => {
-      setNotice('Đã đổi bảo hành 1-1 và đưa tài khoản mới vào hàng đợi gửi khách!');
+      setNotice({
+        msg: 'Đã đổi bảo hành 1-1 và đưa tài khoản mới vào hàng đợi gửi khách!',
+        tone: 'success',
+      });
       qc.invalidateQueries({ queryKey: ['ticket-detail', selectedId] });
       qc.invalidateQueries({ queryKey: ['products'] });
     },
-    onError: (err) => setNotice(err instanceof Error ? err.message : 'Lỗi đổi bảo hành'),
+    onError: (err) =>
+      setNotice({
+        msg: err instanceof Error ? err.message : 'Lỗi đổi bảo hành',
+        tone: 'error',
+      }),
   });
 
   const setFilter = (params: Record<string, string | undefined>) => {
@@ -128,17 +142,19 @@ export function TicketsPage() {
   };
 
   if (!botId) {
-    return <div className="text-sm text-slate-500">Chọn Bot để xem Bảo hành.</div>;
+    return (
+      <SurfaceCard className="p-8 text-center text-sm text-[#6d7878]">
+        Chọn Bot để xem Bảo hành.
+      </SurfaceCard>
+    );
   }
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900">Báo lỗi & Bảo hành</h1>
-        <p className="text-sm text-slate-500">
-          Hỗ trợ 4 hàng đợi Dashboard và thao tác đổi tài khoản bảo hành 1-1 trực tiếp từ kho.
-        </p>
-      </div>
+      <PageHeader
+        title="Báo lỗi & Bảo hành"
+        subtitle="Phản hồi trực tiếp tới Telegram khách và đổi tài khoản bảo hành 1-1 nguyên tử từ kho."
+      />
 
       <div className="flex flex-wrap gap-2">
         {[
@@ -152,10 +168,10 @@ export function TicketsPage() {
           <button
             key={tab.label}
             onClick={() => setFilter(tab.params)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+            className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
               tab.active
-                ? 'bg-indigo-600 text-white'
-                : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-50'
+                ? 'bg-[#252b31] text-white dark:bg-primary-500'
+                : 'border border-[#e6e6e6] bg-white text-[#6d7878] hover:text-[#252b31] dark:border-white/10 dark:bg-[#12161f] dark:text-slate-300'
             }`}
           >
             {tab.label}
@@ -164,45 +180,46 @@ export function TicketsPage() {
       </div>
 
       {notice && (
-        <div className="p-3 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-sm flex justify-between">
-          <span>{notice}</span>
-          <button onClick={() => setNotice(null)} className="text-xs underline cursor-pointer">
-            Đóng
-          </button>
-        </div>
+        <NoticeBanner
+          message={notice.msg}
+          tone={notice.tone}
+          onClose={() => setNotice(null)}
+        />
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
-        {/* Ticket list */}
-        <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 max-h-[640px] overflow-auto">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
+        <SurfaceCard className="thin-scroll divide-y divide-[#f2f2f2] overflow-auto max-h-[640px] lg:col-span-2 dark:divide-white/[0.06]">
           {isLoading ? (
-            <div className="p-5 text-sm text-slate-500">Đang tải...</div>
+            <div className="p-5 text-sm text-[#6d7878]">Đang tải...</div>
           ) : (data?.items.length ?? 0) === 0 ? (
-            <div className="p-5 text-sm text-slate-500">Không có ticket nào.</div>
+            <div className="p-6 text-center text-sm text-[#6d7878]">
+              Không có ticket nào.
+            </div>
           ) : (
             data?.items.map((t) => (
               <button
                 key={t.id}
                 onClick={() => setSelectedId(t.id)}
-                className={`w-full text-left p-4 hover:bg-slate-50 cursor-pointer ${
-                  selectedId === t.id ? 'bg-indigo-50/70' : ''
+                className={`w-full p-4 text-left transition hover:bg-[#fafafa] dark:hover:bg-white/[0.03] cursor-pointer ${
+                  selectedId === t.id ? 'bg-primary-50/70 dark:bg-primary-500/10' : ''
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-sm text-slate-900 truncate">
+                  <span className="truncate text-sm font-semibold text-[#252b31] dark:text-white">
                     #{t.id} · {t.subject}
                   </span>
-                  {t.isUrgent && <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />}
+                  {t.isUrgent && <AlertTriangle className="h-4 w-4 shrink-0 text-red-500" />}
                 </div>
-                <div className="text-xs text-slate-500 mt-1">
-                  Đơn {t.order.orderCode} · {t.botUser.username ? `@${t.botUser.username}` : t.botUser.telegramUserId}
+                <div className="mt-1 text-xs text-[#6d7878] dark:text-slate-400">
+                  Đơn {t.order.orderCode} ·{' '}
+                  {t.botUser.username ? `@${t.botUser.username}` : t.botUser.telegramUserId}
                 </div>
                 <div className="mt-2 flex items-center gap-2 text-[11px]">
-                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium">
+                  <span className="rounded-full bg-[#f3f4f6] px-2 py-0.5 font-medium text-[#252b31] dark:bg-white/[0.08] dark:text-slate-300">
                     {t.status}
                   </span>
                   {t.hasUnreadCustomerMsg && (
-                    <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-medium">
+                    <span className="rounded-full bg-red-50 px-2 py-0.5 font-medium text-red-600 dark:bg-red-500/15 dark:text-red-400">
                       Chưa đọc
                     </span>
                   )}
@@ -210,33 +227,34 @@ export function TicketsPage() {
               </button>
             ))
           )}
-        </div>
+        </SurfaceCard>
 
-        {/* Ticket detail */}
-        <div className="lg:col-span-3 bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <SurfaceCard className="p-5 space-y-4 lg:col-span-3">
           {!detail ? (
-            <div className="text-sm text-slate-500">Chọn một ticket bên trái để xử lý.</div>
+            <div className="py-12 text-center text-sm text-[#6d7878]">
+              Chọn một ticket bên trái để xem chi tiết & xử lý bảo hành.
+            </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f0f0f0] pb-3 dark:border-white/[0.07]">
                 <div>
-                  <h2 className="font-bold text-slate-900">
+                  <h2 className="font-semibold text-[#252b31] dark:text-white">
                     Ticket #{detail.id} · Đơn {detail.order.orderCode}
                   </h2>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-[#6d7878] dark:text-slate-400">
                     {detail.order.product.name} · Kho còn: {detail.order.product.availableCount}
                   </p>
                 </div>
                 <div className="flex gap-2">
                   <button
                     onClick={() => updateMutation.mutate({ isUrgent: !detail.isUrgent })}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                    className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
                       detail.isUrgent
-                        ? 'bg-red-100 text-red-700'
-                        : 'border border-slate-300 text-slate-700'
+                        ? 'bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-400'
+                        : 'border border-[#e6e6e6] text-[#6d7878] dark:border-white/10 dark:text-slate-300'
                     }`}
                   >
-                    {detail.isUrgent ? 'Bỏ khẩn cấp' : 'Đánh dấu khẩn cấp'}
+                    {detail.isUrgent ? 'Bỏ khẩn cấp' : 'Khẩn cấp'}
                   </button>
                   <button
                     onClick={() =>
@@ -244,27 +262,26 @@ export function TicketsPage() {
                         status: detail.status === 'CLOSED' ? 'NEED_REPLY' : 'CLOSED',
                       })
                     }
-                    className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-medium cursor-pointer"
+                    className="rounded-full border border-[#e6e6e6] px-3 py-1 text-xs font-medium text-[#252b31] dark:border-white/10 dark:text-slate-200 cursor-pointer"
                   >
                     {detail.status === 'CLOSED' ? 'Mở lại' : 'Đóng ticket'}
                   </button>
                 </div>
               </div>
 
-              {/* Order accounts & 1-1 warranty swap */}
               {detail.order.accounts.length > 0 && (
-                <div className="bg-slate-50 rounded-lg p-3 space-y-2">
-                  <div className="text-xs font-semibold text-slate-700">
+                <div className="rounded-xl border border-[#f0f0f0] bg-[#fafafa] p-3.5 space-y-2 dark:border-white/[0.06] dark:bg-white/[0.03]">
+                  <div className="text-xs font-semibold text-[#252b31] dark:text-slate-200">
                     Tài khoản thuộc đơn {detail.order.orderCode}
                   </div>
                   {detail.order.accounts.map((acc) => (
                     <div
                       key={acc.id}
-                      className="flex items-center justify-between gap-2 text-xs bg-white rounded border border-slate-200 px-3 py-2"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#e6e6e6] bg-white px-3 py-2 text-xs dark:border-white/10 dark:bg-[#12161f]"
                     >
-                      <div className="font-mono">
+                      <div className="font-mono text-[#252b31] dark:text-slate-200">
                         #{acc.id} · {acc.maskedCredential}{' '}
-                        <span className="font-sans text-[11px] px-1.5 py-0.5 rounded bg-slate-100 ml-1">
+                        <span className="ml-1 rounded-full bg-[#f3f4f6] px-2 py-0.5 font-sans text-[10px] dark:bg-white/[0.08]">
                           {acc.status}
                         </span>
                       </div>
@@ -281,9 +298,9 @@ export function TicketsPage() {
                               });
                             }
                           }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-medium cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-full bg-amber-500 px-3 py-1 text-xs font-medium text-white hover:bg-amber-600 cursor-pointer"
                         >
-                          <RefreshCw className="w-3 h-3" />
+                          <RefreshCw className="h-3 w-3" />
                           Đổi 1-1 từ kho
                         </button>
                       )}
@@ -292,20 +309,19 @@ export function TicketsPage() {
                 </div>
               )}
 
-              {/* Messages */}
-              <div className="space-y-2 max-h-72 overflow-auto">
+              <div className="thin-scroll max-h-72 space-y-2.5 overflow-auto pr-1">
                 {detail.messages.map((m) => (
                   <div
                     key={m.id}
-                    className={`p-3 rounded-lg text-sm ${
+                    className={`rounded-2xl p-3 text-sm ${
                       m.senderType === 'ADMIN'
-                        ? 'bg-indigo-50 text-indigo-950 ml-8'
+                        ? 'ml-8 bg-primary-50 text-[#252b31] dark:bg-primary-500/15 dark:text-slate-100'
                         : m.senderType === 'SYSTEM'
-                          ? 'bg-amber-50 text-amber-900 text-xs'
-                          : 'bg-slate-100 text-slate-900 mr-8'
+                          ? 'bg-amber-50 text-amber-900 text-xs dark:bg-amber-500/10 dark:text-amber-300'
+                          : 'mr-8 bg-[#f5f6f7] text-[#252b31] dark:bg-white/[0.06] dark:text-slate-100'
                     }`}
                   >
-                    <div className="text-[11px] text-slate-500 mb-1">
+                    <div className="mb-1 text-[11px] text-[#6d7878] dark:text-slate-400">
                       {m.senderType === 'ADMIN'
                         ? `Admin (${m.senderAdmin?.username ?? 'staff'})`
                         : m.senderType === 'SYSTEM'
@@ -318,25 +334,25 @@ export function TicketsPage() {
                 ))}
               </div>
 
-              <form onSubmit={handleReply} className="flex gap-2 pt-2 border-t border-slate-100">
+              <form onSubmit={handleReply} className="flex gap-2 border-t border-[#f0f0f0] pt-3 dark:border-white/[0.07]">
                 <input
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
-                  placeholder="Nhập phản hồi gửi thẳng tới khách trên Telegram..."
-                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  placeholder="Nhập phản hồi gửi thẳng tới Telegram khách..."
+                  className={INPUT_CLS}
                 />
                 <button
                   type="submit"
                   disabled={replyMutation.isPending}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium cursor-pointer"
+                  className={BTN_PRIMARY}
                 >
-                  <Send className="w-4 h-4" />
+                  <Send className="h-4 w-4" />
                   Gửi
                 </button>
               </form>
             </>
           )}
-        </div>
+        </SurfaceCard>
       </div>
     </div>
   );
