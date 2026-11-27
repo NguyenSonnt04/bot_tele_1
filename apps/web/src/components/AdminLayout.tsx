@@ -359,7 +359,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             </div>
           </header>
 
-          <main className="mx-auto w-full max-w-[1260px] flex-1 p-5 sm:p-7">
+          <main className="w-full flex-1 p-5 sm:p-6">
             {children}
           </main>
         </div>
