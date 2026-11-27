@@ -1,10 +1,11 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { TelegramModule } from '../telegram/telegram.module';
 import { BotsService } from './bots.service';
 import { BotsController } from './bots.controller';
 
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, TelegramModule],
   providers: [BotsService],
   controllers: [BotsController],
   exports: [BotsService],

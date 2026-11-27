@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Play, Plus, Save, Settings2, Square } from 'lucide-react';
+import { Bot, Play, Plus, Save, Settings2, Square, Trash2 } from 'lucide-react';
 import { BotUiConfig, DEFAULT_BOT_UI_CONFIG } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import {
@@ -30,6 +31,7 @@ interface BotRecord {
 
 export function BotsPage() {
   const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState('');
   const [token, setToken] = useState('');
@@ -98,6 +100,26 @@ export function BotsPage() {
     onError: (err) =>
       setNotice({
         msg: err instanceof Error ? err.message : 'Lỗi kết nối Telegram (kiểm tra lại Bot Token)',
+        tone: 'error',
+      }),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: number) =>
+      apiFetch(`/admin/bots/${id}`, { method: 'DELETE' }),
+    onSuccess: (_res, deletedId) => {
+      if (editingBot?.id === deletedId) setEditingBot(null);
+      if (searchParams.get('bot_id') === String(deletedId)) {
+        const next = new URLSearchParams(searchParams);
+        next.delete('bot_id');
+        setSearchParams(next, { replace: true });
+      }
+      qc.invalidateQueries({ queryKey: ['bots'] });
+      setNotice({ msg: `Đã xoá Bot #${deletedId}.`, tone: 'success' });
+    },
+    onError: (err) =>
+      setNotice({
+        msg: err instanceof Error ? err.message : 'Không thể xoá Bot',
         tone: 'error',
       }),
   });
@@ -267,6 +289,23 @@ export function BotsPage() {
                 >
                   <Square className="h-3.5 w-3.5" />
                   Dừng
+                </button>
+                <button
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `Xoá Bot #${bot.id} "${bot.name}" cùng toàn bộ danh mục/sản phẩm chưa có đơn của bot này?`,
+                      )
+                    ) {
+                      deleteMutation.mutate(bot.id);
+                    }
+                  }}
+                  disabled={deleteMutation.isPending}
+                  className="ml-auto inline-flex items-center gap-1 rounded-xl border border-red-200 px-2.5 py-2 text-xs font-medium text-red-600 transition hover:bg-red-50 dark:border-red-500/20 dark:text-red-400 dark:hover:bg-red-500/10 cursor-pointer"
+                  title="Xoá Bot"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Xoá
                 </button>
               </div>
             </SurfaceCard>

@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -84,5 +85,10 @@ export class BotsController {
     @CurrentAdmin() admin: { id: bigint },
   ) {
     return this.botsService.update(BigInt(id), dto, admin.id);
+  }
+
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.botsService.remove(BigInt(id), admin.id);
   }
 }

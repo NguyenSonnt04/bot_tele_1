@@ -1,10 +1,15 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { DEFAULT_BOT_UI_CONFIG } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { TelegramManagerService } from '../telegram/telegram-manager.service';
 
 @Injectable()
 export class BotsService {
@@ -12,6 +17,7 @@ export class BotsService {
     private readonly prisma: PrismaService,
     private readonly crypto: CryptoService,
     private readonly audit: AuditService,
+    private readonly telegramManager: TelegramManagerService,
   ) {}
 
   async list(admin: { id: bigint; isSuperAdmin: boolean }) {
@@ -150,6 +156,10 @@ export class BotsService {
       },
     });
 
+    if (dto.token && dto.token.trim().length > 0) {
+      this.telegramManager.invalidateCache(botId);
+    }
+
     await this.audit.log({
       actorId,
       botId,
@@ -163,5 +173,45 @@ export class BotsService {
     });
 
     return updated;
+  }
+
+  async remove(botId: bigint, actorId: bigint) {
+    const existing = await this.prisma.bot.findUnique({
+      where: { id: botId },
+      include: { _count: { select: { orders: true } } },
+    });
+    if (!existing) throw new NotFoundException('Không tìm thấy Bot');
+
+    if (existing._count.orders > 0) {
+      throw new BadRequestException(
+        `Bot "${existing.name}" đã phát sinh ${existing._count.orders} đơn hàng, không thể xoá cứng để bảo toàn lịch sử doanh thu. Hãy tắt công tắc trạng thái.`,
+      );
+    }
+
+    // Stop polling & clear cached grammY instance before deleting
+    this.telegramManager.invalidateCache(botId);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.ticketMessage.deleteMany({ where: { ticket: { botId } } });
+      await tx.ticket.deleteMany({ where: { botId } });
+      await tx.jobOutbox.deleteMany({ where: { botId } });
+      await tx.restockSubscription.deleteMany({ where: { botId } });
+      await tx.productAccount.deleteMany({ where: { botId } });
+      await tx.product.deleteMany({ where: { botId } });
+      await tx.category.deleteMany({ where: { botId } });
+      await tx.botUser.deleteMany({ where: { botId } });
+      await tx.bot.delete({ where: { id: botId } });
+    });
+
+    await this.audit.log({
+      actorId,
+      botId: null,
+      action: 'BOT_DELETE',
+      targetType: 'bots',
+      targetId: botId,
+      metadataRedacted: { deletedBotName: existing.name },
+    });
+
+    return { deleted: true, id: botId };
   }
 }
