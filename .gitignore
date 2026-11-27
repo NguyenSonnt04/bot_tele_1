@@ -27,3 +27,6 @@ Thumbs.db
 
 # Testing / Coverage
 coverage/
+
+# Project-local PostgreSQL cluster
+.pgdata/

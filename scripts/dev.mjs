@@ -9,18 +9,28 @@ const COLORS = {
   cyan: '\x1b[36m',
   green: '\x1b[32m',
   yellow: '\x1b[33m',
-  red: '\x1b[31m',
 };
 
-if (!existsSync(resolve(rootDir, '.env'))) {
-  console.log(
-    `${COLORS.yellow}[DEV] Chưa thấy file .env — hãy copy .env.example thành .env và điền DATABASE_URL trước khi dùng DB.${COLORS.reset}`,
-  );
-}
+// 1. Ensure local PostgreSQL cluster & .env are ready automatically
+const firstBoot = !existsSync(resolve(rootDir, '.pgdata/PG_VERSION'));
+execSync('node scripts/pg-local.mjs ensure', {
+  cwd: rootDir,
+  stdio: 'inherit',
+});
 
+// 2. Ensure @bot/shared is built
 if (!existsSync(resolve(rootDir, 'packages/shared/dist/cjs/index.js'))) {
   console.log(`${COLORS.yellow}[DEV] Building @bot/shared...${COLORS.reset}`);
   execSync('npm --workspace @bot/shared run build', {
+    cwd: rootDir,
+    stdio: 'inherit',
+  });
+}
+
+// 3. On first boot of local Postgres, auto push schema, apply triggers & seed
+if (firstBoot) {
+  console.log(`${COLORS.yellow}[DEV] Lan chay dau tien — tu dong setup schema, trigger & seed DB...${COLORS.reset}`);
+  execSync('npm run db:setup', {
     cwd: rootDir,
     stdio: 'inherit',
   });
