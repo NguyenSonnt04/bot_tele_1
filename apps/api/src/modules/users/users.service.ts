@@ -251,6 +251,54 @@ export class UsersService {
     return { deleted: true };
   }
 
+  async bulkRemove(botId: bigint, ids: number[], actorId: bigint) {
+    if (!Array.isArray(ids) || ids.length === 0) {
+      throw new BadRequestException('Chưa chọn thành viên nào để xoá');
+    }
+
+    const bigIds = ids.map((i) => BigInt(i));
+    const candidates = await this.prisma.botUser.findMany({
+      where: { botId, id: { in: bigIds } },
+      include: { _count: { select: { orders: true, tickets: true } } },
+    });
+
+    const deletableIds: bigint[] = [];
+    let skipped = 0;
+
+    for (const u of candidates) {
+      if (u._count.orders > 0 || u._count.tickets > 0) {
+        skipped++;
+      } else {
+        deletableIds.push(u.id);
+      }
+    }
+
+    let deleted = 0;
+    if (deletableIds.length > 0) {
+      const res = await this.prisma.botUser.deleteMany({
+        where: { botId, id: { in: deletableIds } },
+      });
+      deleted = res.count;
+    }
+
+    await this.audit.log({
+      actorId,
+      botId,
+      action: 'BOT_USERS_BULK_DELETE',
+      targetType: 'bot_users',
+      metadataRedacted: { requested: ids.length, deleted, skipped },
+    });
+
+    return {
+      deleted,
+      skipped,
+      message:
+        skipped > 0
+          ? `Đã xoá ${deleted} thành viên (bỏ qua ${skipped} thành viên đã có đơn hàng/ticket).`
+          : `Đã xoá thành công ${deleted} thành viên.`,
+    };
+  }
+
   async importJson(
     botId: bigint,
     entries: ImportUserEntry[],

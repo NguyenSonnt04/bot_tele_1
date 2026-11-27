@@ -13,13 +13,10 @@ import {
 import { formatVnd } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import {
-  BTN_ACCENT,
   BTN_PRIMARY,
-  BTN_SECONDARY,
   INPUT_CLS,
   NoticeBanner,
   PageHeader,
-  SELECT_CLS,
   SurfaceCard,
   ToggleSwitch,
 } from '../components/ui';
@@ -71,19 +68,23 @@ interface UserDetail {
   }[];
 }
 
+const COMPACT_INPUT =
+  'h-8.5 w-full rounded-lg border border-[#e3e1db] bg-[#faf9f6] px-2.5 text-xs text-[#1c2220] placeholder:text-[#96a09c] transition focus:border-primary-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white';
+
+const COMPACT_SELECT =
+  'h-8.5 w-full rounded-lg border border-[#e3e1db] bg-white px-2.5 text-xs text-[#1c2220] transition focus:border-primary-500 focus:outline-none dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100';
+
 export function UsersPage() {
   const [searchParams] = useSearchParams();
   const botId = searchParams.get('bot_id') ?? '';
   const qc = useQueryClient();
 
-  // Draft filter inputs
   const [telegramIdInput, setTelegramIdInput] = useState('');
   const [nameInput, setNameInput] = useState('');
   const [usernameInput, setUsernameInput] = useState('');
   const [statusInput, setStatusInput] = useState('');
   const [sortInput, setSortInput] = useState('');
 
-  // Applied filters
   const [filters, setFilters] = useState({
     telegramId: '',
     name: '',
@@ -93,6 +94,7 @@ export function UsersPage() {
   });
   const [page, setPage] = useState(1);
 
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [showImport, setShowImport] = useState(false);
   const [jsonText, setJsonText] = useState('');
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
@@ -129,6 +131,24 @@ export function UsersPage() {
     },
     enabled: Boolean(selectedUserId),
   });
+
+  const items = data?.items ?? [];
+  const allVisibleSelected =
+    items.length > 0 && items.every((u) => selectedIds.includes(u.id));
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(items.map((u) => u.id));
+    }
+  };
+
+  const toggleOne = (id: number) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
 
   const demoMutation = useMutation({
     mutationFn: () =>
@@ -204,6 +224,7 @@ export function UsersPage() {
       apiFetch(`/admin/users/${id}`, { method: 'DELETE' }),
     onSuccess: (_res, id) => {
       if (selectedUserId === id) setSelectedUserId(null);
+      setSelectedIds((prev) => prev.filter((x) => x !== id));
       qc.invalidateQueries({ queryKey: ['users'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
       setNotice({ msg: `Đã xoá thành viên #${id}.`, tone: 'success' });
@@ -215,9 +236,29 @@ export function UsersPage() {
       }),
   });
 
+  const bulkDeleteMutation = useMutation({
+    mutationFn: (ids: number[]) =>
+      apiFetch<{ message: string }>('/admin/users/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ botId: Number(botId), ids }),
+      }),
+    onSuccess: (res) => {
+      setSelectedIds([]);
+      qc.invalidateQueries({ queryKey: ['users'] });
+      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      setNotice({ msg: res.message, tone: 'success' });
+    },
+    onError: (err) =>
+      setNotice({
+        msg: err instanceof Error ? err.message : 'Lỗi xoá hàng loạt',
+        tone: 'error',
+      }),
+  });
+
   const applyFilter = (e: FormEvent) => {
     e.preventDefault();
     setPage(1);
+    setSelectedIds([]);
     setFilters({
       telegramId: telegramIdInput.trim(),
       name: nameInput.trim(),
@@ -234,6 +275,7 @@ export function UsersPage() {
     setStatusInput('');
     setSortInput('');
     setPage(1);
+    setSelectedIds([]);
     setFilters({
       telegramId: '',
       name: '',
@@ -252,35 +294,34 @@ export function UsersPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <PageHeader
         title="Người dùng Telegram"
-        subtitle="Danh sách thành viên tương tác với bot, hỗ trợ lọc nhanh, nhập từ JSON và quản lý số dư."
+        subtitle="Danh sách thành viên tương tác với bot, hỗ trợ lọc nhanh, nhập từ JSON và xoá hàng loạt."
         actions={
           <>
-            <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#e3e1db] bg-white px-3.5 py-2 text-xs font-medium text-[#64706c] dark:border-white/10 dark:bg-[#121816] dark:text-slate-300">
-              Tổng số:{' '}
-              <strong className="text-sm font-bold text-primary-600 dark:text-primary-400">
+            <span className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e3e1db] bg-white px-2.5 text-xs text-[#64706c] dark:border-white/10 dark:bg-[#121816] dark:text-slate-300">
+              Tổng:{' '}
+              <strong className="font-bold text-primary-600 dark:text-primary-400">
                 {(data?.totalAllForBot ?? 0).toLocaleString('en-US')}
-              </strong>{' '}
-              thành viên
+              </strong>
             </span>
             <button
               type="button"
               onClick={() => demoMutation.mutate()}
               disabled={demoMutation.isPending}
-              className={BTN_SECONDARY}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#e3e1db] bg-white px-2.5 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
             >
-              <UserPlus className="h-4 w-4" />
-              Thêm demo
+              <UserPlus className="h-3.5 w-3.5" />
+              Demo
             </button>
             <button
               type="button"
               onClick={() => setShowImport((v) => !v)}
-              className={BTN_ACCENT}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary-500 px-3 text-xs font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
             >
-              <Upload className="h-4 w-4" />
-              Nhập user từ JSON
+              <Upload className="h-3.5 w-3.5" />
+              Nhập JSON
             </button>
           </>
         }
@@ -296,14 +337,14 @@ export function UsersPage() {
 
       {/* Import JSON Panel */}
       {showImport && (
-        <SurfaceCard className="p-5 border-primary-200 dark:border-primary-500/30 space-y-3">
+        <SurfaceCard className="p-4 border-primary-200 dark:border-primary-500/30 space-y-3">
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-bold text-[#1c2220] dark:text-white">
                 Nhập danh sách thành viên từ JSON
               </h2>
               <p className="text-xs text-[#64706c] dark:text-slate-400">
-                Hỗ trợ mảng JSON dạng{' '}
+                Mảng JSON:{' '}
                 <code className="font-mono">
                   {`[{"telegram_user_id": 6246958481, "first_name": "Le Nhi", "username": "nhilt12"}]`}
                 </code>
@@ -318,7 +359,7 @@ export function UsersPage() {
             </button>
           </div>
           <textarea
-            rows={5}
+            rows={4}
             value={jsonText}
             onChange={(e) => setJsonText(e.target.value)}
             placeholder={`[\n  { "telegram_user_id": 6246958481, "first_name": "Le Nhi", "username": "nhilt12" }\n]`}
@@ -328,7 +369,7 @@ export function UsersPage() {
             <button
               type="button"
               onClick={() => setShowImport(false)}
-              className={BTN_SECONDARY}
+              className="h-8 rounded-lg border border-[#e3e1db] px-3 text-xs font-medium text-[#1c2220] hover:bg-[#f4f3ee] dark:border-white/10 dark:text-slate-200 cursor-pointer"
             >
               Huỷ
             </button>
@@ -336,7 +377,7 @@ export function UsersPage() {
               type="button"
               disabled={!jsonText.trim() || importMutation.isPending}
               onClick={() => importMutation.mutate()}
-              className={BTN_ACCENT}
+              className="h-8 rounded-lg bg-primary-500 px-3 text-xs font-semibold text-white hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
             >
               {importMutation.isPending ? 'Đang nhập...' : 'Xác nhận nhập'}
             </button>
@@ -344,74 +385,74 @@ export function UsersPage() {
         </SurfaceCard>
       )}
 
-      {/* Compact 1-Row Multi-Filter Card */}
-      <SurfaceCard className="p-4">
+      {/* Slim Compact 1-Row Filter Bar */}
+      <SurfaceCard className="px-3.5 py-3">
         <form
           onSubmit={applyFilter}
-          className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 items-end"
+          className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-12 items-end"
         >
           <div className="lg:col-span-2">
-            <label className="mb-1 block text-[11px] font-semibold text-[#64706c] dark:text-slate-400">
+            <label className="mb-1 block text-[11px] font-medium text-[#64706c] dark:text-slate-400">
               Telegram ID
             </label>
             <input
               value={telegramIdInput}
               onChange={(e) => setTelegramIdInput(e.target.value)}
-              placeholder="Telegram ID..."
-              className={INPUT_CLS}
+              placeholder="ID..."
+              className={COMPACT_INPUT}
             />
           </div>
 
           <div className="lg:col-span-2">
-            <label className="mb-1 block text-[11px] font-semibold text-[#64706c] dark:text-slate-400">
-              Tên (first_name)
+            <label className="mb-1 block text-[11px] font-medium text-[#64706c] dark:text-slate-400">
+              Tên
             </label>
             <input
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
               placeholder="Tên..."
-              className={INPUT_CLS}
+              className={COMPACT_INPUT}
             />
           </div>
 
           <div className="lg:col-span-3">
-            <label className="mb-1 block text-[11px] font-semibold text-[#64706c] dark:text-slate-400">
+            <label className="mb-1 block text-[11px] font-medium text-[#64706c] dark:text-slate-400">
               Username
             </label>
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#96a09c]" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#96a09c]" />
               <input
                 value={usernameInput}
                 onChange={(e) => setUsernameInput(e.target.value)}
-                placeholder="Username..."
-                className={`${INPUT_CLS} pl-9`}
+                placeholder="@username..."
+                className={`${COMPACT_INPUT} pl-8`}
               />
             </div>
           </div>
 
           <div className="lg:col-span-2">
-            <label className="mb-1 block text-[11px] font-semibold text-[#64706c] dark:text-slate-400">
+            <label className="mb-1 block text-[11px] font-medium text-[#64706c] dark:text-slate-400">
               Trạng thái
             </label>
             <select
               value={statusInput}
               onChange={(e) => setStatusInput(e.target.value)}
-              className={`${SELECT_CLS} w-full`}
+              className={COMPACT_SELECT}
             >
               <option value="">Tất cả</option>
               <option value="false">Hoạt động</option>
-              <option value="true">Đã chặn bot</option>
+              <option value="true">Đã chặn</option>
             </select>
           </div>
 
           <div className="lg:col-span-2">
-            <label className="mb-1 block text-[11px] font-semibold text-[#64706c] dark:text-slate-400">
-              Sắp xếp số dư
+            <label className="mb-1 block text-[11px] font-medium text-[#64706c] dark:text-slate-400">
+              Số dư
             </label>
             <select
               value={sortInput}
               onChange={(e) => setSortInput(e.target.value)}
-              className={`${SELECT_CLS} w-full`}
+              className={COMPACT_SELECT}
             >
               <option value="">Mặc định</option>
               <option value="desc">Cao → Thấp</option>
@@ -422,17 +463,17 @@ export function UsersPage() {
           <div className="flex items-center gap-1.5 lg:col-span-1">
             <button
               type="submit"
-              className="inline-flex h-[42px] flex-1 items-center justify-center gap-1 rounded-xl bg-primary-500 px-3 text-xs font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
-              title="Áp dụng bộ lọc"
+              className="inline-flex h-8.5 flex-1 items-center justify-center gap-1 rounded-lg bg-primary-500 px-2.5 text-xs font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
+              title="Lọc"
             >
-              <Filter className="h-3.5 w-3.5" />
+              <Filter className="h-3 w-3" />
               Lọc
             </button>
             <button
               type="button"
               onClick={resetFilters}
-              className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-[#e3e1db] bg-white text-[#64706c] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
-              title="Reset bộ lọc"
+              className="inline-flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-lg border border-[#e3e1db] bg-white text-[#64706c] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
+              title="Reset"
             >
               <RotateCcw className="h-3.5 w-3.5" />
             </button>
@@ -440,57 +481,115 @@ export function UsersPage() {
         </form>
       </SurfaceCard>
 
-      {/* Clean Full-Width Table */}
+      {/* Bulk Selection Action Bar (appears whenever >= 1 user checked) */}
+      {selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50/80 px-4 py-2 text-xs dark:border-red-500/25 dark:bg-red-500/10">
+          <span className="font-semibold text-red-700 dark:text-red-300">
+            Đã chọn {selectedIds.length} thành viên
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="rounded-lg border border-red-200 bg-white px-2.5 py-1 font-medium text-[#64706c] hover:bg-red-50 dark:border-white/10 dark:bg-transparent dark:text-slate-300 cursor-pointer"
+            >
+              Bỏ chọn
+            </button>
+            <button
+              type="button"
+              disabled={bulkDeleteMutation.isPending}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `Xoá ${selectedIds.length} thành viên đã chọn? (Các thành viên đã có đơn hàng/ticket sẽ tự động được giữ lại.)`,
+                  )
+                ) {
+                  bulkDeleteMutation.mutate(selectedIds);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1 font-semibold text-white transition hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Xoá đã chọn ({selectedIds.length})
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Clean Full-Width Table with Checkboxes */}
       <SurfaceCard className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
             <thead className="bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
-                <th className="px-4 py-3">#</th>
-                <th className="px-4 py-3">Telegram ID</th>
-                <th className="px-4 py-3">Tên</th>
-                <th className="px-4 py-3">Username</th>
-                <th className="px-4 py-3">Số dư</th>
-                <th className="px-4 py-3">Trạng thái</th>
-                <th className="px-4 py-3">Ngày tham gia</th>
-                <th className="px-4 py-3 text-right">Thao tác</th>
+                <th className="w-10 px-3.5 py-2.5 text-center">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAll}
+                    aria-label="Chọn tất cả"
+                    className="h-3.5 w-3.5 rounded accent-primary-500 cursor-pointer"
+                  />
+                </th>
+                <th className="px-3 py-2.5">#</th>
+                <th className="px-3 py-2.5">Telegram ID</th>
+                <th className="px-3 py-2.5">Tên</th>
+                <th className="px-3 py-2.5">Username</th>
+                <th className="px-3 py-2.5">Số dư</th>
+                <th className="px-3 py-2.5">Trạng thái</th>
+                <th className="px-3 py-2.5">Ngày tham gia</th>
+                <th className="px-4 py-2.5 text-right">Thao tác</th>
               </tr>
             </thead>
             <tbody>
               {isLoading ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-sm text-[#64706c]">
+                  <td colSpan={9} className="px-4 py-8 text-center text-sm text-[#64706c]">
                     Đang tải danh sách thành viên...
                   </td>
                 </tr>
-              ) : (data?.items.length ?? 0) === 0 ? (
+              ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-sm text-[#64706c]">
+                  <td colSpan={9} className="px-4 py-8 text-center text-sm text-[#64706c]">
                     Không tìm thấy thành viên nào.
                   </td>
                 </tr>
               ) : (
-                data?.items.map((u) => {
+                items.map((u) => {
+                  const checked = selectedIds.includes(u.id);
                   const fullName =
                     [u.firstName, u.lastName].filter(Boolean).join(' ') || '—';
                   return (
                     <tr
                       key={u.id}
-                      className="border-t border-[#f0eee9] text-sm transition hover:bg-[#faf9f6] dark:border-white/[0.05] dark:hover:bg-white/[0.02]"
+                      className={`border-t border-[#f0eee9] text-sm transition dark:border-white/[0.05] ${
+                        checked
+                          ? 'bg-primary-50/50 dark:bg-primary-500/10'
+                          : 'hover:bg-[#faf9f6] dark:hover:bg-white/[0.02]'
+                      }`}
                     >
-                      <td className="px-4 py-3 font-mono text-xs text-[#64706c]">
+                      <td className="px-3.5 py-2.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleOne(u.id)}
+                          aria-label={`Chọn ${fullName}`}
+                          className="h-3.5 w-3.5 rounded accent-primary-500 cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-xs text-[#64706c]">
                         {u.id}
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs font-medium text-[#1c2220] dark:text-slate-200">
+                      <td className="px-3 py-2.5 font-mono text-xs font-medium text-[#1c2220] dark:text-slate-200">
                         {u.telegramUserId}
                       </td>
-                      <td className="px-4 py-3 font-medium text-[#1c2220] dark:text-white">
+                      <td className="px-3 py-2.5 text-[13px] font-medium text-[#1c2220] dark:text-white">
                         {fullName}
                       </td>
-                      <td className="px-4 py-3 text-xs text-[#64706c] dark:text-slate-300">
+                      <td className="px-3 py-2.5 text-xs text-[#64706c] dark:text-slate-300">
                         {u.username ? `@${u.username}` : '—'}
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
+                      <td className="px-3 py-2.5 whitespace-nowrap">
                         <div className="text-xs font-semibold text-[#1c2220] dark:text-white">
                           {formatVnd(u.pointsBalance)}
                         </div>
@@ -500,9 +599,9 @@ export function UsersPage() {
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
+                      <td className="px-3 py-2.5 whitespace-nowrap">
                         <span
-                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                             u.isBlocked
                               ? 'bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-400'
                               : 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
@@ -512,17 +611,17 @@ export function UsersPage() {
                         </span>
                       </td>
                       <td
-                        className="px-4 py-3 text-xs text-[#64706c] whitespace-nowrap"
+                        className="px-3 py-2.5 text-xs text-[#64706c] whitespace-nowrap"
                         title={new Date(u.firstSeenAt).toLocaleString('vi-VN')}
                       >
                         {new Date(u.firstSeenAt).toLocaleDateString('vi-VN')}
                       </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
                             onClick={() => setSelectedUserId(u.id)}
-                            className="rounded-lg bg-primary-50 px-2.5 py-1 text-xs font-semibold text-primary-700 transition hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300 cursor-pointer"
+                            className="rounded-md bg-primary-50 px-2 py-1 text-[11px] font-semibold text-primary-700 transition hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300 cursor-pointer"
                           >
                             Chi tiết
                           </button>
@@ -537,11 +636,10 @@ export function UsersPage() {
                                 deleteMutation.mutate(u.id);
                               }
                             }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2 py-1 text-xs font-medium text-red-600 transition hover:bg-red-50 dark:border-red-500/20 dark:text-red-400 dark:hover:bg-red-500/10 cursor-pointer"
+                            className="rounded-md p-1 text-red-500 transition hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
                             title="Xoá thành viên"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
-                            Xoá
                           </button>
                         </div>
                       </td>
@@ -554,23 +652,29 @@ export function UsersPage() {
         </div>
 
         {(data?.pagination.totalPages ?? 1) > 1 && (
-          <div className="flex items-center justify-between border-t border-[#f0eee9] px-4 py-3 text-xs text-[#64706c] dark:border-white/[0.07]">
+          <div className="flex items-center justify-between border-t border-[#f0eee9] px-4 py-2.5 text-xs text-[#64706c] dark:border-white/[0.07]">
             <span>
-              Trang {data?.pagination.page} / {data?.pagination.totalPages} (hiển thị{' '}
-              {data?.items.length} / {data?.pagination.total})
+              Trang {data?.pagination.page} / {data?.pagination.totalPages} ({items.length} /{' '}
+              {data?.pagination.total})
             </span>
-            <div className="space-x-2">
+            <div className="space-x-1.5">
               <button
                 disabled={page <= 1}
-                onClick={() => setPage((p) => p - 1)}
-                className="rounded-lg border border-[#e3e1db] px-3 py-1 disabled:opacity-40 cursor-pointer"
+                onClick={() => {
+                  setPage((p) => p - 1);
+                  setSelectedIds([]);
+                }}
+                className="rounded-md border border-[#e3e1db] px-2.5 py-1 disabled:opacity-40 cursor-pointer"
               >
                 Trước
               </button>
               <button
                 disabled={page >= (data?.pagination.totalPages ?? 1)}
-                onClick={() => setPage((p) => p + 1)}
-                className="rounded-lg border border-[#e3e1db] px-3 py-1 disabled:opacity-40 cursor-pointer"
+                onClick={() => {
+                  setPage((p) => p + 1);
+                  setSelectedIds([]);
+                }}
+                className="rounded-md border border-[#e3e1db] px-2.5 py-1 disabled:opacity-40 cursor-pointer"
               >
                 Sau
               </button>
@@ -640,7 +744,6 @@ export function UsersPage() {
                     </div>
                   </div>
 
-                  {/* Balance Update */}
                   <div className="space-y-2 rounded-xl border border-[#eceae4] p-4 dark:border-white/[0.08]">
                     <div className="text-xs font-semibold text-[#1c2220] dark:text-white">
                       Số dư tài khoản (VND / Điểm thưởng)
@@ -669,7 +772,6 @@ export function UsersPage() {
                     </div>
                   </div>
 
-                  {/* Recent Orders */}
                   <div className="space-y-2">
                     <div className="text-xs font-semibold uppercase tracking-wider text-[#64706c]">
                       Đơn hàng gần đây ({detail.orders.length})

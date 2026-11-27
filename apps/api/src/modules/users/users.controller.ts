@@ -55,6 +55,15 @@ class ImportUsersJsonDto {
   users: ImportUserEntry[];
 }
 
+class BulkDeleteUsersDto {
+  @IsInt()
+  botId: number;
+
+  @IsArray()
+  @IsInt({ each: true })
+  ids: number[];
+}
+
 @Controller('admin/users')
 @UseGuards(JwtAuthGuard)
 export class UsersController {
@@ -111,6 +120,14 @@ export class UsersController {
   @Delete(':id')
   remove(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
     return this.usersService.remove(BigInt(id), admin.id);
+  }
+
+  @Post('bulk-delete')
+  bulkRemove(
+    @Body() dto: BulkDeleteUsersDto,
+    @CurrentAdmin() admin: { id: bigint },
+  ) {
+    return this.usersService.bulkRemove(BigInt(dto.botId), dto.ids, admin.id);
   }
 
   @Post('import-json')
