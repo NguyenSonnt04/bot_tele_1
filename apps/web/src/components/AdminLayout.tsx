@@ -105,7 +105,9 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
-    if (!currentBotId && bots.length > 0) {
+    if (bots.length === 0) return;
+    const exists = bots.some((b) => String(b.id) === currentBotId);
+    if (!currentBotId || !exists) {
       const next = new URLSearchParams(searchParams);
       next.set('bot_id', String(bots[0].id));
       setSearchParams(next, { replace: true });
