@@ -93,6 +93,11 @@ function shutdown() {
       child.kill('SIGTERM');
     }
   }
+  try {
+    execSync('node scripts/pg-local.mjs stop', { cwd: rootDir, stdio: 'inherit' });
+  } catch {
+    // Ignore if external DB or already stopped
+  }
   process.exit(0);
 }
 
