@@ -258,79 +258,91 @@ export function BotsPage() {
         />
       )}
 
-      {/* Compact Create Bot Panel */}
+      {/* Create Bot Modal */}
       {showCreate && (
-        <SurfaceCard className="p-4 border-primary-200 dark:border-primary-500/30">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#1c2220] dark:text-white">
-              Kết nối Bot Telegram mới
-            </h2>
-            <button
-              type="button"
-              onClick={() => setShowCreate(false)}
-              className="rounded-lg p-1 text-[#64706c] hover:bg-[#f4f3ee] cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <form
-            onSubmit={handleCreate}
-            className="grid grid-cols-1 gap-3 md:grid-cols-12 items-end"
-          >
-            <div className="md:col-span-3">
-              <label className="mb-1 block text-[11px] font-semibold text-[#64706c]">
-                Tên hiển thị *
-              </label>
-              <input
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="VD: Shop Chính"
-                className={`${INPUT_CLS} !py-2 !text-xs`}
-              />
-            </div>
-            <div className="md:col-span-5">
-              <label className="mb-1 block text-[11px] font-semibold text-[#64706c]">
-                Telegram Bot Token (@BotFather) *
-              </label>
-              <input
-                required
-                type="password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder="123456:ABC-DEF..."
-                className={`${INPUT_CLS} !py-2 !text-xs`}
-              />
-            </div>
-            <div className="md:col-span-2">
-              <label className="mb-1 block text-[11px] font-semibold text-[#64706c]">
-                Username (tuỳ chọn)
-              </label>
-              <input
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="my_shop_bot"
-                className={`${INPUT_CLS} !py-2 !text-xs`}
-              />
-            </div>
-            <div className="flex gap-1.5 md:col-span-2">
-              <button
-                type="submit"
-                disabled={createMutation.isPending}
-                className="h-9 flex-1 rounded-lg bg-primary-500 px-3 text-xs font-semibold text-white hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
-              >
-                Lưu Bot
-              </button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/35 backdrop-blur-xs"
+            onClick={() => setShowCreate(false)}
+          />
+          <div className="relative z-10 w-full max-w-md rounded-2xl border border-[#e7e5e0] bg-white p-6 shadow-2xl dark:border-white/10 dark:bg-[#121816]">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-[#1c2220] dark:text-white">
+                  Kết nối Bot Telegram mới
+                </h2>
+                <p className="mt-0.5 text-xs text-[#64706c] dark:text-slate-400">
+                  Lấy Token từ @BotFather — hệ thống mã hóa AES-256-GCM trước khi lưu.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
-                className="h-9 rounded-lg border border-[#e3e1db] px-3 text-xs font-medium text-[#64706c] hover:bg-[#f4f3ee] cursor-pointer"
+                className="rounded-lg p-1.5 text-[#64706c] hover:bg-[#f4f3ee] dark:hover:bg-white/10 cursor-pointer"
+                aria-label="Đóng"
               >
-                Huỷ
+                <X className="h-4 w-4" />
               </button>
             </div>
-          </form>
-        </SurfaceCard>
+
+            <form onSubmit={handleCreate} className="space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-300">
+                  Tên hiển thị *
+                </label>
+                <input
+                  required
+                  autoFocus
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="VD: Shop Chính"
+                  className={INPUT_CLS}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-300">
+                  Telegram Bot Token (@BotFather) *
+                </label>
+                <input
+                  required
+                  type="password"
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder="123456789:AAH..."
+                  className={INPUT_CLS}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-300">
+                  Username (tuỳ chọn)
+                </label>
+                <input
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="my_shop_bot"
+                  className={INPUT_CLS}
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-[#efede8] pt-4 dark:border-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setShowCreate(false)}
+                  className="h-9 rounded-lg border border-[#e3e1db] px-3.5 text-xs font-medium text-[#64706c] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                >
+                  Huỷ
+                </button>
+                <button
+                  type="submit"
+                  disabled={createMutation.isPending}
+                  className="h-9 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
+                >
+                  {createMutation.isPending ? 'Đang lưu...' : 'Tạo Bot'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* Main Split Workspace: Left Bot List + Right Live Studio & Telegram Preview */}
