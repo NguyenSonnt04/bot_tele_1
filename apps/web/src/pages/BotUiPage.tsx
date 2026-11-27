@@ -20,7 +20,6 @@ import {
 } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import {
-  INPUT_CLS,
   NoticeBanner,
   PageHeader,
   SurfaceCard,
@@ -47,6 +46,12 @@ interface BotRecord {
   pollingRunning?: boolean;
   uiConfigJson: Partial<BotUiConfig> | null;
 }
+
+const STUDIO_INPUT =
+  'h-8.5 w-full rounded-lg border border-[#e3e1db] bg-[#faf9f6] px-2.5 text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white';
+
+const STUDIO_TEXTAREA =
+  'w-full rounded-lg border border-[#e3e1db] bg-[#faf9f6] px-3 py-2 text-xs leading-relaxed text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white';
 
 const TG_BTN_CLS =
   'flex-1 min-w-0 truncate rounded-[9px] bg-[#162721]/42 px-2.5 py-[7px] text-center text-[11.5px] font-medium text-white backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition hover:bg-[#162721]/56 active:scale-[0.99] dark:bg-[#233240]/85 dark:hover:bg-[#2c3f50] cursor-pointer';
@@ -236,20 +241,20 @@ export function BotUiPage() {
                     Lời chào đầu menu (/start)
                   </label>
                   <textarea
-                    rows={5}
+                    rows={4}
                     value={uiDraft.welcomeMessage}
                     onChange={(e) =>
                       setUiDraft({ ...uiDraft, welcomeMessage: e.target.value })
                     }
-                    className={`${INPUT_CLS} !text-sm`}
+                    className={STUDIO_TEXTAREA}
                   />
                   <p className="mt-1 text-[11px] text-[#8b9490]">
                     Hiển thị ngay khi khách gửi lệnh <code className="font-mono">/start</code> hoặc bấm nút Menu chính.
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#ebe9e3] bg-[#faf9f6] px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[#ebe9e3] bg-[#faf9f6] px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
                     <div>
                       <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                         Số cột danh mục
@@ -258,7 +263,7 @@ export function BotUiPage() {
                         Khuyến nghị 2 cột
                       </div>
                     </div>
-                    <div className="inline-flex items-center gap-1 rounded-lg bg-[#ecebe5] p-1 dark:bg-white/[0.06]">
+                    <div className="inline-flex items-center gap-0.5 rounded-md bg-[#ecebe5] p-0.5 dark:bg-white/[0.06]">
                       {([1, 2, 3] as const).map((cols) => (
                         <button
                           key={cols}
@@ -266,7 +271,7 @@ export function BotUiPage() {
                           onClick={() =>
                             setUiDraft({ ...uiDraft, mainMenuColumns: cols })
                           }
-                          className={`h-7 rounded-md px-3 text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                          className={`h-6.5 rounded px-2.5 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
                             uiDraft.mainMenuColumns === cols
                               ? 'bg-primary-500 text-white shadow-2xs'
                               : 'text-[#64706c] hover:text-[#1c2220] dark:text-slate-300 dark:hover:text-white'
@@ -278,7 +283,7 @@ export function BotUiPage() {
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                  <div className="rounded-lg border border-[#ebe9e3] bg-[#faf9f6] px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                         Hiện nhóm sản phẩm nổi bật
@@ -294,7 +299,7 @@ export function BotUiPage() {
                       />
                     </div>
                     <div className="mt-2 flex items-center gap-2">
-                      <span className="text-[11.5px] text-[#64706c] shrink-0">
+                      <span className="text-[11px] text-[#64706c] shrink-0">
                         Tiền tố:
                       </span>
                       <input
@@ -307,7 +312,7 @@ export function BotUiPage() {
                         }
                         disabled={!uiDraft.showFeaturedOnMain}
                         placeholder="Để trống nếu không cần"
-                        className="h-7.5 w-full rounded-lg border border-[#e3e1db] bg-white px-2.5 text-xs text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+                        className="h-7 w-full rounded-md border border-[#e3e1db] bg-white px-2.5 text-xs text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
                       />
                     </div>
                   </div>
@@ -466,7 +471,7 @@ export function BotUiPage() {
                     onChange={(e) =>
                       setUiDraft({ ...uiDraft, supportContact: e.target.value })
                     }
-                    className={INPUT_CLS}
+                    className={STUDIO_INPUT}
                   />
                 </div>
               </>
@@ -476,7 +481,7 @@ export function BotUiPage() {
             {studioTab === 'category' && (
               <>
                 <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                  <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                     Mẫu tiêu đề khi khách mở danh mục
                   </label>
                   <textarea
@@ -488,9 +493,9 @@ export function BotUiPage() {
                         categoryHeaderTemplate: e.target.value,
                       })
                     }
-                    className={INPUT_CLS}
+                    className={STUDIO_TEXTAREA}
                   />
-                  <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] text-[#64706c]">
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-[#64706c]">
                     <span>Biến hỗ trợ:</span>
                     {['{{icon}}', '{{name}}'].map((tag) => (
                       <code
@@ -503,12 +508,12 @@ export function BotUiPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 items-end">
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#ebe9e3] bg-[#faf9f6] px-4 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 items-end">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[#ebe9e3] bg-[#faf9f6] px-3 py-2 dark:border-white/[0.08] dark:bg-white/[0.02]">
                     <span className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Số cột danh mục con
                     </span>
-                    <div className="inline-flex items-center gap-1 rounded-lg bg-[#ecebe5] p-1 dark:bg-white/[0.06]">
+                    <div className="inline-flex items-center gap-0.5 rounded-md bg-[#ecebe5] p-0.5 dark:bg-white/[0.06]">
                       {([1, 2, 3] as const).map((cols) => (
                         <button
                           key={cols}
@@ -516,7 +521,7 @@ export function BotUiPage() {
                           onClick={() =>
                             setUiDraft({ ...uiDraft, subCategoryColumns: cols })
                           }
-                          className={`h-7 rounded-md px-3 text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                          className={`h-6.5 rounded px-2.5 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
                             uiDraft.subCategoryColumns === cols
                               ? 'bg-primary-500 text-white shadow-2xs'
                               : 'text-[#64706c] hover:text-[#1c2220] dark:text-slate-300 dark:hover:text-white'
@@ -529,7 +534,7 @@ export function BotUiPage() {
                   </div>
 
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                    <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Nhãn nút quay lại danh mục cha
                     </label>
                     <input
@@ -541,13 +546,13 @@ export function BotUiPage() {
                         })
                       }
                       placeholder="Quay lại"
-                      className={INPUT_CLS}
+                      className={STUDIO_INPUT}
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                  <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                     Thông báo khi danh mục chưa có sản phẩm
                   </label>
                   <input
@@ -558,7 +563,7 @@ export function BotUiPage() {
                         emptyCategoryText: e.target.value,
                       })
                     }
-                    className={INPUT_CLS}
+                    className={STUDIO_INPUT}
                   />
                 </div>
               </>
@@ -568,7 +573,7 @@ export function BotUiPage() {
             {studioTab === 'product' && (
               <>
                 <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                  <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                     Định dạng nút sản phẩm trong danh sách
                   </label>
                   <input
@@ -579,9 +584,9 @@ export function BotUiPage() {
                         productButtonTemplate: e.target.value,
                       })
                     }
-                    className={`${INPUT_CLS} font-mono text-xs`}
+                    className={`${STUDIO_INPUT} font-mono`}
                   />
-                  <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] text-[#64706c]">
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-[#64706c]">
                     <span>Biến hỗ trợ:</span>
                     {['{{name}}', '{{price}}', '{{stock}}'].map((tag) => (
                       <code
@@ -594,9 +599,9 @@ export function BotUiPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                    <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Nhãn còn hàng
                     </label>
                     <input
@@ -608,11 +613,11 @@ export function BotUiPage() {
                         })
                       }
                       placeholder="(Còn {{count}})"
-                      className={INPUT_CLS}
+                      className={STUDIO_INPUT}
                     />
                   </div>
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                    <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Nhãn kho vô hạn
                     </label>
                     <input
@@ -624,11 +629,11 @@ export function BotUiPage() {
                         })
                       }
                       placeholder="(Còn ∞)"
-                      className={INPUT_CLS}
+                      className={STUDIO_INPUT}
                     />
                   </div>
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                    <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Nhãn hết hàng
                     </label>
                     <input
@@ -640,17 +645,17 @@ export function BotUiPage() {
                         })
                       }
                       placeholder="(Hết hàng)"
-                      className={INPUT_CLS}
+                      className={STUDIO_INPUT}
                     />
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-4 rounded-xl border border-[#ebe9e3] bg-[#faf9f6] px-4 py-3.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-[#ebe9e3] bg-[#faf9f6] px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
                   <div>
                     <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Ẩn sản phẩm đã hết hàng khỏi danh sách
                     </div>
-                    <div className="mt-0.5 text-[11.5px] text-[#64706c] dark:text-slate-400">
+                    <div className="mt-0.5 text-[11px] text-[#64706c] dark:text-slate-400">
                       Nếu tắt, khách vẫn thấy nút sản phẩm hết hàng để bấm đăng ký nhận thông báo khi về hàng.
                     </div>
                   </div>
@@ -671,11 +676,11 @@ export function BotUiPage() {
             {studioTab === 'detail' && (
               <>
                 <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                  <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                     Mẫu tin nhắn chi tiết sản phẩm
                   </label>
                   <textarea
-                    rows={5}
+                    rows={4}
                     value={uiDraft.productDetailTemplate}
                     onChange={(e) =>
                       setUiDraft({
@@ -683,9 +688,9 @@ export function BotUiPage() {
                         productDetailTemplate: e.target.value,
                       })
                     }
-                    className={`${INPUT_CLS} font-mono text-xs`}
+                    className={`${STUDIO_TEXTAREA} font-mono`}
                   />
-                  <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] text-[#64706c]">
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-[#64706c]">
                     <span>Biến:</span>
                     {[
                       '{{name}}',
@@ -704,9 +709,9 @@ export function BotUiPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                    <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Tiền tố nút mua nhanh
                     </label>
                     <input
@@ -718,11 +723,11 @@ export function BotUiPage() {
                         })
                       }
                       placeholder="Mua"
-                      className={INPUT_CLS}
+                      className={STUDIO_INPUT}
                     />
                   </div>
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                    <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Nút đăng ký báo có hàng
                     </label>
                     <input
@@ -734,13 +739,13 @@ export function BotUiPage() {
                         })
                       }
                       placeholder="Báo cho tôi khi có hàng"
-                      className={INPUT_CLS}
+                      className={STUDIO_INPUT}
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                  <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                     Hướng dẫn thanh toán (hiện khi khách tạo đơn)
                   </label>
                   <textarea
@@ -749,16 +754,16 @@ export function BotUiPage() {
                     onChange={(e) =>
                       setUiDraft({ ...uiDraft, paymentGuide: e.target.value })
                     }
-                    className={INPUT_CLS}
+                    className={STUDIO_TEXTAREA}
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                  <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                     Mẫu tin giao tài khoản tự động ({'{{orderCode}}, {{productName}}, {{warrantyInfo}}, {{credentials}}'})
                   </label>
                   <textarea
-                    rows={4}
+                    rows={3}
                     value={uiDraft.deliveryTemplate}
                     onChange={(e) =>
                       setUiDraft({
@@ -766,7 +771,7 @@ export function BotUiPage() {
                         deliveryTemplate: e.target.value,
                       })
                     }
-                    className={`${INPUT_CLS} font-mono text-xs`}
+                    className={`${STUDIO_TEXTAREA} font-mono`}
                   />
                 </div>
               </>
