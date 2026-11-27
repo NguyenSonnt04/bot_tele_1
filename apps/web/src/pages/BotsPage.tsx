@@ -1,7 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Play, Plus, Save, Settings2, Square, Trash2 } from 'lucide-react';
+import { Bot, ExternalLink, Play, Plus, Save, Settings2, Square, Trash2, Wifi } from 'lucide-react';
 import { BotUiConfig, DEFAULT_BOT_UI_CONFIG } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import {
@@ -20,6 +20,7 @@ interface BotRecord {
   username: string | null;
   telegramBotId: string | null;
   isActive: boolean;
+  pollingRunning?: boolean;
   uiConfigJson: Partial<BotUiConfig>;
   _count?: {
     categories: number;
@@ -27,6 +28,19 @@ interface BotRecord {
     botUsers: number;
     orders: number;
   };
+}
+
+interface ConnectionCheckResult {
+  ok: boolean;
+  latencyMs: number;
+  telegramBotId?: string;
+  username?: string | null;
+  firstName?: string;
+  pollingRunning?: boolean;
+  webhookUrl?: string | null;
+  pendingUpdateCount?: number;
+  lastErrorMessage?: string | null;
+  error?: string;
 }
 
 export function BotsPage() {
@@ -41,6 +55,8 @@ export function BotsPage() {
   const [uiDraft, setUiDraft] = useState<BotUiConfig>(DEFAULT_BOT_UI_CONFIG);
   const [editToken, setEditToken] = useState('');
   const [notice, setNotice] = useState<{ msg: string; tone: 'info' | 'success' | 'error' } | null>(null);
+  const [checkResults, setCheckResults] = useState<Record<number, ConnectionCheckResult>>({});
+  const [checkingBotId, setCheckingBotId] = useState<number | null>(null);
 
   const { data: bots = [], isLoading } = useQuery({
     queryKey: ['bots'],
@@ -102,6 +118,38 @@ export function BotsPage() {
         msg: err instanceof Error ? err.message : 'Lỗi kết nối Telegram (kiểm tra lại Bot Token)',
         tone: 'error',
       }),
+  });
+
+  const checkConnectionMutation = useMutation({
+    mutationFn: async (id: number) => {
+      setCheckingBotId(id);
+      return apiFetch<ConnectionCheckResult>(`/admin/bots/${id}/check-connection`, {
+        method: 'POST',
+      });
+    },
+    onSuccess: (res, id) => {
+      setCheckingBotId(null);
+      setCheckResults((prev) => ({ ...prev, [id]: res }));
+      qc.invalidateQueries({ queryKey: ['bots'] });
+      if (res.ok) {
+        setNotice({
+          msg: `Kết nối Bot #${id} (@${res.username ?? 'unknown'}) thành công (${res.latencyMs}ms)!`,
+          tone: 'success',
+        });
+      } else {
+        setNotice({
+          msg: `Kiểm tra kết nối Bot #${id} thất bại: ${res.error ?? 'Token không hợp lệ'}`,
+          tone: 'error',
+        });
+      }
+    },
+    onError: (err, id) => {
+      setCheckingBotId(null);
+      setNotice({
+        msg: `Lỗi kiểm tra Bot #${id}: ${err instanceof Error ? err.message : 'Không xác định'}`,
+        tone: 'error',
+      });
+    },
   });
 
   const deleteMutation = useMutation({
@@ -230,11 +278,44 @@ export function BotsPage() {
                     <Bot className="h-5 w-5" />
                   </div>
                   <div>
-                    <div className="font-bold text-slate-900 dark:text-white">
-                      #{bot.id} · {bot.name}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        #{bot.id} · {bot.name}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                          bot.pollingRunning
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                            : 'bg-slate-100 text-slate-500 dark:bg-white/[0.06] dark:text-slate-400'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            bot.pollingRunning ? 'bg-emerald-500' : 'bg-slate-400'
+                          }`}
+                        />
+                        {bot.pollingRunning ? 'Polling đang chạy' : 'Chưa chạy Polling'}
+                      </span>
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {bot.username ? `@${bot.username}` : 'Chưa đồng bộ username'}
+                    <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      {bot.username ? (
+                        <a
+                          href={`https://t.me/${bot.username}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-primary-600 hover:underline dark:text-primary-400"
+                        >
+                          @{bot.username}
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : (
+                        <span>Chưa đồng bộ username</span>
+                      )}
+                      {bot.telegramBotId && (
+                        <span className="font-mono text-[11px] text-slate-400">
+                          ID: {bot.telegramBotId}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -268,7 +349,44 @@ export function BotsPage() {
                 ))}
               </div>
 
+              {checkResults[bot.id] && (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                    checkResults[bot.id].ok
+                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300'
+                      : 'border-red-200 bg-red-50/80 text-red-700 dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-300'
+                  }`}
+                >
+                  {checkResults[bot.id].ok ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        <strong>Telegram API OK</strong> · @{checkResults[bot.id].username} (
+                        {checkResults[bot.id].firstName}) · {checkResults[bot.id].latencyMs}ms
+                      </span>
+                      <span className="text-[11px] opacity-80">
+                        Webhook:{' '}
+                        {checkResults[bot.id].webhookUrl
+                          ? checkResults[bot.id].webhookUrl
+                          : 'Chưa gắn (sẵn sàng Polling)'}
+                      </span>
+                    </div>
+                  ) : (
+                    <div>
+                      <strong>Kết nối thất bại:</strong> {checkResults[bot.id].error}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  onClick={() => checkConnectionMutation.mutate(bot.id)}
+                  disabled={checkingBotId === bot.id}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-primary-200 bg-primary-50/70 px-3 py-2 text-xs font-semibold text-primary-700 transition hover:bg-primary-100 disabled:opacity-50 dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-300 cursor-pointer"
+                >
+                  <Wifi className="h-3.5 w-3.5" />
+                  {checkingBotId === bot.id ? 'Đang kiểm tra...' : 'Kiểm tra kết nối'}
+                </button>
                 <button
                   onClick={() => openEditor(bot)}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"

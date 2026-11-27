@@ -32,6 +32,12 @@ export class TelegramController {
     };
   }
 
+  @Post('admin/bots/:botId/check-connection')
+  @UseGuards(JwtAuthGuard)
+  checkConnection(@Param('botId') botId: string) {
+    return this.manager.checkConnection(BigInt(botId));
+  }
+
   @Post('admin/bots/:botId/start-polling')
   @UseGuards(JwtAuthGuard)
   startPolling(@Param('botId') botId: string) {

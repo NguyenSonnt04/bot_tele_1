@@ -45,7 +45,11 @@ export class BotsService {
         },
       },
     });
-    return bots;
+    return bots.map((b) => ({
+      ...b,
+      telegramBotId: b.telegramBotId ? b.telegramBotId.toString() : null,
+      pollingRunning: this.telegramManager.isPolling(b.id),
+    }));
   }
 
   async getById(botId: bigint) {

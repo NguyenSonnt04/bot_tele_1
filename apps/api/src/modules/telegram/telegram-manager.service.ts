@@ -69,12 +69,48 @@ export class TelegramManagerService implements OnModuleDestroy {
     return { ok: true };
   }
 
+  async checkConnection(botId: bigint) {
+    const start = performance.now();
+    try {
+      const bot = await this.getOrCreateBot(botId);
+      const [me, webhookInfo] = await Promise.all([
+        bot.api.getMe(),
+        bot.api.getWebhookInfo(),
+      ]);
+      const latencyMs = Math.round(performance.now() - start);
+
+      await this.prisma.bot.update({
+        where: { id: botId },
+        data: {
+          telegramBotId: BigInt(me.id),
+          username: me.username ?? null,
+        },
+      });
+
+      return {
+        ok: true,
+        latencyMs,
+        telegramBotId: String(me.id),
+        username: me.username ?? null,
+        firstName: me.first_name,
+        pollingRunning: this.isPolling(botId),
+        webhookUrl: webhookInfo.url || null,
+        pendingUpdateCount: webhookInfo.pending_update_count ?? 0,
+        lastErrorMessage: webhookInfo.last_error_message ?? null,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        latencyMs: Math.round(performance.now() - start),
+        pollingRunning: this.isPolling(botId),
+        error: msg,
+      };
+    }
+  }
+
   async startPolling(botId: bigint) {
     const key = botId.toString();
-    if (this.pollingActive.has(key)) {
-      return { running: true, message: 'Bot đang chạy polling' };
-    }
-
     const bot = await this.getOrCreateBot(botId);
     const me = await bot.api.getMe();
 
@@ -86,15 +122,29 @@ export class TelegramManagerService implements OnModuleDestroy {
       },
     });
 
+    if (this.pollingActive.has(key)) {
+      return {
+        running: true,
+        telegramBotId: String(me.id),
+        username: me.username,
+        message: 'Bot đang chạy polling',
+      };
+    }
+
+    // Clear any existing webhook so Telegram long-polling receives updates cleanly
+    await bot.api.deleteWebhook({ drop_pending_updates: false });
+
     this.pollingActive.add(key);
-    void bot.start({
-      onStart: () => {
-        this.logger.log(`Started polling for Bot #${key} (@${me.username})`);
-      },
-    }).catch((err) => {
-      this.pollingActive.delete(key);
-      this.logger.error(`Polling stopped for Bot #${key}: ${err}`);
-    });
+    void bot
+      .start({
+        onStart: () => {
+          this.logger.log(`Started polling for Bot #${key} (@${me.username})`);
+        },
+      })
+      .catch((err) => {
+        this.pollingActive.delete(key);
+        this.logger.error(`Polling stopped for Bot #${key}: ${err}`);
+      });
 
     return {
       running: true,
