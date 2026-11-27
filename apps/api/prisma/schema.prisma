@@ -1,0 +1,530 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AdminRole {
+  OWNER
+  INVENTORY
+  SUPPORT
+  ACCOUNTANT
+}
+
+enum StockMode {
+  ACCOUNT_POOL
+  INFINITE
+}
+
+enum AccountStatus {
+  AVAILABLE
+  RESERVED
+  SOLD
+  WARRANTY_REPLACED
+  DEFECTIVE
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  DELIVERED
+  EXPIRED
+  CANCELLED
+  EXCEPTION
+  REFUNDED
+}
+
+enum PaymentMethod {
+  BANK_TRANSFER
+  POINTS
+  MANUAL_DEV
+}
+
+enum OrderSource {
+  DIRECT
+  MARKETPLACE
+}
+
+enum RestockSubStatus {
+  WAITING
+  NOTIFIED
+  CANCELLED
+}
+
+enum TicketStatus {
+  NEED_REPLY
+  WAITING_CUSTOMER
+  CLOSED
+}
+
+enum TicketSenderType {
+  CUSTOMER
+  ADMIN
+  SYSTEM
+}
+
+enum PaymentProvider {
+  SEPAY
+  PAYOS
+  EMAIL_READONLY
+}
+
+enum TransactionDirection {
+  IN
+  OUT
+}
+
+enum TransactionMatchStatus {
+  UNMATCHED
+  MATCHED
+  PARTIAL
+  OVERPAID
+  DUPLICATE
+  LATE_EXPIRED
+}
+
+enum RefundMethod {
+  BANK
+  POINTS
+}
+
+enum RefundStatus {
+  REQUESTED
+  APPROVED
+  COMPLETED
+  REJECTED
+}
+
+enum OutboxLane {
+  TRANSACTIONAL
+  BROADCAST
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  DONE
+  FAILED
+}
+
+model Bot {
+  id             BigInt   @id @default(autoincrement())
+  name           String
+  telegramBotId  BigInt?  @unique @map("telegram_bot_id")
+  username       String?
+  tokenEncrypted String   @map("token_encrypted")
+  webhookSecret  String   @map("webhook_secret")
+  isActive       Boolean  @default(true) @map("is_active")
+  uiConfigJson   Json     @default("{}") @map("ui_config_json")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  permissions          BotPermission[]
+  categories           Category[]
+  products             Product[]
+  productAccounts      ProductAccount[]
+  restockSubscriptions RestockSubscription[]
+  customerGroups       CustomerGroup[]
+  botUsers             BotUser[]
+  orders               Order[]
+  paymentChannels      PaymentChannel[]
+  paymentTransactions  PaymentTransaction[]
+  tickets              Ticket[]
+  auditLogs            AuditLog[]
+  jobOutboxes          JobOutbox[]
+
+  @@map("bots")
+}
+
+model AdminUser {
+  id                 BigInt   @id @default(autoincrement())
+  username           String   @unique
+  passwordHash       String   @map("password_hash")
+  mfaSecretEncrypted String?  @map("mfa_secret_encrypted")
+  isSuperAdmin       Boolean  @default(false) @map("is_super_admin")
+  isActive           Boolean  @default(true) @map("is_active")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  permissions      BotPermission[]
+  ticketMessages   TicketMessage[]
+  auditLogs        AuditLog[]
+  requestedRefunds Refund[] @relation("RefundRequestedBy")
+  approvedRefunds  Refund[] @relation("RefundApprovedBy")
+
+  @@map("admin_users")
+}
+
+model BotPermission {
+  id          BigInt    @id @default(autoincrement())
+  adminUserId BigInt    @map("admin_user_id")
+  botId       BigInt    @map("bot_id")
+  role        AdminRole
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  adminUser AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+  bot       Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@unique([adminUserId, botId])
+  @@index([botId])
+  @@map("bot_permissions")
+}
+
+model Category {
+  id        BigInt   @id @default(autoincrement())
+  botId     BigInt   @map("bot_id")
+  parentId  BigInt?  @map("parent_id")
+  name      String
+  imageUrl  String?  @map("image_url")
+  iconEmoji String?  @map("icon_emoji")
+  sortOrder Int      @default(0) @map("sort_order")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  bot      Bot        @relation(fields: [botId], references: [id], onDelete: Cascade)
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children Category[] @relation("CategoryTree")
+  products Product[]
+
+  @@index([botId, parentId, sortOrder])
+  @@map("categories")
+}
+
+model Product {
+  id                       BigInt    @id @default(autoincrement())
+  botId                    BigInt    @map("bot_id")
+  categoryId               BigInt    @map("category_id")
+  name                     String
+  description              String?
+  priceVnd                 BigInt    @map("price_vnd")
+  stockMode                StockMode @default(ACCOUNT_POOL) @map("stock_mode")
+  infiniteContentEncrypted String?   @map("infinite_content_encrypted")
+  warrantyCode             String?   @map("warranty_code")
+  warrantyHours            Int       @default(0) @map("warranty_hours")
+  maxQuantityPerOrder      Int       @default(20) @map("max_quantity_per_order")
+  isFeatured               Boolean   @default(false) @map("is_featured")
+  isActive                 Boolean   @default(true) @map("is_active")
+  isArchived               Boolean   @default(false) @map("is_archived")
+  sortOrder                Int       @default(0) @map("sort_order")
+  availableCount           Int       @default(0) @map("available_count")
+  reservedCount            Int       @default(0) @map("reserved_count")
+  soldCount                Int       @default(0) @map("sold_count")
+  warrantyReplacedCount    Int       @default(0) @map("warranty_replaced_count")
+  defectiveCount           Int       @default(0) @map("defective_count")
+  lastRestockNotifiedAt    DateTime? @map("last_restock_notified_at")
+  createdAt                DateTime  @default(now()) @map("created_at")
+  updatedAt                DateTime  @updatedAt @map("updated_at")
+
+  bot                  Bot                   @relation(fields: [botId], references: [id], onDelete: Cascade)
+  category             Category              @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  accounts             ProductAccount[]
+  restockSubscriptions RestockSubscription[]
+  orders               Order[]
+
+  @@index([botId, categoryId, sortOrder])
+  @@index([botId, isFeatured, isActive])
+  @@map("products")
+}
+
+model ProductAccount {
+  id                  BigInt        @id @default(autoincrement())
+  botId               BigInt        @map("bot_id")
+  productId           BigInt        @map("product_id")
+  credentialEncrypted String        @map("credential_encrypted")
+  credentialHash      String        @map("credential_hash") @db.Char(64)
+  searchHint          String        @map("search_hint")
+  status              AccountStatus @default(AVAILABLE)
+  orderId             BigInt?       @map("order_id")
+  reservedUntil       DateTime?     @map("reserved_until")
+  replacedFromId      BigInt?       @map("replaced_from_id")
+  defectReason        String?       @map("defect_reason")
+  createdAt           DateTime      @default(now()) @map("created_at")
+  soldAt              DateTime?     @map("sold_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
+
+  bot          Bot             @relation(fields: [botId], references: [id], onDelete: Cascade)
+  product      Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  order        Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  replacedFrom ProductAccount? @relation("WarrantyReplacement", fields: [replacedFromId], references: [id], onDelete: SetNull)
+  replacements ProductAccount[] @relation("WarrantyReplacement")
+
+  @@index([botId, productId, status, id])
+  @@index([productId, credentialHash])
+  @@index([productId, searchHint])
+  @@index([orderId])
+  @@map("product_accounts")
+}
+
+model RestockSubscription {
+  id         BigInt           @id @default(autoincrement())
+  botId      BigInt           @map("bot_id")
+  productId  BigInt           @map("product_id")
+  botUserId  BigInt           @map("bot_user_id")
+  status     RestockSubStatus @default(WAITING)
+  notifiedAt DateTime?        @map("notified_at")
+  createdAt  DateTime         @default(now()) @map("created_at")
+
+  bot     Bot     @relation(fields: [botId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  botUser BotUser @relation(fields: [botUserId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, botUserId])
+  @@index([botId, productId, status])
+  @@map("restock_subscriptions")
+}
+
+model CustomerGroup {
+  id          BigInt   @id @default(autoincrement())
+  botId       BigInt   @map("bot_id")
+  name        String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  bot      Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+  botUsers BotUser[]
+
+  @@unique([botId, name])
+  @@map("customer_groups")
+}
+
+model BotUser {
+  id             BigInt   @id @default(autoincrement())
+  botId          BigInt   @map("bot_id")
+  telegramUserId BigInt   @map("telegram_user_id")
+  username       String?
+  firstName      String?  @map("first_name")
+  lastName       String?  @map("last_name")
+  firstSeenAt    DateTime @default(now()) @map("first_seen_at")
+  lastSeenAt     DateTime @default(now()) @map("last_seen_at")
+  isBlocked      Boolean  @default(false) @map("is_blocked")
+  pointsBalance  BigInt   @default(0) @map("points_balance")
+  groupId        BigInt?  @map("group_id")
+
+  bot                  Bot                   @relation(fields: [botId], references: [id], onDelete: Cascade)
+  group                CustomerGroup?        @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  orders               Order[]
+  tickets              Ticket[]
+  restockSubscriptions RestockSubscription[]
+
+  @@unique([botId, telegramUserId])
+  @@index([botId, firstSeenAt])
+  @@map("bot_users")
+}
+
+model Order {
+  id                  BigInt        @id @default(autoincrement())
+  botId               BigInt        @map("bot_id")
+  orderCode           String        @unique @map("order_code")
+  botUserId           BigInt        @map("bot_user_id")
+  productId           BigInt        @map("product_id")
+  productSnapshotJson Json          @map("product_snapshot_json")
+  quantity            Int
+  unitPriceVnd        BigInt        @map("unit_price_vnd")
+  totalVnd            BigInt        @map("total_vnd")
+  paymentMethod       PaymentMethod @default(BANK_TRANSFER) @map("payment_method")
+  source              OrderSource   @default(DIRECT)
+  status              OrderStatus   @default(PENDING_PAYMENT)
+  reservedUntil       DateTime?     @map("reserved_until")
+  paidAt              DateTime?     @map("paid_at")
+  deliveredAt         DateTime?     @map("delivered_at")
+  warrantyExpiresAt   DateTime?     @map("warranty_expires_at")
+  idempotencyKey      String?       @map("idempotency_key")
+  notes               String?
+  createdAt           DateTime      @default(now()) @map("created_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
+
+  bot         Bot                 @relation(fields: [botId], references: [id], onDelete: Cascade)
+  botUser     BotUser             @relation(fields: [botUserId], references: [id], onDelete: Restrict)
+  product     Product             @relation(fields: [productId], references: [id], onDelete: Restrict)
+  accounts    ProductAccount[]
+  allocations PaymentAllocation[]
+  refunds     Refund[]
+  tickets     Ticket[]
+
+  @@unique([botId, idempotencyKey])
+  @@index([botId, status, reservedUntil])
+  @@index([botId, paidAt])
+  @@index([botId, botUserId, createdAt])
+  @@map("orders")
+}
+
+// Payment & reconciliation tables reserved for Phase 4 (no Internet Banking password columns)
+model PaymentChannel {
+  id                     BigInt          @id @default(autoincrement())
+  botId                  BigInt          @map("bot_id")
+  provider               PaymentProvider
+  bankBin                String          @map("bank_bin")
+  bankCode               String          @map("bank_code")
+  accountNumber          String          @map("account_number")
+  accountHolder          String          @map("account_holder")
+  memoPrefix             String          @default("NT") @map("memo_prefix")
+  webhookSecretEncrypted String?         @map("webhook_secret_encrypted")
+  apiTokenEncrypted      String?         @map("api_token_encrypted")
+  isActive               Boolean         @default(false) @map("is_active")
+  createdAt              DateTime        @default(now()) @map("created_at")
+  updatedAt              DateTime        @updatedAt @map("updated_at")
+
+  bot          Bot                  @relation(fields: [botId], references: [id], onDelete: Cascade)
+  transactions PaymentTransaction[]
+
+  @@index([botId, isActive])
+  @@map("payment_channels")
+}
+
+model PaymentTransaction {
+  id              BigInt                 @id @default(autoincrement())
+  botId           BigInt                 @map("bot_id")
+  channelId       BigInt?                @map("channel_id")
+  provider        PaymentProvider
+  providerTxId    String                 @map("provider_tx_id")
+  direction       TransactionDirection   @default(IN)
+  amountVnd       BigInt                 @map("amount_vnd")
+  transferContent String                 @map("transfer_content")
+  occurredAt      DateTime               @map("occurred_at")
+  rawPayloadJson  Json                   @map("raw_payload_json")
+  matchStatus     TransactionMatchStatus @default(UNMATCHED) @map("match_status")
+  createdAt       DateTime               @default(now()) @map("created_at")
+
+  bot         Bot                 @relation(fields: [botId], references: [id], onDelete: Cascade)
+  channel     PaymentChannel?     @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  allocations PaymentAllocation[]
+  refunds     Refund[]
+
+  @@unique([provider, providerTxId])
+  @@index([botId, occurredAt])
+  @@map("payment_transactions")
+}
+
+model PaymentAllocation {
+  id            BigInt   @id @default(autoincrement())
+  transactionId BigInt   @map("transaction_id")
+  orderId       BigInt   @map("order_id")
+  allocatedVnd  BigInt   @map("allocated_vnd")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  transaction PaymentTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  order       Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([transactionId])
+  @@map("payment_allocations")
+}
+
+model Refund {
+  id            BigInt       @id @default(autoincrement())
+  transactionId BigInt?      @map("transaction_id")
+  orderId       BigInt?      @map("order_id")
+  amountVnd     BigInt       @map("amount_vnd")
+  refundMethod  RefundMethod @map("refund_method")
+  bankRefCode   String?      @map("bank_ref_code")
+  reason        String
+  requestedById BigInt       @map("requested_by_id")
+  approvedById  BigInt?      @map("approved_by_id")
+  status        RefundStatus @default(REQUESTED)
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+
+  transaction PaymentTransaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  order       Order?              @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  requestedBy AdminUser           @relation("RefundRequestedBy", fields: [requestedById], references: [id], onDelete: Restrict)
+  approvedBy  AdminUser?          @relation("RefundApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@map("refunds")
+}
+
+model ReconciliationRun {
+  id               BigInt   @id @default(autoincrement())
+  botId            BigInt   @map("bot_id")
+  periodDate       DateTime @map("period_date") @db.Date
+  bankInVnd        BigInt   @default(0) @map("bank_in_vnd")
+  allocatedVnd     BigInt   @default(0) @map("allocated_vnd")
+  unassignedVnd    BigInt   @default(0) @map("unassigned_vnd")
+  refundOrderVnd   BigInt   @default(0) @map("refund_order_vnd")
+  stockMismatchCnt Int      @default(0) @map("stock_mismatch_cnt")
+  isClosed         Boolean  @default(false) @map("is_closed")
+  notes            String?
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  @@unique([botId, periodDate])
+  @@map("reconciliation_runs")
+}
+
+model Ticket {
+  id                   BigInt       @id @default(autoincrement())
+  botId                BigInt       @map("bot_id")
+  orderId              BigInt       @map("order_id")
+  botUserId            BigInt       @map("bot_user_id")
+  subject              String
+  status               TicketStatus @default(NEED_REPLY)
+  isUrgent             Boolean      @default(false) @map("is_urgent")
+  hasUnreadCustomerMsg Boolean      @default(true) @map("has_unread_customer_msg")
+  createdAt            DateTime     @default(now()) @map("created_at")
+  updatedAt            DateTime     @updatedAt @map("updated_at")
+  closedAt             DateTime?    @map("closed_at")
+
+  bot      Bot             @relation(fields: [botId], references: [id], onDelete: Cascade)
+  order    Order           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  botUser  BotUser         @relation(fields: [botUserId], references: [id], onDelete: Restrict)
+  messages TicketMessage[]
+
+  @@index([botId, status, isUrgent])
+  @@index([botId, hasUnreadCustomerMsg])
+  @@map("tickets")
+}
+
+model TicketMessage {
+  id            BigInt           @id @default(autoincrement())
+  ticketId      BigInt           @map("ticket_id")
+  senderType    TicketSenderType @map("sender_type")
+  senderAdminId BigInt?          @map("sender_admin_id")
+  content       String
+  createdAt     DateTime         @default(now()) @map("created_at")
+
+  ticket      Ticket     @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  senderAdmin AdminUser? @relation(fields: [senderAdminId], references: [id], onDelete: SetNull)
+
+  @@index([ticketId, createdAt])
+  @@map("ticket_messages")
+}
+
+model AuditLog {
+  id               BigInt   @id @default(autoincrement())
+  actorId          BigInt?  @map("actor_id")
+  botId            BigInt?  @map("bot_id")
+  action           String
+  targetType       String   @map("target_type")
+  targetId         String?  @map("target_id")
+  metadataRedacted Json?    @map("metadata_redacted")
+  ipAddress        String?  @map("ip_address")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  actor AdminUser? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  bot   Bot?       @relation(fields: [botId], references: [id], onDelete: SetNull)
+
+  @@index([botId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
+
+model JobOutbox {
+  id          BigInt       @id @default(autoincrement())
+  botId       BigInt       @map("bot_id")
+  lane        OutboxLane   @default(TRANSACTIONAL)
+  jobType     String       @map("job_type")
+  payloadJson Json         @map("payload_json")
+  status      OutboxStatus @default(PENDING)
+  attempts    Int          @default(0)
+  nextRunAt   DateTime     @default(now()) @map("next_run_at")
+  lastError   String?      @map("last_error")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+
+  bot Bot @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@index([status, lane, nextRunAt])
+  @@map("job_outbox")
+}

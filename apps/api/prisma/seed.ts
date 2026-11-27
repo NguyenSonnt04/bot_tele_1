@@ -1,0 +1,159 @@
+import { config as loadEnv } from 'dotenv';
+import { resolve } from 'path';
+import { PrismaClient, StockMode, AccountStatus } from '@prisma/client';
+import * as bcrypt from 'bcryptjs';
+import { randomBytes } from 'crypto';
+import { DEFAULT_BOT_UI_CONFIG } from '@bot/shared';
+import { CryptoService } from '../src/common/crypto/crypto.service';
+
+loadEnv({ path: resolve(__dirname, '../../../.env') });
+loadEnv();
+
+const prisma = new PrismaClient();
+const crypto = new CryptoService();
+
+async function main() {
+  const username = process.env.SEED_ADMIN_USERNAME ?? 'admin';
+  const password = process.env.SEED_ADMIN_PASSWORD ?? 'Admin@123456';
+  const passwordHash = await bcrypt.hash(password, 10);
+
+  const admin = await prisma.adminUser.upsert({
+    where: { username },
+    update: {},
+    create: {
+      username,
+      passwordHash,
+      isSuperAdmin: true,
+      isActive: true,
+    },
+  });
+
+  let bot = await prisma.bot.findFirst({
+    where: { name: 'Nexora Hub Store' },
+  });
+
+  if (!bot) {
+    bot = await prisma.bot.create({
+      data: {
+        name: 'Nexora Hub Store',
+        username: 'nexora_hub_demo_bot',
+        tokenEncrypted: crypto.encrypt('REPLACE_WITH_REAL_BOTFATHER_TOKEN'),
+        webhookSecret: randomBytes(24).toString('hex'),
+        isActive: true,
+        uiConfigJson: DEFAULT_BOT_UI_CONFIG as unknown as Record<string, string>,
+      },
+    });
+  }
+
+  let catChatGpt = await prisma.category.findFirst({
+    where: { botId: bot.id, name: 'ChatGPT' },
+  });
+  if (!catChatGpt) {
+    catChatGpt = await prisma.category.create({
+      data: {
+        botId: bot.id,
+        name: 'ChatGPT',
+        iconEmoji: '🤖',
+        sortOrder: 0,
+        isActive: true,
+      },
+    });
+  }
+
+  let catTools = await prisma.category.findFirst({
+    where: { botId: bot.id, name: 'Công cụ AI & Tool' },
+  });
+  if (!catTools) {
+    catTools = await prisma.category.create({
+      data: {
+        botId: bot.id,
+        name: 'Công cụ AI & Tool',
+        iconEmoji: '🛠️',
+        sortOrder: 1,
+        isActive: true,
+      },
+    });
+  }
+
+  let prodGpt = await prisma.product.findFirst({
+    where: {
+      botId: bot.id,
+      name: 'ChatGPT Business Offer Gmail (OAICS) BH2D',
+    },
+  });
+  if (!prodGpt) {
+    prodGpt = await prisma.product.create({
+      data: {
+        botId: bot.id,
+        categoryId: catChatGpt.id,
+        name: 'ChatGPT Business Offer Gmail (OAICS) BH2D',
+        description: 'Tài khoản ChatGPT Business cấp sẵn Gmail. Bảo hành 48 giờ.',
+        priceVnd: 45000n,
+        stockMode: StockMode.ACCOUNT_POOL,
+        warrantyCode: 'BH2D',
+        warrantyHours: 48,
+        isFeatured: true,
+        isActive: true,
+        sortOrder: 0,
+      },
+    });
+
+    const sampleCreds = [
+      'demo01@example.com:PassDemo#101',
+      'demo02@example.com:PassDemo#102',
+      'demo03@example.com:PassDemo#103',
+      'demo04@example.com:PassDemo#104',
+      'demo05@example.com:PassDemo#105',
+    ];
+
+    for (const cred of sampleCreds) {
+      await prisma.productAccount.create({
+        data: {
+          botId: bot.id,
+          productId: prodGpt.id,
+          credentialEncrypted: crypto.encrypt(cred),
+          credentialHash: crypto.hashCredential(cred),
+          searchHint: crypto.extractSearchHint(cred),
+          status: AccountStatus.AVAILABLE,
+        },
+      });
+    }
+  }
+
+  const existingTool = await prisma.product.findFirst({
+    where: { botId: bot.id, name: 'Tool Reg Trial GPT (BHF)' },
+  });
+  if (!existingTool) {
+    await prisma.product.create({
+      data: {
+        botId: bot.id,
+        categoryId: catTools.id,
+        name: 'Tool Reg Trial GPT (BHF)',
+        description: 'Bộ công cụ kèm hướng dẫn sử dụng chi tiết.',
+        priceVnd: 1000000n,
+        stockMode: StockMode.INFINITE,
+        infiniteContentEncrypted: crypto.encrypt(
+          'Link tải: https://example.com/tool-guide | Key: DEMO-TOOL-2026',
+        ),
+        warrantyCode: 'BHF',
+        warrantyHours: 720,
+        isFeatured: true,
+        isActive: true,
+        sortOrder: 0,
+      },
+    });
+  }
+
+  console.log(
+    `Seed completed: admin="${admin.username}", bot="${bot.name}" (id=${bot.id})`,
+  );
+}
+
+main()
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });
