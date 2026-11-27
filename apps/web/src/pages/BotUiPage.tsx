@@ -248,11 +248,16 @@ export function BotUiPage() {
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] p-4 dark:border-white/[0.08] dark:bg-white/[0.02]">
-                    <label className="mb-2.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
-                      Số cột danh mục trên Menu chính
-                    </label>
-                    <div className="grid grid-cols-3 gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#ebe9e3] bg-[#faf9f6] px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                    <div>
+                      <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                        Số cột danh mục
+                      </div>
+                      <div className="text-[11px] text-[#8b9490]">
+                        Khuyến nghị 2 cột
+                      </div>
+                    </div>
+                    <div className="inline-flex items-center gap-1 rounded-lg bg-[#ecebe5] p-1 dark:bg-white/[0.06]">
                       {([1, 2, 3] as const).map((cols) => (
                         <button
                           key={cols}
@@ -260,10 +265,10 @@ export function BotUiPage() {
                           onClick={() =>
                             setUiDraft({ ...uiDraft, mainMenuColumns: cols })
                           }
-                          className={`h-9 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          className={`h-7 rounded-md px-3 text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                             uiDraft.mainMenuColumns === cols
-                              ? 'bg-primary-500 text-white'
-                              : 'border border-[#e3e1db] bg-white text-[#64706c] hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                              ? 'bg-primary-500 text-white shadow-2xs'
+                              : 'text-[#64706c] hover:text-[#1c2220] dark:text-slate-300 dark:hover:text-white'
                           }`}
                         >
                           {cols} cột
@@ -272,7 +277,7 @@ export function BotUiPage() {
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] p-4 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                  <div className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                         Hiện nhóm sản phẩm nổi bật
@@ -287,9 +292,9 @@ export function BotUiPage() {
                         }
                       />
                     </div>
-                    <div className="mt-2.5 flex items-center gap-2.5">
-                      <span className="text-xs text-[#64706c] shrink-0">
-                        Tiền tố (tuỳ chọn):
+                    <div className="mt-2 flex items-center gap-2">
+                      <span className="text-[11.5px] text-[#64706c] shrink-0">
+                        Tiền tố:
                       </span>
                       <input
                         value={uiDraft.featuredPrefix}
@@ -301,7 +306,7 @@ export function BotUiPage() {
                         }
                         disabled={!uiDraft.showFeaturedOnMain}
                         placeholder="Để trống nếu không cần"
-                        className="h-8.5 w-full rounded-lg border border-[#e3e1db] bg-white px-3 text-xs text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+                        className="h-7.5 w-full rounded-lg border border-[#e3e1db] bg-white px-2.5 text-xs text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
                       />
                     </div>
                   </div>
@@ -497,12 +502,12 @@ export function BotUiPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] p-4 dark:border-white/[0.08] dark:bg-white/[0.02]">
-                    <label className="mb-2.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 items-end">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#ebe9e3] bg-[#faf9f6] px-4 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                    <span className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Số cột danh mục con
-                    </label>
-                    <div className="grid grid-cols-3 gap-2">
+                    </span>
+                    <div className="inline-flex items-center gap-1 rounded-lg bg-[#ecebe5] p-1 dark:bg-white/[0.06]">
                       {([1, 2, 3] as const).map((cols) => (
                         <button
                           key={cols}
@@ -510,10 +515,10 @@ export function BotUiPage() {
                           onClick={() =>
                             setUiDraft({ ...uiDraft, subCategoryColumns: cols })
                           }
-                          className={`h-9 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          className={`h-7 rounded-md px-3 text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                             uiDraft.subCategoryColumns === cols
-                              ? 'bg-primary-500 text-white'
-                              : 'border border-[#e3e1db] bg-white text-[#64706c] hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                              ? 'bg-primary-500 text-white shadow-2xs'
+                              : 'text-[#64706c] hover:text-[#1c2220] dark:text-slate-300 dark:hover:text-white'
                           }`}
                         >
                           {cols} cột
@@ -534,6 +539,7 @@ export function BotUiPage() {
                           backCategoryLabel: e.target.value,
                         })
                       }
+                      placeholder="Quay lại"
                       className={INPUT_CLS}
                     />
                   </div>
