@@ -12,6 +12,7 @@
     "dev:web": "npm --workspace @bot/web run dev",
     "build": "npm --workspace @bot/shared run build && npm --workspace @bot/api run build && npm --workspace @bot/web run build",
     "test": "npm --workspace @bot/api run test",
+    "test:e2e": "node scripts/pg-local.mjs ensure && node scripts/with-env.mjs npm --workspace @bot/api run test:e2e",
     "db:generate": "node scripts/with-env.mjs npm --workspace @bot/api run db:generate",
     "db:migrate": "node scripts/with-env.mjs npm --workspace @bot/api run db:migrate",
     "db:push": "node scripts/with-env.mjs npm --workspace @bot/api run db:push",
