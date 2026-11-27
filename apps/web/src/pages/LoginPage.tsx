@@ -1,6 +1,6 @@
 import { FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertCircle, Eye, EyeOff, Moon, Sun } from 'lucide-react';
+import { AlertCircle, Check, Eye, EyeOff, Moon, Sun } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
 import { useTheme } from '../lib/theme';
 
@@ -94,11 +94,27 @@ const CAPABILITIES = [
   },
 ];
 
+const RENTAL_PLANS = [
+  {
+    name: 'Gói Cơ bản',
+    price: '199,000đ',
+    period: '/tháng',
+    detail: '1 Bot riêng · Không giới hạn sản phẩm, kho & đơn hàng',
+  },
+  {
+    name: 'Gói Mở rộng',
+    price: '499,000đ',
+    period: '/tháng',
+    detail: 'Tới 5 Bot · Phân quyền nhân viên & báo hàng về tự động',
+  },
+];
+
 type PreviewTab = 'overview' | 'stock' | 'bot';
 
 export function LoginPage() {
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
+  const [mode, setMode] = useState<'login' | 'rent'>('login');
   const [previewTab, setPreviewTab] = useState<PreviewTab>('overview');
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('Admin@123456');
@@ -126,7 +142,7 @@ export function LoginPage() {
 
   return (
     <div className="grid min-h-screen grid-cols-1 bg-white text-[#191f1d] lg:grid-cols-12 dark:bg-[#0c100f] dark:text-slate-100">
-      {/* Left Column: Clean Admin Login Only */}
+      {/* Left Column: Preserved exact Login + Bảng giá thuê bot */}
       <div className="flex flex-col justify-between px-6 py-6 sm:px-10 lg:col-span-5 lg:border-r lg:border-[#e6e4de] dark:lg:border-white/[0.08]">
         {/* Brand Top Bar */}
         <div className="flex items-center justify-between">
@@ -138,7 +154,7 @@ export function LoginPage() {
               {BRAND_NAME}
             </span>
             <span className="hidden sm:inline text-xs text-[#8a938f]">
-              · Quản trị Bot bán hàng
+              · Cho thuê Bot bán hàng
             </span>
           </div>
 
@@ -156,126 +172,221 @@ export function LoginPage() {
           </button>
         </div>
 
-        {/* Center Login Form */}
-        <div className="mx-auto my-10 w-full max-w-[380px] space-y-6">
-          <div>
-            <h1 className="text-[26px] font-semibold tracking-[-0.03em] text-[#191f1d] dark:text-white">
-              Đăng nhập quản trị
-            </h1>
-            <p className="mt-1.5 text-sm text-[#6b7571] dark:text-slate-400">
-              Truy cập bảng điều khiển để quản lý bot, danh mục, kho tài khoản và đơn hàng.
-            </p>
-          </div>
-
-          {error && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-[13px] text-red-700 dark:border-red-400/20 dark:bg-red-500/10 dark:text-red-300"
-            >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="username"
-                className="mb-1.5 block text-[13px] font-medium text-[#2d3532] dark:text-slate-300"
-              >
-                Tài khoản
-              </label>
-              <input
-                id="username"
-                type="text"
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                required
-                className="h-10 w-full rounded-lg border border-[#d8d6cf] bg-white px-3 text-sm text-[#191f1d] transition placeholder:text-[#9ca39f] focus:border-[#0f766e] focus:outline-none dark:border-white/15 dark:bg-[#131917] dark:text-white dark:focus:border-[#3eb8a0]"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="password"
-                className="mb-1.5 block text-[13px] font-medium text-[#2d3532] dark:text-slate-300"
-              >
-                Mật khẩu
-              </label>
-              <div className="relative">
-                <input
-                  id="password"
-                  type={showPass ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  className="h-10 w-full rounded-lg border border-[#d8d6cf] bg-white pl-3 pr-9 text-sm text-[#191f1d] transition placeholder:text-[#9ca39f] focus:border-[#0f766e] focus:outline-none dark:border-white/15 dark:bg-[#131917] dark:text-white dark:focus:border-[#3eb8a0]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPass((v) => !v)}
-                  aria-label="Hiện/ẩn mật khẩu"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[#7b8581] hover:text-[#191f1d] dark:hover:text-white cursor-pointer"
-                >
-                  {showPass ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-            </div>
-
+        {/* Center Main Block */}
+        <div className="mx-auto my-8 w-full max-w-[390px] space-y-6">
+          {/* Segmented Mode Switcher */}
+          <div className="inline-flex rounded-lg border border-[#e4e2dc] bg-[#f7f6f2] p-0.5 text-xs font-medium dark:border-white/10 dark:bg-white/[0.04]">
             <button
-              type="submit"
-              disabled={loading}
-              className="h-10 w-full rounded-lg bg-[#191f1d] text-sm font-medium text-white transition hover:bg-[#0f766e] disabled:opacity-50 dark:bg-[#0f766e] dark:hover:bg-[#138c82] cursor-pointer"
+              type="button"
+              onClick={() => setMode('login')}
+              className={`rounded-md px-4 py-1.5 transition cursor-pointer ${
+                mode === 'login'
+                  ? 'bg-white text-[#191f1d] shadow-2xs dark:bg-[#19221f] dark:text-white'
+                  : 'text-[#6b7571] hover:text-[#191f1d] dark:text-slate-400'
+              }`}
             >
-              {loading ? 'Đang đăng nhập...' : 'Tiếp tục'}
+              Đăng nhập
             </button>
-          </form>
-
-          {/* Compact operational highlights strip (management only, no rental/pricing) */}
-          <div className="border-t border-[#eceae4] pt-5 dark:border-white/[0.08]">
-            <div className="grid grid-cols-3 gap-2.5 text-center">
-              <div className="rounded-lg border border-[#eceae4] bg-[#faf9f6] px-2.5 py-2.5 dark:border-white/[0.08] dark:bg-[#131917]">
-                <div className="text-xs font-semibold text-[#191f1d] dark:text-white">
-                  Đa Bot
-                </div>
-                <div className="mt-0.5 text-[11px] text-[#6b7571] dark:text-slate-400">
-                  Tách theo bot_id
-                </div>
-              </div>
-              <div className="rounded-lg border border-[#eceae4] bg-[#faf9f6] px-2.5 py-2.5 dark:border-white/[0.08] dark:bg-[#131917]">
-                <div className="text-xs font-semibold text-[#191f1d] dark:text-white">
-                  Kho 4 trạng thái
-                </div>
-                <div className="mt-0.5 text-[11px] text-[#6b7571] dark:text-slate-400">
-                  Chống bán trùng
-                </div>
-              </div>
-              <div className="rounded-lg border border-[#eceae4] bg-[#faf9f6] px-2.5 py-2.5 dark:border-white/[0.08] dark:bg-[#131917]">
-                <div className="text-xs font-semibold text-[#191f1d] dark:text-white">
-                  Bảo hành 1-1
-                </div>
-                <div className="mt-0.5 text-[11px] text-[#6b7571] dark:text-slate-400">
-                  Đổi ngay từ kho
-                </div>
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={() => setMode('rent')}
+              className={`rounded-md px-4 py-1.5 transition cursor-pointer ${
+                mode === 'rent'
+                  ? 'bg-white text-[#191f1d] shadow-2xs dark:bg-[#19221f] dark:text-white'
+                  : 'text-[#6b7571] hover:text-[#191f1d] dark:text-slate-400'
+              }`}
+            >
+              Bảng giá thuê bot
+            </button>
           </div>
+
+          {mode === 'login' ? (
+            <>
+              <div>
+                <h1 className="text-[26px] font-semibold tracking-[-0.03em] text-[#191f1d] dark:text-white">
+                  Đăng nhập quản trị
+                </h1>
+                <p className="mt-1.5 text-sm text-[#6b7571] dark:text-slate-400">
+                  Quản lý danh mục, kho tài khoản, đơn hàng và bảo hành cho các bot của bạn.
+                </p>
+              </div>
+
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-[13px] text-red-700 dark:border-red-400/20 dark:bg-red-500/10 dark:text-red-300"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleSubmit} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="username"
+                    className="mb-1.5 block text-[13px] font-medium text-[#2d3532] dark:text-slate-300"
+                  >
+                    Tài khoản
+                  </label>
+                  <input
+                    id="username"
+                    type="text"
+                    autoComplete="username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    required
+                    className="h-10 w-full rounded-lg border border-[#d8d6cf] bg-white px-3 text-sm text-[#191f1d] transition placeholder:text-[#9ca39f] focus:border-[#0f766e] focus:outline-none dark:border-white/15 dark:bg-[#131917] dark:text-white dark:focus:border-[#3eb8a0]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="password"
+                    className="mb-1.5 block text-[13px] font-medium text-[#2d3532] dark:text-slate-300"
+                  >
+                    Mật khẩu
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="password"
+                      type={showPass ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                      className="h-10 w-full rounded-lg border border-[#d8d6cf] bg-white pl-3 pr-9 text-sm text-[#191f1d] transition placeholder:text-[#9ca39f] focus:border-[#0f766e] focus:outline-none dark:border-white/15 dark:bg-[#131917] dark:text-white dark:focus:border-[#3eb8a0]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((v) => !v)}
+                      aria-label="Hiện/ẩn mật khẩu"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[#7b8581] hover:text-[#191f1d] dark:hover:text-white cursor-pointer"
+                    >
+                      {showPass ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="h-10 w-full rounded-lg bg-[#191f1d] text-sm font-medium text-white transition hover:bg-[#0f766e] disabled:opacity-50 dark:bg-[#0f766e] dark:hover:bg-[#138c82] cursor-pointer"
+                >
+                  {loading ? 'Đang đăng nhập...' : 'Tiếp tục'}
+                </button>
+              </form>
+
+              {/* Rental Summary Strip */}
+              <div className="border-t border-[#eceae4] pt-5 dark:border-white/[0.08]">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#191f1d] dark:text-white">
+                    Chưa có hệ thống bán hàng riêng?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMode('rent')}
+                    className="font-semibold text-[#0f766e] hover:underline dark:text-[#4fc5b1] cursor-pointer"
+                  >
+                    Chi tiết gói thuê →
+                  </button>
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 gap-2.5">
+                  {RENTAL_PLANS.map((p) => (
+                    <button
+                      key={p.name}
+                      type="button"
+                      onClick={() => setMode('rent')}
+                      className="rounded-lg border border-[#e6e4de] bg-[#faf9f6] p-3 text-left transition hover:border-[#0f766e]/50 dark:border-white/10 dark:bg-[#131917] cursor-pointer"
+                    >
+                      <div className="text-[11px] font-medium text-[#6b7571] dark:text-slate-400">
+                        {p.name}
+                      </div>
+                      <div className="mt-0.5 text-sm font-bold text-[#191f1d] dark:text-white">
+                        {p.price}
+                        <span className="text-[11px] font-normal text-[#8a938f]">
+                          {p.period}
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <h1 className="text-[26px] font-semibold tracking-[-0.03em] text-[#191f1d] dark:text-white">
+                  Thuê bot riêng cho shop
+                </h1>
+                <p className="mt-1.5 text-sm text-[#6b7571] dark:text-slate-400">
+                  Vận hành hoàn toàn dưới tên bot và thương hiệu của bạn, không chia % doanh thu.
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                {RENTAL_PLANS.map((plan) => (
+                  <div
+                    key={plan.name}
+                    className="rounded-xl border border-[#e4e2dc] bg-[#faf9f6] p-4 dark:border-white/10 dark:bg-[#131917]"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-sm font-semibold text-[#191f1d] dark:text-white">
+                        {plan.name}
+                      </span>
+                      <span className="text-base font-bold text-[#0f766e] dark:text-[#4fc5b1]">
+                        {plan.price}
+                        <span className="text-xs font-normal text-[#8a938f]">
+                          {plan.period}
+                        </span>
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-[#6b7571] dark:text-slate-400">
+                      {plan.detail}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <ul className="space-y-2 text-xs text-[#525c58] dark:text-slate-300">
+                <li className="flex items-center gap-2">
+                  <Check className="h-3.5 w-3.5 shrink-0 text-[#0f766e]" />
+                  Cấp tài khoản quản trị riêng, tách biệt 100% dữ liệu kho & khách
+                </li>
+                <li className="flex items-center gap-2">
+                  <Check className="h-3.5 w-3.5 shrink-0 text-[#0f766e]" />
+                  Tùy biến lời chào /start, menu nút bấm và mẫu tin giao hàng
+                </li>
+                <li className="flex items-center gap-2">
+                  <Check className="h-3.5 w-3.5 shrink-0 text-[#0f766e]" />
+                  Hỗ trợ cài đặt ban đầu và chuyển đổi dữ liệu sản phẩm miễn phí
+                </li>
+              </ul>
+
+              <button
+                type="button"
+                onClick={() => setMode('login')}
+                className="h-10 w-full rounded-lg bg-[#0f766e] text-sm font-medium text-white transition hover:bg-[#0c625b] cursor-pointer"
+              >
+                Quay lại đăng nhập
+              </button>
+            </>
+          )}
         </div>
 
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-[#f0eee9] pt-4 text-xs text-[#8a938f] dark:border-white/[0.06] dark:text-slate-500">
           <span>© 2026 {BRAND_NAME}</span>
-          <span>Múi giờ Asia/Ho_Chi_Minh (UTC+7)</span>
+          <span>Không thu phí giao dịch · Hỗ trợ 24/7</span>
         </div>
       </div>
 
-      {/* Right Column: Management Overview + Interactive Workspace Preview */}
+      {/* Right Column: Management Focus Only (no "thuê bot" wording) */}
       <div className="hidden overflow-hidden bg-[#f2f0e9] lg:col-span-7 lg:flex lg:flex-col lg:gap-6 lg:pt-10 lg:pl-12 dark:bg-[#111715]">
         {/* Header Copy */}
         <div className="pr-10">
@@ -292,7 +403,7 @@ export function LoginPage() {
           </p>
         </div>
 
-        {/* 3-Step Workflow Strip */}
+        {/* 3-Step Management Workflow */}
         <div className="mr-10 grid grid-cols-3 gap-5 border-y border-[#dfddd6] py-4 dark:border-white/[0.08]">
           {WORKFLOW_STEPS.map((s) => (
             <div key={s.num}>
