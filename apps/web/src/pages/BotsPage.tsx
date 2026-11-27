@@ -2,7 +2,6 @@ import { FormEvent, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Bot,
   CheckCircle2,
   ExternalLink,
   Eye,
@@ -24,6 +23,7 @@ import {
   NoticeBanner,
   PageHeader,
   SurfaceCard,
+  TelegramLogo,
   ToggleSwitch,
 } from '../components/ui';
 
@@ -267,20 +267,21 @@ export function BotsPage() {
         open={showCreate}
         onClose={() => setShowCreate(false)}
         title="Thêm Bot Telegram mới"
-        subtitle="Kết nối bot từ @BotFather để bắt đầu bán hàng tự động."
-        icon={<Bot className="h-4.5 w-4.5" />}
-        maxWidthClass="max-w-[460px]"
+        subtitle="Kết nối bot từ @BotFather để quản lý kho tài khoản và bán hàng tự động."
+        icon={<TelegramLogo className="h-10 w-10" />}
+        rawIcon
+        maxWidthClass="max-w-[600px]"
         footer={
           <>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#64706c] dark:text-slate-400">
-              <ShieldCheck className="h-3.5 w-3.5 text-primary-500" />
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64706c] dark:text-slate-400">
+              <ShieldCheck className="h-4 w-4 text-primary-500" />
               Token mã hóa AES-256-GCM
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
-                className="h-8.5 rounded-lg border border-[#e3e1db] bg-white px-3.5 text-xs font-medium text-[#64706c] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-transparent dark:text-slate-300 cursor-pointer"
+                className="h-9 rounded-lg border border-[#e3e1db] bg-white px-4 text-xs font-medium text-[#64706c] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-transparent dark:text-slate-300 cursor-pointer"
               >
                 Huỷ
               </button>
@@ -288,7 +289,7 @@ export function BotsPage() {
                 type="submit"
                 form="create-bot-form"
                 disabled={createMutation.isPending}
-                className="h-8.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
+                className="h-9 rounded-lg bg-primary-500 px-5 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
               >
                 {createMutation.isPending ? 'Đang tạo...' : 'Tạo Bot'}
               </button>
@@ -302,20 +303,41 @@ export function BotsPage() {
           onSubmit={handleCreate}
           className="space-y-4"
         >
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
-              Tên cửa hàng / Bot <span className="text-red-500">*</span>
-            </label>
-            <input
-              required
-              autoFocus
-              name="bot_display_name"
-              autoComplete="off"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="VD: Shop Tài Khoản AI"
-              className="h-10 w-full rounded-xl border border-[#e3e1db] bg-[#faf9f6] px-3.5 text-sm text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
-            />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                Tên cửa hàng / Bot <span className="text-red-500">*</span>
+              </label>
+              <input
+                required
+                autoFocus
+                name="bot_display_name"
+                autoComplete="off"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="VD: Shop Tài Khoản AI"
+                className="h-10.5 w-full rounded-xl border border-[#e3e1db] bg-[#faf9f6] px-3.5 text-sm text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                Username <span className="font-normal text-[#8b9490]">(tuỳ chọn)</span>
+              </label>
+              <div className="flex h-10.5 items-center overflow-hidden rounded-xl border border-[#e3e1db] bg-[#faf9f6] transition focus-within:border-primary-500 focus-within:bg-white focus-within:ring-3 focus-within:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04]">
+                <span className="flex h-full items-center border-r border-[#e7e5e0] bg-[#f2f1ec] px-3 text-xs font-semibold text-[#64706c] dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-400">
+                  @
+                </span>
+                <input
+                  name="telegram_bot_handle"
+                  autoComplete="off"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value.replace(/^@/, ''))}
+                  placeholder="ten_bot_cua_ban"
+                  className="h-full w-full bg-transparent px-3 text-sm text-[#1c2220] placeholder:text-[#9aa39f] focus:outline-none dark:text-white"
+                />
+              </div>
+            </div>
           </div>
 
           <div>
@@ -323,7 +345,7 @@ export function BotsPage() {
               Telegram Bot Token <span className="text-red-500">*</span>
             </label>
             <div className="relative">
-              <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9aa39f]" />
+              <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9aa39f]" />
               <input
                 required
                 type={showNewToken ? 'text' : 'password'}
@@ -331,44 +353,88 @@ export function BotsPage() {
                 autoComplete="new-password"
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
-                placeholder="123456789:AAHxxxxxxxxxxxxxxxxxxxx"
-                className="h-10 w-full rounded-xl border border-[#e3e1db] bg-[#faf9f6] pl-9 pr-9 font-mono text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                placeholder="123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                className="h-10.5 w-full rounded-xl border border-[#e3e1db] bg-[#faf9f6] pl-10 pr-10 font-mono text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
               />
               <button
                 type="button"
                 onClick={() => setShowNewToken((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-[#64706c] hover:text-[#1c2220] dark:hover:text-white cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-[#64706c] hover:text-[#1c2220] dark:hover:text-white cursor-pointer"
                 aria-label="Hiện/ẩn token"
               >
                 {showNewToken ? (
-                  <EyeOff className="h-3.5 w-3.5" />
+                  <EyeOff className="h-4 w-4" />
                 ) : (
-                  <Eye className="h-3.5 w-3.5" />
+                  <Eye className="h-4 w-4" />
                 )}
               </button>
             </div>
-            <p className="mt-1 text-[11px] text-[#8b9490]">
-              Mở <span className="font-medium text-[#64706c] dark:text-slate-300">@BotFather</span> trên Telegram, gõ <code className="font-mono">/newbot</code> để lấy mã token.
-            </p>
           </div>
 
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
-              Username <span className="font-normal text-[#8b9490]">(tuỳ chọn)</span>
-            </label>
-            <div className="flex h-10 items-center overflow-hidden rounded-xl border border-[#e3e1db] bg-[#faf9f6] transition focus-within:border-primary-500 focus-within:bg-white focus-within:ring-3 focus-within:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04]">
-              <span className="flex h-full items-center border-r border-[#e7e5e0] bg-[#f2f1ec] px-3 text-xs font-semibold text-[#64706c] dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-400">
-                @
+          {/* Step-by-step guide */}
+          <div className="rounded-xl border border-[#e9e7e1] bg-[#faf9f6] p-4 dark:border-white/[0.08] dark:bg-white/[0.03]">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#1c2220] dark:text-slate-100">
+                Hướng dẫn lấy Bot Token trên Telegram
               </span>
-              <input
-                name="telegram_bot_handle"
-                autoComplete="off"
-                value={username}
-                onChange={(e) => setUsername(e.target.value.replace(/^@/, ''))}
-                placeholder="ten_bot_cua_ban"
-                className="h-full w-full bg-transparent px-3 text-sm text-[#1c2220] placeholder:text-[#9aa39f] focus:outline-none dark:text-white"
-              />
+              <a
+                href="https://t.me/BotFather"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-md bg-[#229ED9]/10 px-2.5 py-1 text-[11.5px] font-semibold text-[#1884ba] transition hover:bg-[#229ED9]/18 dark:bg-[#229ED9]/20 dark:text-[#6bc4f0]"
+              >
+                Mở @BotFather
+                <ExternalLink className="h-3 w-3" />
+              </a>
             </div>
+            <ol className="space-y-1.5 text-xs leading-relaxed text-[#55615d] dark:text-slate-300">
+              <li className="flex gap-2">
+                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[#e9e7e1] text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-slate-200">
+                  1
+                </span>
+                <span>
+                  Mở chat với{' '}
+                  <a
+                    href="https://t.me/BotFather"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-[#1884ba] hover:underline dark:text-[#6bc4f0]"
+                  >
+                    @BotFather
+                  </a>{' '}
+                  trên Telegram, bấm <b>Start</b> và gửi lệnh{' '}
+                  <code className="rounded bg-black/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-[#1c2220] dark:bg-white/10 dark:text-white">
+                    /newbot
+                  </code>
+                  .
+                </span>
+              </li>
+              <li className="flex gap-2">
+                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[#e9e7e1] text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-slate-200">
+                  2
+                </span>
+                <span>
+                  Nhập <b>tên hiển thị</b> cho bot, sau đó nhập <b>username</b> kết thúc bằng{' '}
+                  <code className="rounded bg-black/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-[#1c2220] dark:bg-white/10 dark:text-white">
+                    bot
+                  </code>{' '}
+                  (VD: <code className="font-mono text-[11px]">shopcuatoi_bot</code>).
+                </span>
+              </li>
+              <li className="flex gap-2">
+                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[#e9e7e1] text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-slate-200">
+                  3
+                </span>
+                <span>
+                  Copy đoạn mã <b>HTTP API</b> (dạng{' '}
+                  <code className="font-mono text-[11px]">7123456:AAH...</code>) rồi dán vào ô{' '}
+                  <b>Telegram Bot Token</b> ở trên.
+                </span>
+              </li>
+            </ol>
+            <p className="mt-2.5 border-t border-[#eceae4] pt-2 text-[11px] text-[#7c8783] dark:border-white/[0.06] dark:text-slate-400">
+              Mẹo: Bạn có thể để trống ô Username — hệ thống sẽ tự lấy username thật từ Telegram ngay khi bấm «Kiểm tra» hoặc «Chạy bot».
+            </p>
           </div>
         </form>
       </Modal>
@@ -409,15 +475,11 @@ export function BotsPage() {
                     {/* Top line */}
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                            bot.pollingRunning
-                              ? 'bg-primary-500 text-white'
-                              : 'bg-primary-50 text-primary-600 dark:bg-primary-500/15 dark:text-primary-300'
+                        <TelegramLogo
+                          className={`h-9 w-9 shrink-0 transition ${
+                            bot.pollingRunning ? '' : 'opacity-85 saturate-75'
                           }`}
-                        >
-                          <Bot className="h-4.5 w-4.5" />
-                        </div>
+                        />
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="truncate text-sm font-bold text-[#1c2220] dark:text-white">
