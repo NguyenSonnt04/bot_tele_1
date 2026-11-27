@@ -91,7 +91,7 @@ export class BotsService {
         uiConfigJson: {
           ...DEFAULT_BOT_UI_CONFIG,
           ...(dto.uiConfigJson ?? {}),
-        } as Prisma.InputJsonValue,
+        } as unknown as Prisma.InputJsonValue,
       },
       select: {
         id: true,

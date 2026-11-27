@@ -7,7 +7,7 @@ import {
   TicketSenderType,
   TicketStatus,
 } from '@prisma/client';
-import { BotUiConfig, DEFAULT_BOT_UI_CONFIG, formatVnd } from '@bot/shared';
+import { BotUiConfig, formatVnd, mergeBotUiConfig } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { OrdersService } from '../orders/orders.service';
@@ -107,11 +107,44 @@ export function createShopBot(
       where: { id: botId },
       select: { uiConfigJson: true },
     });
-    const raw =
+    return mergeBotUiConfig(
       row?.uiConfigJson && typeof row.uiConfigJson === 'object'
         ? (row.uiConfigJson as Partial<BotUiConfig>)
-        : {};
-    return { ...DEFAULT_BOT_UI_CONFIG, ...raw };
+        : null,
+    );
+  };
+
+  const formatStockTag = (
+    ui: BotUiConfig,
+    stockMode: StockMode,
+    availableCount: number,
+  ) => {
+    if (stockMode === StockMode.INFINITE) return ui.stockInfiniteLabel;
+    if (availableCount > 0) {
+      return ui.stockAvailableLabel.replace(
+        /\{\{count\}\}/g,
+        String(availableCount),
+      );
+    }
+    return ui.stockOutLabel;
+  };
+
+  const formatProductBtn = (
+    ui: BotUiConfig,
+    prod: {
+      name: string;
+      priceVnd: number | bigint;
+      stockMode: StockMode;
+      availableCount: number;
+    },
+    prefix = '',
+  ) => {
+    const stock = formatStockTag(ui, prod.stockMode, prod.availableCount);
+    const rendered = ui.productButtonTemplate
+      .replace(/\{\{name\}\}/g, prod.name)
+      .replace(/\{\{price\}\}/g, formatVnd(prod.priceVnd))
+      .replace(/\{\{stock\}\}/g, stock);
+    return `${prefix ? `${prefix} ` : ''}${rendered}`.trim().slice(0, 62);
   };
 
   const renderMainMenu = async (ctx: Context, isRefresh = false) => {
@@ -129,8 +162,8 @@ export function createShopBot(
 
     const kb = new InlineKeyboard();
 
-    // Categories grid (max 3 buttons per row)
-    for (const row of chunkArray(categories, 3)) {
+    // Categories grid using configured column count (1, 2 or 3)
+    for (const row of chunkArray(categories, ui.mainMenuColumns)) {
       for (const cat of row) {
         const label = `${cat.iconEmoji ? `${cat.iconEmoji} ` : ''}${cat.name}`.slice(
           0,
@@ -141,33 +174,57 @@ export function createShopBot(
       kb.row();
     }
 
-    // Featured products (★), 1 row each
-    for (const prod of featured) {
-      const stockTag =
-        prod.stockMode === StockMode.INFINITE
-          ? '(Còn ∞)'
-          : prod.availableCount > 0
-            ? `(Còn ${prod.availableCount})`
-            : '(Hết hàng)';
-      const label = `⭐ ${prod.name} ${formatVnd(prod.priceVnd)} ${stockTag}`.slice(
-        0,
-        62,
-      );
-      kb.text(label, `prod:${prod.id}`).row();
+    // Featured products (★), 1 row each (if enabled)
+    if (ui.showFeaturedOnMain) {
+      for (const prod of featured) {
+        if (
+          ui.hideOutOfStock &&
+          prod.stockMode === StockMode.ACCOUNT_POOL &&
+          prod.availableCount <= 0
+        ) {
+          continue;
+        }
+        kb.text(
+          formatProductBtn(ui, prod, ui.featuredPrefix),
+          `prod:${prod.id}`,
+        ).row();
+      }
     }
 
-    kb.text('📦 Đơn của tôi', 'orders:list')
-      .text('🛠 Bảo hành', 'tickets:help')
-      .row();
-    kb.text('🔄 Làm mới', 'menu:refresh').text('🏠 Menu chính', 'menu:home');
+    // Quick actions row 1 (Orders / Warranty)
+    if (ui.showOrdersBtn || ui.showWarrantyBtn) {
+      if (ui.showOrdersBtn) kb.text(ui.ordersBtnLabel, 'orders:list');
+      if (ui.showWarrantyBtn) kb.text(ui.warrantyBtnLabel, 'tickets:help');
+      kb.row();
+    }
+
+    // Custom quick URL buttons (2 per row)
+    const validCustom = ui.customQuickButtons.filter(
+      (b) => b.label.trim() && /^https?:\/\//i.test(b.url.trim()),
+    );
+    for (const row of chunkArray(validCustom, 2)) {
+      for (const btn of row) {
+        kb.url(btn.label.trim().slice(0, 32), btn.url.trim());
+      }
+      kb.row();
+    }
+
+    // Quick actions row 2 (Refresh / Home)
+    if (ui.showRefreshBtn || ui.showHomeBtn) {
+      if (ui.showRefreshBtn) kb.text(ui.refreshBtnLabel, 'menu:refresh');
+      if (ui.showHomeBtn) kb.text(ui.homeBtnLabel, 'menu:home');
+    }
 
     await safeEditOrReply(ctx, escapeHtml(ui.welcomeMessage), kb, isRefresh);
   };
 
   const renderCategory = async (ctx: Context, categoryId: bigint) => {
-    const category = await deps.prisma.category.findFirst({
-      where: { id: categoryId, botId, isActive: true },
-    });
+    const [ui, category] = await Promise.all([
+      getBotConfig(),
+      deps.prisma.category.findFirst({
+        where: { id: categoryId, botId, isActive: true },
+      }),
+    ]);
     if (!category) {
       await ctx.answerCallbackQuery({
         text: 'Danh mục hiện tạm ngưng',
@@ -176,7 +233,7 @@ export function createShopBot(
       return renderMainMenu(ctx, true);
     }
 
-    const [subCategories, products] = await Promise.all([
+    const [subCategories, rawProducts] = await Promise.all([
       deps.prisma.category.findMany({
         where: { botId, parentId: category.id, isActive: true },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
@@ -192,8 +249,14 @@ export function createShopBot(
       }),
     ]);
 
+    const products = ui.hideOutOfStock
+      ? rawProducts.filter(
+          (p) => p.stockMode === StockMode.INFINITE || p.availableCount > 0,
+        )
+      : rawProducts;
+
     const kb = new InlineKeyboard();
-    for (const row of chunkArray(subCategories, 2)) {
+    for (const row of chunkArray(subCategories, ui.subCategoryColumns)) {
       for (const sub of row) {
         const label = `${sub.iconEmoji ? `${sub.iconEmoji} ` : ''}${sub.name}`.slice(
           0,
@@ -205,33 +268,34 @@ export function createShopBot(
     }
 
     for (const prod of products) {
-      const stockTag =
-        prod.stockMode === StockMode.INFINITE
-          ? '(Còn ∞)'
-          : prod.availableCount > 0
-            ? `(Còn ${prod.availableCount})`
-            : '(Hết hàng)';
-      kb.text(
-        `${prod.name} ${formatVnd(prod.priceVnd)} ${stockTag}`.slice(0, 62),
-        `prod:${prod.id}`,
-      ).row();
+      kb.text(formatProductBtn(ui, prod), `prod:${prod.id}`).row();
     }
 
     if (category.parentId) {
-      kb.text('⬅️ Quay lại', `cat:${category.parentId}`);
+      kb.text(ui.backCategoryLabel, `cat:${category.parentId}`);
     }
-    kb.text('🔄 Làm mới', `cat:${category.id}`)
-      .text('🏠 Menu chính', 'menu:home');
+    if (ui.showRefreshBtn) kb.text(ui.refreshBtnLabel, `cat:${category.id}`);
+    kb.text(ui.homeBtnLabel, 'menu:home');
 
-    const title = `${category.iconEmoji ? `${category.iconEmoji} ` : ''}<b>${escapeHtml(category.name)}</b>\nChọn sản phẩm bạn muốn mua:`;
-    await safeEditOrReply(ctx, title, kb);
+    const iconStr = category.iconEmoji ? `${category.iconEmoji} ` : '';
+    const headerRendered = ui.categoryHeaderTemplate
+      .replace(/\{\{icon\}\}/g, iconStr)
+      .replace(/\{\{name\}\}/g, category.name);
+    const bodyText =
+      products.length === 0 && subCategories.length === 0
+        ? `${escapeHtml(headerRendered)}\n\n${escapeHtml(ui.emptyCategoryText)}`
+        : escapeHtml(headerRendered);
+    await safeEditOrReply(ctx, bodyText, kb);
   };
 
   const renderProduct = async (ctx: Context, productId: bigint) => {
-    const prod = await deps.prisma.product.findFirst({
-      where: { id: productId, botId, isActive: true, isArchived: false },
-      include: { category: true },
-    });
+    const [ui, prod] = await Promise.all([
+      getBotConfig(),
+      deps.prisma.product.findFirst({
+        where: { id: productId, botId, isActive: true, isArchived: false },
+        include: { category: true },
+      }),
+    ]);
 
     if (!prod) {
       await ctx.answerCallbackQuery({
@@ -255,19 +319,18 @@ export function createShopBot(
         ? `${prod.warrantyHours} giờ`
         : 'Bao đăng nhập lần đầu';
 
-    const lines = [
-      `<b>${escapeHtml(prod.name)}</b>`,
-      `💰 Giá: <b>${formatVnd(prod.priceVnd)}</b>`,
-      `📦 Kho: <b>${stockText}</b>`,
-      `🛡 Bảo hành: ${escapeHtml(warrantyText)}`,
-    ];
-    if (prod.description) {
-      lines.push('', escapeHtml(prod.description));
-    }
+    const detailRendered = ui.productDetailTemplate
+      .replace(/\{\{name\}\}/g, prod.name)
+      .replace(/\{\{price\}\}/g, formatVnd(prod.priceVnd))
+      .replace(/\{\{stock\}\}/g, stockText)
+      .replace(/\{\{warranty\}\}/g, warrantyText)
+      .replace(/\{\{description\}\}/g, prod.description ?? '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
 
     const kb = new InlineKeyboard();
     if (isOutOfStock) {
-      kb.text('🔔 Báo cho tôi khi có hàng', `restock:${prod.id}`).row();
+      kb.text(ui.restockButtonLabel, `restock:${prod.id}`).row();
     } else {
       const maxQty =
         prod.stockMode === StockMode.INFINITE
@@ -275,16 +338,16 @@ export function createShopBot(
           : Math.min(prod.availableCount, prod.maxQuantityPerOrder);
       const qtyOptions = [1, 2, 3, 5].filter((q) => q <= maxQty);
       for (const q of qtyOptions) {
-        kb.text(`🛒 Mua ${q}`, `buy:${prod.id}:${q}`);
+        kb.text(`${ui.buyButtonPrefix} ${q}`.trim(), `buy:${prod.id}:${q}`);
       }
       kb.row();
     }
 
-    kb.text('⬅️ Danh mục', `cat:${prod.categoryId}`)
-      .text('🔄 Làm mới', `prod:${prod.id}`)
-      .text('🏠 Menu chính', 'menu:home');
+    kb.text(ui.backCategoryLabel, `cat:${prod.categoryId}`);
+    if (ui.showRefreshBtn) kb.text(ui.refreshBtnLabel, `prod:${prod.id}`);
+    kb.text(ui.homeBtnLabel, 'menu:home');
 
-    await safeEditOrReply(ctx, lines.join('\n'), kb);
+    await safeEditOrReply(ctx, escapeHtml(detailRendered), kb);
   };
 
   bot.command('start', async (ctx) => {
