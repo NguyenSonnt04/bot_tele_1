@@ -1155,6 +1155,103 @@ export function BotUiPage() {
           </div>
         </div>
       </SurfaceCard>
+
+      {/* Bottom Guide & Variable Reference Card */}
+      <SurfaceCard className="p-5">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#efede8] pb-3 dark:border-white/[0.07]">
+          <div>
+            <h3 className="text-sm font-bold text-[#1c2220] dark:text-white">
+              Hướng dẫn tuỳ chỉnh giao diện & Biến tự động
+            </h3>
+            <p className="mt-0.5 text-xs text-[#64706c] dark:text-slate-400">
+              Tham khảo nhanh cách dùng biến động và mẹo trình bày để menu Bot gọn đẹp trên cả điện thoại lẫn máy tính.
+            </p>
+          </div>
+          <span className="rounded-full bg-[#f2f1ec] px-2.5 py-1 text-[11px] font-medium text-[#64706c] dark:bg-white/[0.06] dark:text-slate-300">
+            Áp dụng tức thì sau khi lưu
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+          {/* Column 1: Variables */}
+          <div className="space-y-2">
+            <div className="text-xs font-bold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
+              1. Biến động thay thế tự động
+            </div>
+            <div className="space-y-1.5 text-xs text-[#4b5753] dark:text-slate-300">
+              {[
+                { code: '{{name}}', desc: 'Tên danh mục hoặc sản phẩm' },
+                { code: '{{price}}', desc: 'Giá bán đã định dạng VND (VD: 45,000đ)' },
+                { code: '{{stock}}', desc: 'Nhãn tồn kho theo cấu hình tab Sản phẩm' },
+                { code: '{{count}}', desc: 'Số lượng tài khoản còn sẵn trong kho' },
+                { code: '{{warranty}}', desc: 'Mã & thời hạn bảo hành (VD: BH2D · 48h)' },
+                { code: '{{orderCode}}', desc: 'Mã đơn hàng & {{credentials}} khi giao acc' },
+              ].map((v) => (
+                <div key={v.code} className="flex items-baseline gap-2">
+                  <code className="shrink-0 rounded bg-[#f2f1ec] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary-700 dark:bg-white/10 dark:text-primary-300">
+                    {v.code}
+                  </code>
+                  <span className="text-[11.5px] leading-snug">{v.desc}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Column 2: Telegram Display Rules */}
+          <div className="space-y-2">
+            <div className="text-xs font-bold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
+              2. Quy tắc hiển thị của Telegram
+            </div>
+            <ul className="space-y-1.5 text-[11.5px] leading-relaxed text-[#4b5753] dark:text-slate-300">
+              <li>
+                • <b>Số cột danh mục:</b> Nên chọn <b>2 cột</b> để tên danh mục không bị cắt chữ trên màn hình điện thoại.
+              </li>
+              <li>
+                • <b>Độ dài nhãn nút:</b> Telegram hiển thị tốt nhất dưới <b>32 ký tự</b> (danh mục) và <b>62 ký tự</b> (sản phẩm).
+              </li>
+              <li>
+                • <b>Nút liên kết ngoài:</b> Đường dẫn bắt buộc bắt đầu bằng <code className="font-mono text-[11px]">https://</code> (VD: <code className="font-mono text-[11px]">https://t.me/kenhcuaban</code>).
+              </li>
+              <li>
+                • <b>Nút lẻ cuối hàng:</b> Telegram tự kéo giãn đầy chiều ngang để bố cục cân đối.
+              </li>
+            </ul>
+          </div>
+
+          {/* Column 3: Apply & Test Flow */}
+          <div className="space-y-2">
+            <div className="text-xs font-bold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
+              3. Cách kiểm tra trên Bot thật
+            </div>
+            <ol className="space-y-2 text-[11.5px] leading-relaxed text-[#4b5753] dark:text-slate-300">
+              <li className="flex gap-2">
+                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[#efeee9] text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-white">
+                  1
+                </span>
+                <span>
+                  Chỉnh lần lượt 5 tab ở trên và bấm thử các nút trong khung <b>Xem trước</b> bên phải để kiểm tra bố cục.
+                </span>
+              </li>
+              <li className="flex gap-2">
+                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[#efeee9] text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-white">
+                  2
+                </span>
+                <span>
+                  Bấm <b>Lưu thay đổi</b> ở góc phải trên cùng (nếu muốn quay lại bản gốc sạch chữ, bấm <b>Mặc định</b> trước khi lưu).
+                </span>
+              </li>
+              <li className="flex gap-2">
+                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[#efeee9] text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-white">
+                  3
+                </span>
+                <span>
+                  Mở chat với Bot trên Telegram, gõ <code className="font-mono text-[11px]">/start</code> hoặc bấm <b>Làm mới</b> — giao diện mới sẽ cập nhật ngay lập tức.
+                </span>
+              </li>
+            </ol>
+          </div>
+        </div>
+      </SurfaceCard>
     </div>
   );
 }
