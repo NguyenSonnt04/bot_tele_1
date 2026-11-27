@@ -151,10 +151,10 @@ export function AdminLayout({ children }: { children: ReactNode }) {
           </div>
           <div>
             <div className="text-sm font-bold tracking-tight text-[#1c2220] dark:text-white">
-              Nexora Admin
+              {import.meta.env.VITE_BRAND_NAME || 'BotDesk'}
             </div>
             <div className="text-[10px] font-medium text-[#64706c] dark:text-slate-500">
-              Multi-Bot Workspace
+              Telegram Bot Platform
             </div>
           </div>
         </Link>
