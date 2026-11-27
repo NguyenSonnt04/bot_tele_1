@@ -270,7 +270,7 @@ export function BotsPage() {
         subtitle="Kết nối bot từ @BotFather để quản lý kho tài khoản và bán hàng tự động."
         icon={<TelegramLogo className="h-10 w-10" />}
         rawIcon
-        maxWidthClass="max-w-[700px]"
+        maxWidthClass="max-w-[900px]"
         footer={
           <>
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64706c] dark:text-slate-400">
