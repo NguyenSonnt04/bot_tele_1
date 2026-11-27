@@ -2,15 +2,26 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { IsInt, IsOptional, IsString } from 'class-validator';
-import { UsersService } from './users.service';
+import {
+  IsArray,
+  IsBoolean,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Min,
+} from 'class-validator';
+import { ImportUserEntry, UsersService } from './users.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 
 class CreateDemoUserDto {
   @IsInt()
@@ -25,6 +36,25 @@ class CreateDemoUserDto {
   firstName?: string;
 }
 
+class UpdateUserDto {
+  @IsOptional()
+  @IsBoolean()
+  isBlocked?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  pointsBalance?: number;
+}
+
+class ImportUsersJsonDto {
+  @IsInt()
+  botId: number;
+
+  @IsArray()
+  users: ImportUserEntry[];
+}
+
 @Controller('admin/users')
 @UseGuards(JwtAuthGuard)
 export class UsersController {
@@ -34,7 +64,11 @@ export class UsersController {
   list(
     @Query('bot_id') botIdRaw?: string,
     @Query('search') search?: string,
+    @Query('telegram_id') telegramId?: string,
+    @Query('name') name?: string,
+    @Query('username') username?: string,
     @Query('is_blocked') isBlockedRaw?: string,
+    @Query('sort_balance') sortBalance?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
   ) {
@@ -42,12 +76,19 @@ export class UsersController {
     return this.usersService.list({
       botId: BigInt(botIdRaw),
       search,
+      telegramId,
+      name,
+      username,
       isBlocked:
         isBlockedRaw === 'true'
           ? true
           : isBlockedRaw === 'false'
             ? false
             : undefined,
+      sortBalance:
+        sortBalance === 'asc' || sortBalance === 'desc'
+          ? sortBalance
+          : undefined,
       page: page ? Number(page) : 1,
       pageSize: pageSize ? Number(pageSize) : 30,
     });
@@ -56,6 +97,32 @@ export class UsersController {
   @Get(':id')
   getById(@Param('id') id: string) {
     return this.usersService.getById(BigInt(id));
+  }
+
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @Body() dto: UpdateUserDto,
+    @CurrentAdmin() admin: { id: bigint },
+  ) {
+    return this.usersService.update(BigInt(id), dto, admin.id);
+  }
+
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.usersService.remove(BigInt(id), admin.id);
+  }
+
+  @Post('import-json')
+  importJson(
+    @Body() dto: ImportUsersJsonDto,
+    @CurrentAdmin() admin: { id: bigint },
+  ) {
+    return this.usersService.importJson(
+      BigInt(dto.botId),
+      dto.users,
+      admin.id,
+    );
   }
 
   @Post('demo')
