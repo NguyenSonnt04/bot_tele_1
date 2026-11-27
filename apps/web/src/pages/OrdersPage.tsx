@@ -297,7 +297,7 @@ export function OrdersPage() {
         </form>
       </Modal>
 
-      <SurfaceCard className="p-4 flex flex-wrap items-center gap-3">
+      <SurfaceCard className="p-3.5 flex flex-wrap items-center gap-2.5">
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
@@ -310,12 +310,12 @@ export function OrdersPage() {
           <option value="CANCELLED">Đã huỷ</option>
         </select>
         <div className="relative flex-1 min-w-[220px]">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9aa3a3]" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9aa39f]" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Tìm theo mã đơn (NT...) hoặc username..."
-            className={`${INPUT_CLS} pl-10`}
+            className={`${INPUT_CLS} h-8.5 pl-8.5`}
           />
         </div>
       </SurfaceCard>
@@ -323,7 +323,7 @@ export function OrdersPage() {
       <SurfaceCard className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
-            <thead className="bg-[#fafafa] text-[11px] font-medium uppercase tracking-wider text-[#6d7878] dark:bg-white/[0.03] dark:text-slate-400">
+            <thead className="border-b border-[#eceae4] bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3">Mã đơn</th>
                 <th className="px-4 py-3">Khách hàng</th>
@@ -337,13 +337,13 @@ export function OrdersPage() {
             <tbody>
               {isLoading ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#6d7878]">
+                  <td colSpan={7} className="px-4 py-8 text-center text-xs text-[#8b9490]">
                     Đang tải đơn hàng...
                   </td>
                 </tr>
               ) : (data?.items.length ?? 0) === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#6d7878]">
+                  <td colSpan={7} className="px-4 py-8 text-center text-xs text-[#8b9490]">
                     Chưa có đơn hàng nào.
                   </td>
                 </tr>
@@ -353,51 +353,51 @@ export function OrdersPage() {
                   return (
                     <tr
                       key={o.id}
-                      className="border-t border-[#f2f2f2] transition hover:bg-[#fafafa] dark:border-white/[0.05] dark:hover:bg-white/[0.02]"
+                      className="border-t border-[#f0eee9] transition hover:bg-[#faf9f6] dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
                     >
-                      <td className="px-4 py-3.5 font-mono text-xs font-semibold text-[#252b31] dark:text-white">
+                      <td className="px-4 py-3 font-mono text-xs font-semibold text-[#1c2220] dark:text-white">
                         {o.orderCode}
                       </td>
-                      <td className="px-4 py-3.5 text-xs">
-                        <div className="font-medium text-[#252b31] dark:text-slate-200">
+                      <td className="px-4 py-3 text-xs">
+                        <div className="font-semibold text-[#1c2220] dark:text-slate-200">
                           {o.botUser.username
                             ? `@${o.botUser.username}`
                             : o.botUser.firstName ?? 'Khách'}
                         </div>
-                        <div className="text-[#9aa3a3]">{o.botUser.telegramUserId}</div>
+                        <div className="font-mono text-[11px] text-[#8b9490]">{o.botUser.telegramUserId}</div>
                       </td>
-                      <td className="px-4 py-3.5 text-sm text-[#252b31] dark:text-slate-200">
+                      <td className="px-4 py-3 text-[13px] text-[#1c2220] dark:text-slate-200">
                         {o.productSnapshotJson?.name ?? o.product.name}{' '}
-                        <span className="font-semibold text-primary-500">×{o.quantity}</span>
+                        <span className="font-semibold text-primary-600 dark:text-primary-400">×{o.quantity}</span>
                       </td>
-                      <td className="px-4 py-3.5 text-right text-sm font-semibold text-[#252b31] dark:text-white whitespace-nowrap">
+                      <td className="px-4 py-3 text-right text-[13px] font-bold text-[#1c2220] dark:text-white whitespace-nowrap">
                         {formatVnd(o.totalVnd)}
                       </td>
-                      <td className="px-4 py-3.5 whitespace-nowrap">
+                      <td className="px-4 py-3 whitespace-nowrap">
                         <span
-                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-medium ${pill.cls}`}
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${pill.cls}`}
                         >
                           {pill.label}
                         </span>
                       </td>
-                      <td className="px-4 py-3.5 text-xs text-[#6d7878] whitespace-nowrap">
+                      <td className="px-4 py-3 text-xs text-[#64706c] whitespace-nowrap">
                         {new Date(o.createdAt).toLocaleString('vi-VN')}
                       </td>
-                      <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-1.5">
+                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
                         {o.status === 'PENDING_PAYMENT' && (
                           <>
                             <button
                               onClick={() => confirmMutation.mutate(o.id)}
-                              className="inline-flex items-center gap-1 rounded-full bg-[#24945f] px-3 py-1 text-xs font-medium text-white transition hover:bg-[#1e7d50] cursor-pointer"
+                              className="inline-flex h-7 items-center gap-1 rounded-md bg-primary-500 px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
                             >
-                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <CheckCircle2 className="h-3 w-3" />
                               Xác nhận thu tiền
                             </button>
                             <button
                               onClick={() => cancelMutation.mutate(o.id)}
-                              className="inline-flex items-center gap-1 rounded-full border border-[#e6e6e6] px-2.5 py-1 text-xs text-[#6d7878] hover:bg-[#f5f5f5] dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                              className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#64706c] transition hover:bg-[#f4f3ee] hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
                             >
-                              <XCircle className="h-3.5 w-3.5" />
+                              <XCircle className="h-3 w-3" />
                               Huỷ
                             </button>
                           </>

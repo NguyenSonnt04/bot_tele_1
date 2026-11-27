@@ -170,15 +170,15 @@ export function ProductAccountsPage() {
       <div className="flex items-center gap-3">
         <Link
           to={`/admin/products${botId ? `?bot_id=${botId}` : ''}`}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#e6e6e6] bg-white text-[#252b31] transition hover:bg-[#f5f5f5] dark:border-white/10 dark:bg-[#12161f] dark:text-slate-200"
+          className="inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-[#e3e1db] bg-white text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200"
         >
           <ArrowLeft className="h-4 w-4" />
         </Link>
         <div>
-          <h1 className="text-xl font-semibold tracking-[-0.025em] text-[#252b31] dark:text-white">
+          <h1 className="text-xl font-semibold tracking-[-0.02em] text-[#1c2220] dark:text-white">
             Kho tài khoản: {data?.product.name ?? `#${productId}`}
           </h1>
-          <p className="text-xs text-[#6d7878] dark:text-slate-400">
+          <p className="text-xs text-[#64706c] dark:text-slate-400">
             Mã hóa AES-256-GCM · Kiểm tra trùng HMAC-SHA256 · Xem rõ ghi Audit log
           </p>
         </div>
@@ -187,8 +187,8 @@ export function ProductAccountsPage() {
       {/* 4 Stock KPI Cards */}
       <div className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
         {[
-          { label: 'Còn lại', val: s?.available ?? 0, tone: 'text-[#24945f]' },
-          { label: 'Đang giữ', val: s?.reserved ?? 0, tone: 'text-amber-600' },
+          { label: 'Còn lại', val: s?.available ?? 0, tone: 'text-emerald-600 dark:text-emerald-400' },
+          { label: 'Đang giữ', val: s?.reserved ?? 0, tone: 'text-amber-600 dark:text-amber-400' },
           {
             label: 'Đã bán',
             val: s?.sold ?? 0,
@@ -196,19 +196,19 @@ export function ProductAccountsPage() {
               (s?.warrantyReplaced ?? 0) > 0 || (s?.defective ?? 0) > 0
                 ? `Đổi BH: ${s?.warrantyReplaced ?? 0} · Lỗi: ${s?.defective ?? 0}`
                 : undefined,
-            tone: 'text-primary-500',
+            tone: 'text-primary-600 dark:text-primary-400',
           },
-          { label: 'Tổng cộng', val: s?.total ?? 0, tone: 'text-[#252b31] dark:text-white' },
+          { label: 'Tổng cộng', val: s?.total ?? 0, tone: 'text-[#1c2220] dark:text-white' },
         ].map((card) => (
           <SurfaceCard key={card.label} className="p-4">
-            <div className="text-xs font-medium text-[#6d7878] dark:text-slate-400">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
               {card.label}
             </div>
-            <div className={`mt-1 text-2xl font-semibold ${card.tone}`}>
+            <div className={`mt-1 text-2xl font-bold ${card.tone}`}>
               {card.val}
             </div>
             {card.sub && (
-              <div className="mt-1 text-[11px] text-[#6d7878]">{card.sub}</div>
+              <div className="mt-1 text-[11px] text-[#64706c]">{card.sub}</div>
             )}
           </SurfaceCard>
         ))}
@@ -293,7 +293,7 @@ export function ProductAccountsPage() {
 
       {/* Table */}
       <SurfaceCard className="overflow-hidden">
-        <div className="flex flex-wrap items-center gap-3 border-b border-[#f0f0f0] p-4 dark:border-white/[0.07]">
+        <div className="flex flex-wrap items-center gap-2.5 border-b border-[#eceae4] p-3.5 dark:border-white/[0.07]">
           <select
             value={statusFilter}
             onChange={(e) => {
@@ -310,7 +310,7 @@ export function ProductAccountsPage() {
             <option value="DEFECTIVE">Lỗi / Cách ly</option>
           </select>
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9aa3a3]" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9aa39f]" />
             <input
               value={search}
               onChange={(e) => {
@@ -318,17 +318,17 @@ export function ProductAccountsPage() {
                 setPage(1);
               }}
               placeholder="Tìm theo email / username..."
-              className={`${INPUT_CLS} pl-10`}
+              className={`${INPUT_CLS} h-8.5 pl-8.5`}
             />
           </div>
-          <span className="text-xs text-[#6d7878]">
+          <span className="text-xs text-[#64706c]">
             50 / trang · Tổng {data?.pagination.total ?? 0}
           </span>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left">
-            <thead className="bg-[#fafafa] text-[11px] font-medium uppercase tracking-wider text-[#6d7878] dark:bg-white/[0.03] dark:text-slate-400">
+            <thead className="border-b border-[#eceae4] bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3">ID</th>
                 <th className="px-4 py-3">Tài khoản</th>
@@ -341,13 +341,13 @@ export function ProductAccountsPage() {
             <tbody>
               {isLoading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-sm text-[#6d7878]">
+                  <td colSpan={6} className="px-4 py-8 text-center text-xs text-[#8b9490]">
                     Đang tải kho...
                   </td>
                 </tr>
               ) : (data?.items.length ?? 0) === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-sm text-[#6d7878]">
+                  <td colSpan={6} className="px-4 py-8 text-center text-xs text-[#8b9490]">
                     Chưa có dòng tài khoản nào.
                   </td>
                 </tr>
@@ -355,17 +355,17 @@ export function ProductAccountsPage() {
                 data?.items.map((acc) => (
                   <tr
                     key={acc.id}
-                    className="border-t border-[#f2f2f2] transition hover:bg-[#fafafa] dark:border-white/[0.05] dark:hover:bg-white/[0.02]"
+                    className="border-t border-[#f0eee9] transition hover:bg-[#faf9f6] dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
                   >
-                    <td className="px-4 py-3 font-mono text-xs text-[#6d7878]">
+                    <td className="px-4 py-3 font-mono text-xs text-[#64706c]">
                       #{acc.id}
                     </td>
-                    <td className="max-w-md break-all px-4 py-3 font-mono text-xs text-[#252b31] dark:text-slate-200">
+                    <td className="max-w-md break-all px-4 py-3 font-mono text-xs text-[#1c2220] dark:text-slate-200">
                       {revealed[acc.id] ?? acc.maskedCredential}
                     </td>
                     <td className="px-4 py-3">
                       <span
-                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-medium ${STATUS_BADGE[acc.status]}`}
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${STATUS_BADGE[acc.status]}`}
                       >
                         {STATUS_LABEL[acc.status]}
                       </span>
@@ -375,13 +375,13 @@ export function ProductAccountsPage() {
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3 font-mono text-xs text-[#6d7878]">
+                    <td className="px-4 py-3 font-mono text-xs text-[#64706c]">
                       {acc.orderCode ?? '—'}
                     </td>
-                    <td className="px-4 py-3 text-xs text-[#6d7878] whitespace-nowrap">
+                    <td className="px-4 py-3 text-xs text-[#64706c] whitespace-nowrap">
                       <div>Thêm: {new Date(acc.createdAt).toLocaleString('vi-VN')}</div>
                       {acc.soldAt && (
-                        <div className="text-primary-500">
+                        <div className="text-primary-600 dark:text-primary-400">
                           Bán: {new Date(acc.soldAt).toLocaleString('vi-VN')}
                         </div>
                       )}
@@ -389,13 +389,13 @@ export function ProductAccountsPage() {
                     <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
                       <button
                         onClick={() => handleReveal(acc.id)}
-                        className="rounded-lg border border-[#e6e6e6] p-1.5 text-[#252b31] hover:bg-[#f5f5f5] dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#e3e1db] bg-white text-[#64706c] transition hover:bg-[#f4f3ee] hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
                         title={revealed[acc.id] ? 'Ẩn' : 'Xem rõ (ghi log)'}
                       >
                         {revealed[acc.id] ? (
-                          <EyeOff className="h-3.5 w-3.5 inline" />
+                          <EyeOff className="h-3.5 w-3.5" />
                         ) : (
-                          <Eye className="h-3.5 w-3.5 inline" />
+                          <Eye className="h-3.5 w-3.5" />
                         )}
                       </button>
                       {revealed[acc.id] && (
@@ -404,10 +404,10 @@ export function ProductAccountsPage() {
                             void navigator.clipboard.writeText(revealed[acc.id]);
                             setNotice({ msg: `Đã sao chép tài khoản #${acc.id}`, tone: 'info' });
                           }}
-                          className="rounded-lg border border-[#e6e6e6] p-1.5 text-[#252b31] hover:bg-[#f5f5f5] dark:border-white/10 dark:text-slate-300 cursor-pointer"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#e3e1db] bg-white text-[#64706c] transition hover:bg-[#f4f3ee] hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
                           title="Sao chép"
                         >
-                          <Copy className="h-3.5 w-3.5 inline" />
+                          <Copy className="h-3.5 w-3.5" />
                         </button>
                       )}
                       {acc.status === 'AVAILABLE' && (
@@ -417,10 +417,10 @@ export function ProductAccountsPage() {
                               deleteMutation.mutate(acc.id);
                             }
                           }}
-                          className="rounded-lg p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8b9490] transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400 cursor-pointer"
                           title="Xoá khỏi kho"
                         >
-                          <Trash2 className="h-3.5 w-3.5 inline" />
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </td>
@@ -432,22 +432,22 @@ export function ProductAccountsPage() {
         </div>
 
         {(data?.pagination.totalPages ?? 1) > 1 && (
-          <div className="flex items-center justify-between border-t border-[#f0f0f0] px-4 py-3 text-xs text-[#6d7878] dark:border-white/[0.07]">
+          <div className="flex items-center justify-between border-t border-[#eceae4] px-4 py-3 text-xs text-[#64706c] dark:border-white/[0.07]">
             <span>
               Trang {data?.pagination.page} / {data?.pagination.totalPages}
             </span>
-            <div className="space-x-2">
+            <div className="space-x-1.5">
               <button
                 disabled={page <= 1}
                 onClick={() => setPage((p) => p - 1)}
-                className="rounded-full border border-[#e6e6e6] px-3 py-1 disabled:opacity-40 cursor-pointer"
+                className="h-7 rounded-md border border-[#e3e1db] bg-white px-2.5 text-xs font-medium disabled:opacity-40 cursor-pointer dark:border-white/10 dark:bg-white/[0.04]"
               >
                 Trước
               </button>
               <button
                 disabled={page >= (data?.pagination.totalPages ?? 1)}
                 onClick={() => setPage((p) => p + 1)}
-                className="rounded-full border border-[#e6e6e6] px-3 py-1 disabled:opacity-40 cursor-pointer"
+                className="h-7 rounded-md border border-[#e3e1db] bg-white px-2.5 text-xs font-medium disabled:opacity-40 cursor-pointer dark:border-white/10 dark:bg-white/[0.04]"
               >
                 Sau
               </button>

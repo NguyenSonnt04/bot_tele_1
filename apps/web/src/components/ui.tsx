@@ -255,16 +255,16 @@ export function NoticeBanner({
 }
 
 export const INPUT_CLS =
-  'w-full rounded-xl border border-[#e3e1db] bg-[#faf9f6] px-3.5 py-2.5 text-sm text-[#1c2220] placeholder:text-[#96a09c] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-primary-500/10 dark:border-white/10 dark:bg-white/[0.04] dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-400 dark:focus:bg-[#17201d]';
+  'w-full rounded-lg border border-[#e3e1db] bg-[#faf9f6] px-3 py-2 text-xs text-[#1c2220] placeholder:text-[#96a09c] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-400 dark:focus:bg-[#17201d]';
 
 export const SELECT_CLS =
-  'rounded-xl border border-[#e3e1db] bg-white px-3.5 py-2.5 text-sm text-[#1c2220] transition focus:border-primary-500 focus:outline-none focus:ring-4 focus:ring-primary-500/10 dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100';
+  'h-8.5 rounded-lg border border-[#e3e1db] bg-white px-3 text-xs text-[#1c2220] transition focus:border-primary-500 focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100';
 
 export const BTN_PRIMARY =
-  'inline-flex items-center justify-center gap-2 rounded-xl bg-[#1c2220] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#101413] active:scale-[0.99] disabled:opacity-50 dark:bg-primary-500 dark:hover:bg-primary-600 cursor-pointer';
+  'inline-flex h-8.5 items-center justify-center gap-1.5 rounded-lg bg-[#1c2220] px-3.5 text-xs font-semibold text-white transition hover:bg-[#101413] active:scale-[0.99] disabled:opacity-50 dark:bg-primary-500 dark:hover:bg-primary-600 cursor-pointer';
 
 export const BTN_ACCENT =
-  'inline-flex items-center justify-center gap-2 rounded-xl bg-primary-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-primary-600 active:scale-[0.99] disabled:opacity-50 cursor-pointer';
+  'inline-flex h-8.5 items-center justify-center gap-1.5 rounded-lg bg-primary-500 px-3.5 text-xs font-semibold text-white transition hover:bg-primary-600 active:scale-[0.99] disabled:opacity-50 cursor-pointer';
 
 export const BTN_SECONDARY =
-  'inline-flex items-center justify-center gap-2 rounded-xl border border-[#e3e1db] bg-white px-4 py-2 text-sm font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08] cursor-pointer';
+  'inline-flex h-8.5 items-center justify-center gap-1.5 rounded-lg border border-[#e3e1db] bg-white px-3 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08] cursor-pointer';

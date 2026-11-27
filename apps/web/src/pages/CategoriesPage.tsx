@@ -70,81 +70,81 @@ function SortableCategoryRow({
     <tr
       ref={setNodeRef}
       style={style}
-      className="border-t border-slate-100 transition hover:bg-slate-50/80 dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
+      className="border-t border-[#f0eee9] transition hover:bg-[#faf9f6] dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
     >
-      <td className="px-4 py-3.5 text-xs font-mono text-slate-500 whitespace-nowrap">
+      <td className="px-4 py-3 text-xs font-mono text-[#64706c] whitespace-nowrap">
         <div className="flex items-center gap-2">
           {sortMode && (
             <button
               {...attributes}
               {...listeners}
-              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-grab dark:hover:bg-white/10"
+              className="rounded p-1 text-[#8b9490] hover:bg-[#f2f1ec] hover:text-[#1c2220] cursor-grab dark:hover:bg-white/10"
               title="Kéo thả sắp xếp"
             >
-              <GripVertical className="h-4 w-4" />
+              <GripVertical className="h-3.5 w-3.5" />
             </button>
           )}
           #{cat.id}
         </div>
       </td>
-      <td className="px-4 py-3.5">
+      <td className="px-4 py-3">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-base dark:bg-white/[0.06]">
-            {cat.iconEmoji || '📁'}
+          <span className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg bg-[#f3f2ed] text-xs font-bold text-[#1c2220] dark:bg-white/[0.06] dark:text-slate-200">
+            {cat.iconEmoji || cat.name.slice(0, 1).toUpperCase()}
           </span>
           <div>
-            <div className="text-sm font-semibold text-slate-900 dark:text-white">
+            <div className="text-[13px] font-semibold text-[#1c2220] dark:text-white">
               {cat.name}
             </div>
             {cat.parent && (
-              <div className="text-[11px] text-slate-400">
+              <div className="text-[11px] text-[#8b9490]">
                 Thuộc: {cat.parent.name}
               </div>
             )}
           </div>
         </div>
       </td>
-      <td className="px-4 py-3.5 text-xs text-slate-500 dark:text-slate-400">
+      <td className="px-4 py-3 text-xs text-[#64706c] dark:text-slate-400">
         {cat.parent ? (
-          <span className="rounded-lg bg-slate-100 px-2 py-1 font-medium text-slate-700 dark:bg-white/[0.06] dark:text-slate-300">
+          <span className="rounded-md bg-[#f3f2ed] px-2 py-0.5 text-[11px] font-medium text-[#1c2220] dark:bg-white/[0.06] dark:text-slate-300">
             {cat.parent.name}
           </span>
         ) : (
           '—'
         )}
       </td>
-      <td className="px-4 py-3.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+      <td className="px-4 py-3 text-xs font-semibold text-[#64706c] dark:text-slate-300">
         {cat.sortOrder}
       </td>
-      <td className="px-4 py-3.5">
+      <td className="px-4 py-3">
         <ToggleSwitch
           checked={cat.isActive}
           label={`Bật/tắt ${cat.name}`}
           onChange={() => onToggle(cat)}
         />
       </td>
-      <td className="px-4 py-3.5 text-right whitespace-nowrap">
+      <td className="px-4 py-3 text-right whitespace-nowrap">
         <div className="inline-flex items-center gap-1.5">
           <Link
             to={`/admin/products?bot_id=${botId}&category_id=${cat.id}`}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-primary-50 px-2.5 py-1.5 text-xs font-semibold text-primary-600 transition hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300"
+            className="inline-flex h-7 items-center gap-1 rounded-md bg-primary-50 px-2.5 text-[11.5px] font-semibold text-primary-700 transition hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300"
           >
-            <Package className="h-3.5 w-3.5" />
+            <Package className="h-3 w-3" />
             Sản phẩm ({cat._count?.products ?? 0})
           </Link>
           <button
             onClick={() => onEdit(cat)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-white/10 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
           >
-            <Pencil className="h-3.5 w-3.5" />
+            <Pencil className="h-3 w-3" />
             Sửa
           </button>
           <button
             onClick={() => onDelete(cat)}
-            className="rounded-lg p-1.5 text-red-500 transition hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8b9490] transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400 cursor-pointer"
             title="Xoá danh mục"
           >
-            <Trash2 className="h-4 w-4" />
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
       </td>
@@ -162,7 +162,7 @@ export function CategoriesPage() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [name, setName] = useState('');
-  const [iconEmoji, setIconEmoji] = useState('📁');
+  const [iconEmoji, setIconEmoji] = useState('');
   const [parentId, setParentId] = useState('');
   const [sortOrder, setSortOrder] = useState('0');
   const [notice, setNotice] = useState<{ msg: string; tone: 'error' | 'success' } | null>(null);
@@ -246,7 +246,7 @@ export function CategoriesPage() {
     setShowForm(false);
     setEditingId(null);
     setName('');
-    setIconEmoji('📁');
+    setIconEmoji('');
     setParentId('');
     setSortOrder('0');
   };
@@ -301,7 +301,7 @@ export function CategoriesPage() {
                 </button>
                 <button
                   onClick={() => reorderMutation.mutate(displayList.map((c) => c.id))}
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-600 cursor-pointer"
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary-500 px-3.5 text-xs font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
                 >
                   Lưu thứ tự
                 </button>
@@ -314,7 +314,7 @@ export function CategoriesPage() {
                 }}
                 className={BTN_SECONDARY}
               >
-                <ArrowUpDown className="h-4 w-4" />
+                <ArrowUpDown className="h-3.5 w-3.5" />
                 Sắp xếp thứ tự
               </button>
             )}
@@ -325,7 +325,7 @@ export function CategoriesPage() {
               }}
               className={BTN_PRIMARY}
             >
-              <Plus className="h-4 w-4" />
+              <Plus className="h-3.5 w-3.5" />
               Thêm danh mục
             </button>
           </>
@@ -445,26 +445,26 @@ export function CategoriesPage() {
             onDragEnd={handleDragEnd}
           >
             <table className="w-full text-left">
-              <thead className="bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:bg-white/[0.03] dark:text-slate-400">
+              <thead className="border-b border-[#eceae4] bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
                 <tr>
-                  <th className="px-4 py-3.5">ID</th>
-                  <th className="px-4 py-3.5">Tên danh mục</th>
-                  <th className="px-4 py-3.5">Danh mục cha</th>
-                  <th className="px-4 py-3.5">Thứ tự</th>
-                  <th className="px-4 py-3.5">Trạng thái</th>
-                  <th className="px-4 py-3.5 text-right">Thao tác</th>
+                  <th className="px-4 py-3">ID</th>
+                  <th className="px-4 py-3">Tên danh mục</th>
+                  <th className="px-4 py-3">Danh mục cha</th>
+                  <th className="px-4 py-3">Thứ tự</th>
+                  <th className="px-4 py-3">Trạng thái</th>
+                  <th className="px-4 py-3 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody>
                 {isLoading ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-400">
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-[#8b9490]">
                       Đang tải danh mục...
                     </td>
                   </tr>
                 ) : displayList.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-400">
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-[#8b9490]">
                       Chưa có danh mục nào. Bấm «Thêm danh mục» để bắt đầu.
                     </td>
                   </tr>
