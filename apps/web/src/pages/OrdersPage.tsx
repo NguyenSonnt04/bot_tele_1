@@ -1,13 +1,13 @@
 import { FormEvent, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Plus, Search, XCircle } from 'lucide-react';
+import { CheckCircle2, Plus, Search, ShoppingBag, XCircle } from 'lucide-react';
 import { OrderStatus, formatVnd } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import {
   BTN_PRIMARY,
-  BTN_SECONDARY,
   INPUT_CLS,
+  Modal,
   NoticeBanner,
   PageHeader,
   SELECT_CLS,
@@ -206,34 +206,66 @@ export function OrdersPage() {
         />
       )}
 
-      {showTestModal && (
-        <SurfaceCard className="p-5 border-primary-200 dark:border-primary-500/30">
-          <form
-            onSubmit={handleTestSubmit}
-            className="grid grid-cols-1 gap-4 md:grid-cols-4"
-          >
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[#6d7878]">
-                Khách hàng
-              </label>
-              <select
-                value={testUserId}
-                onChange={(e) => setTestUserId(e.target.value)}
-                className={`${SELECT_CLS} w-full`}
+      <Modal
+        open={showTestModal}
+        onClose={() => setShowTestModal(false)}
+        title="Tạo đơn test giữ kho"
+        subtitle="Giữ kho tài khoản trong 15 phút (FOR UPDATE SKIP LOCKED) để kiểm tra luồng xác nhận và giao hàng."
+        icon={<ShoppingBag className="h-4.5 w-4.5" />}
+        maxWidthClass="max-w-lg"
+        footer={
+          <>
+            <span className="text-[11px] text-[#8b9490]">
+              Tự nhả kho sau 15 phút nếu chưa xác nhận
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowTestModal(false)}
+                className="inline-flex h-8.5 items-center rounded-lg border border-[#e3e1db] bg-white px-3.5 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
               >
-                {(usersData?.items ?? []).length === 0 ? (
-                  <option value="">(Tạo user demo ở mục Khách hàng trước)</option>
-                ) : (
-                  usersData?.items.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      #{u.id} · {u.username ? `@${u.username}` : u.firstName}
-                    </option>
-                  ))
-                )}
-              </select>
+                Huỷ
+              </button>
+              <button
+                type="submit"
+                form="test-order-modal-form"
+                disabled={createTestMutation.isPending}
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
+              >
+                Khoá kho & Tạo đơn
+              </button>
             </div>
-            <div className="md:col-span-2">
-              <label className="mb-1.5 block text-xs font-medium text-[#6d7878]">
+          </>
+        }
+      >
+        <form
+          id="test-order-modal-form"
+          onSubmit={handleTestSubmit}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+              Khách hàng
+            </label>
+            <select
+              value={testUserId}
+              onChange={(e) => setTestUserId(e.target.value)}
+              className={`${SELECT_CLS} w-full`}
+            >
+              {(usersData?.items ?? []).length === 0 ? (
+                <option value="">(Tạo user demo ở mục Khách hàng trước)</option>
+              ) : (
+                usersData?.items.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    #{u.id} · {u.username ? `@${u.username}` : u.firstName}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 Sản phẩm
               </label>
               <select
@@ -250,7 +282,7 @@ export function OrdersPage() {
               </select>
             </div>
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-[#6d7878]">
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 Số lượng
               </label>
               <input
@@ -261,25 +293,9 @@ export function OrdersPage() {
                 className={INPUT_CLS}
               />
             </div>
-            <div className="flex justify-end gap-2 md:col-span-4">
-              <button
-                type="button"
-                onClick={() => setShowTestModal(false)}
-                className={BTN_SECONDARY}
-              >
-                Huỷ
-              </button>
-              <button
-                type="submit"
-                disabled={createTestMutation.isPending}
-                className={BTN_PRIMARY}
-              >
-                Khoá kho & Tạo đơn
-              </button>
-            </div>
-          </form>
-        </SurfaceCard>
-      )}
+          </div>
+        </form>
+      </Modal>
 
       <SurfaceCard className="p-4 flex flex-wrap items-center gap-3">
         <select

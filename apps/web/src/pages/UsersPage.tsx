@@ -15,6 +15,7 @@ import { apiFetch } from '../lib/api';
 import {
   BTN_PRIMARY,
   INPUT_CLS,
+  Modal,
   NoticeBanner,
   PageHeader,
   SurfaceCard,
@@ -335,55 +336,53 @@ export function UsersPage() {
         />
       )}
 
-      {/* Import JSON Panel */}
-      {showImport && (
-        <SurfaceCard className="p-4 border-primary-200 dark:border-primary-500/30 space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-[#1c2220] dark:text-white">
-                Nhập danh sách thành viên từ JSON
-              </h2>
-              <p className="text-xs text-[#64706c] dark:text-slate-400">
-                Mảng JSON:{' '}
-                <code className="font-mono">
-                  {`[{"telegram_user_id": 6246958481, "first_name": "Le Nhi", "username": "nhilt12"}]`}
-                </code>
-              </p>
+      {/* Import JSON Animated Modal */}
+      <Modal
+        open={showImport}
+        onClose={() => setShowImport(false)}
+        title="Nhập thành viên từ JSON"
+        subtitle="Tự động thêm mới hoặc cập nhật thông tin theo Telegram ID."
+        icon={<Upload className="h-4.5 w-4.5" />}
+        maxWidthClass="max-w-lg"
+        footer={
+          <>
+            <span className="text-[11px] text-[#8b9490]">Tối đa 20.000 dòng / lần</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowImport(false)}
+                className="h-8.5 rounded-lg border border-[#e3e1db] bg-white px-3.5 text-xs font-medium text-[#64706c] hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-transparent dark:text-slate-300 cursor-pointer"
+              >
+                Huỷ
+              </button>
+              <button
+                type="button"
+                disabled={!jsonText.trim() || importMutation.isPending}
+                onClick={() => importMutation.mutate()}
+                className="h-8.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
+              >
+                {importMutation.isPending ? 'Đang nhập...' : 'Xác nhận nhập'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowImport(false)}
-              className="rounded-lg p-1 text-[#64706c] hover:bg-[#f4f3ee] cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+          </>
+        }
+      >
+        <div className="space-y-2.5">
+          <p className="text-xs text-[#64706c] dark:text-slate-400">
+            Định dạng mảng JSON:{' '}
+            <code className="font-mono text-[11px]">
+              {`[{"telegram_user_id": 6246958481, "first_name": "Le Nhi", "username": "nhilt12"}]`}
+            </code>
+          </p>
           <textarea
-            rows={4}
+            rows={6}
             value={jsonText}
             onChange={(e) => setJsonText(e.target.value)}
             placeholder={`[\n  { "telegram_user_id": 6246958481, "first_name": "Le Nhi", "username": "nhilt12" }\n]`}
             className={`${INPUT_CLS} font-mono text-xs`}
           />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowImport(false)}
-              className="h-8 rounded-lg border border-[#e3e1db] px-3 text-xs font-medium text-[#1c2220] hover:bg-[#f4f3ee] dark:border-white/10 dark:text-slate-200 cursor-pointer"
-            >
-              Huỷ
-            </button>
-            <button
-              type="button"
-              disabled={!jsonText.trim() || importMutation.isPending}
-              onClick={() => importMutation.mutate()}
-              className="h-8 rounded-lg bg-primary-500 px-3 text-xs font-semibold text-white hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
-            >
-              {importMutation.isPending ? 'Đang nhập...' : 'Xác nhận nhập'}
-            </button>
-          </div>
-        </SurfaceCard>
-      )}
+        </div>
+      </Modal>
 
       {/* Slim Compact 1-Row Filter Bar */}
       <SurfaceCard className="px-3.5 py-3">
@@ -687,10 +686,10 @@ export function UsersPage() {
       {selectedUserId && (
         <div className="fixed inset-0 z-50 flex justify-end">
           <div
-            className="fixed inset-0 bg-black/30 backdrop-blur-xs"
+            className="animate-modal-backdrop-in fixed inset-0 bg-[#111715]/40 backdrop-blur-[2px]"
             onClick={() => setSelectedUserId(null)}
           />
-          <div className="relative z-10 flex h-full w-full max-w-lg flex-col bg-white shadow-2xl dark:bg-[#121816]">
+          <div className="animate-drawer-in relative z-10 flex h-full w-full max-w-lg flex-col bg-white shadow-2xl dark:bg-[#121816]">
             <div className="flex items-center justify-between border-b border-[#eceae4] px-5 py-4 dark:border-white/[0.08]">
               <div>
                 <h2 className="text-base font-bold text-[#1c2220] dark:text-white">

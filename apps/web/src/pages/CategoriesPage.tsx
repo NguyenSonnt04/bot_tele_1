@@ -16,12 +16,13 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowUpDown, GripVertical, Package, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowUpDown, FolderPlus, GripVertical, Package, Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
   BTN_PRIMARY,
   BTN_SECONDARY,
   INPUT_CLS,
+  Modal,
   NoticeBanner,
   PageHeader,
   SELECT_CLS,
@@ -339,36 +340,71 @@ export function CategoriesPage() {
         />
       )}
 
-      {showForm && (
-        <SurfaceCard className="p-5 border-primary-200 dark:border-primary-500/30">
-          <form
-            onSubmit={handleSubmit}
-            className="grid grid-cols-1 gap-4 md:grid-cols-4"
-          >
+      <Modal
+        open={showForm}
+        onClose={resetForm}
+        title={editingId ? 'Chỉnh sửa danh mục' : 'Thêm danh mục mới'}
+        subtitle="Danh mục cấp 1 sẽ hiển thị ngay trên menu chính của Bot Telegram."
+        icon={<FolderPlus className="h-4.5 w-4.5" />}
+        maxWidthClass="max-w-lg"
+        footer={
+          <>
+            <span className="text-[11px] text-[#8b9490]">
+              Hỗ trợ 2 cấp danh mục
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={resetForm}
+                className="inline-flex h-8.5 items-center rounded-lg border border-[#e3e1db] bg-white px-3.5 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
+              >
+                Huỷ
+              </button>
+              <button
+                type="submit"
+                form="category-modal-form"
+                disabled={saveMutation.isPending}
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
+              >
+                {editingId ? 'Cập nhật' : 'Tạo danh mục'}
+              </button>
+            </div>
+          </>
+        }
+      >
+        <form
+          id="category-modal-form"
+          onSubmit={handleSubmit}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-4">
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 Icon nút
               </label>
               <input
                 value={iconEmoji}
                 onChange={(e) => setIconEmoji(e.target.value)}
-                className={INPUT_CLS}
+                className={`${INPUT_CLS} text-center`}
               />
             </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Tên danh mục *
+            <div className="sm:col-span-3">
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                Tên danh mục <span className="text-red-500">*</span>
               </label>
               <input
                 required
+                autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="VD: ChatGPT"
                 className={INPUT_CLS}
               />
             </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+          </div>
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 Danh mục cha
               </label>
               <select
@@ -387,8 +423,8 @@ export function CategoriesPage() {
               </select>
             </div>
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Thứ tự sắp xếp
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                Thứ tự
               </label>
               <input
                 type="number"
@@ -397,21 +433,9 @@ export function CategoriesPage() {
                 className={INPUT_CLS}
               />
             </div>
-            <div className="flex justify-end gap-2 md:col-span-4">
-              <button type="button" onClick={resetForm} className={BTN_SECONDARY}>
-                Huỷ
-              </button>
-              <button
-                type="submit"
-                disabled={saveMutation.isPending}
-                className={BTN_PRIMARY}
-              >
-                {editingId ? 'Cập nhật' : 'Tạo danh mục'}
-              </button>
-            </div>
-          </form>
-        </SurfaceCard>
-      )}
+          </div>
+        </form>
+      </Modal>
 
       <SurfaceCard className="overflow-hidden">
         <div className="overflow-x-auto">

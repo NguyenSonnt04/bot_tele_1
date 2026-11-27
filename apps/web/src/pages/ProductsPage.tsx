@@ -1,13 +1,13 @@
 import { FormEvent, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, KeyRound, Pencil, Plus, Search, Star, Trash2, X } from 'lucide-react';
+import { Bell, KeyRound, PackagePlus, Pencil, Plus, Search, Star, Trash2, X } from 'lucide-react';
 import { StockMode, formatVnd } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import {
   BTN_PRIMARY,
-  BTN_SECONDARY,
   INPUT_CLS,
+  Modal,
   NoticeBanner,
   PageHeader,
   SELECT_CLS,
@@ -284,154 +284,164 @@ export function ProductsPage() {
         )}
       </SurfaceCard>
 
-      {/* Create / Edit Form */}
-      {showForm && (
-        <SurfaceCard className="p-5 border-primary-200 dark:border-primary-500/30">
-          <form
-            onSubmit={handleSubmit}
-            className="grid grid-cols-1 gap-4 md:grid-cols-3"
-          >
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Danh mục *
-              </label>
-              <select
-                required
-                value={form.categoryId}
-                onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
-                className={`${SELECT_CLS} w-full`}
-              >
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.iconEmoji} {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="md:col-span-2">
-              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Tên sản phẩm *
-              </label>
+      {/* Create / Edit Modal */}
+      <Modal
+        open={showForm}
+        onClose={() => setShowForm(false)}
+        title={editingId ? 'Chỉnh sửa sản phẩm' : 'Thêm sản phẩm mới'}
+        subtitle="Thiết lập giá bán, chế độ kho tài khoản 1-1 hoặc kho vô hạn và chính sách bảo hành."
+        icon={<PackagePlus className="h-4.5 w-4.5" />}
+        maxWidthClass="max-w-2xl"
+        footer={
+          <>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1c2220] dark:text-slate-300 cursor-pointer">
               <input
-                required
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="VD: ChatGPT Business Offer Gmail BH2D"
-                className={INPUT_CLS}
-              />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Giá bán (VND) *
-              </label>
-              <input
-                required
-                type="number"
-                min={1}
-                value={form.priceVnd}
-                onChange={(e) => setForm({ ...form, priceVnd: e.target.value })}
-                className={INPUT_CLS}
-              />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Chế độ kho
-              </label>
-              <select
-                value={form.stockMode}
+                type="checkbox"
+                checked={form.isFeatured}
                 onChange={(e) =>
-                  setForm({ ...form, stockMode: e.target.value as StockMode })
+                  setForm({ ...form, isFeatured: e.target.checked })
                 }
-                className={`${SELECT_CLS} w-full`}
+                className="h-4 w-4 rounded accent-primary-500"
+              />
+              Ghim nổi bật ★ ra Menu chính Bot
+            </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+                className="inline-flex h-8.5 items-center rounded-lg border border-[#e3e1db] bg-white px-3.5 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
               >
-                <option value="ACCOUNT_POOL">Kho tài khoản 1-1 (user:pass)</option>
-                <option value="INFINITE">Kho vô hạn (∞ — nội dung cố định)</option>
-              </select>
+                Huỷ
+              </button>
+              <button
+                type="submit"
+                form="product-modal-form"
+                disabled={saveMutation.isPending}
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
+              >
+                {editingId ? 'Cập nhật' : 'Tạo sản phẩm'}
+              </button>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Mã BH
-                </label>
-                <input
-                  value={form.warrantyCode}
-                  onChange={(e) => setForm({ ...form, warrantyCode: e.target.value })}
-                  placeholder="BH2D / BHF"
-                  className={INPUT_CLS}
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Số giờ BH
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={form.warrantyHours}
-                  onChange={(e) => setForm({ ...form, warrantyHours: e.target.value })}
-                  className={INPUT_CLS}
-                />
-              </div>
+          </>
+        }
+      >
+        <form
+          id="product-modal-form"
+          onSubmit={handleSubmit}
+          className="grid grid-cols-1 gap-3.5 md:grid-cols-3"
+        >
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+              Danh mục <span className="text-red-500">*</span>
+            </label>
+            <select
+              required
+              value={form.categoryId}
+              onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
+              className={`${SELECT_CLS} w-full`}
+            >
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.iconEmoji} {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-2">
+            <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+              Tên sản phẩm <span className="text-red-500">*</span>
+            </label>
+            <input
+              required
+              autoFocus
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="VD: ChatGPT Business Offer Gmail BH2D"
+              className={INPUT_CLS}
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+              Giá bán (VND) <span className="text-red-500">*</span>
+            </label>
+            <input
+              required
+              type="number"
+              min={1}
+              value={form.priceVnd}
+              onChange={(e) => setForm({ ...form, priceVnd: e.target.value })}
+              className={INPUT_CLS}
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+              Chế độ kho
+            </label>
+            <select
+              value={form.stockMode}
+              onChange={(e) =>
+                setForm({ ...form, stockMode: e.target.value as StockMode })
+              }
+              className={`${SELECT_CLS} w-full`}
+            >
+              <option value="ACCOUNT_POOL">Kho tài khoản 1-1 (user:pass)</option>
+              <option value="INFINITE">Kho vô hạn (∞ — nội dung cố định)</option>
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                Mã BH
+              </label>
+              <input
+                value={form.warrantyCode}
+                onChange={(e) => setForm({ ...form, warrantyCode: e.target.value })}
+                placeholder="BH2D / BHF"
+                className={INPUT_CLS}
+              />
             </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                Số giờ BH
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={form.warrantyHours}
+                onChange={(e) => setForm({ ...form, warrantyHours: e.target.value })}
+                className={INPUT_CLS}
+              />
+            </div>
+          </div>
+          <div className="md:col-span-3">
+            <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+              Mô tả sản phẩm
+            </label>
+            <textarea
+              rows={2}
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              className={INPUT_CLS}
+            />
+          </div>
+          {form.stockMode === 'INFINITE' && (
             <div className="md:col-span-3">
-              <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Mô tả sản phẩm
+              <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                Nội dung giao cho kho vô hạn (∞)
               </label>
               <textarea
-                rows={2}
-                value={form.description}
-                onChange={(e) => setForm({ ...form, description: e.target.value })}
-                className={INPUT_CLS}
+                rows={3}
+                value={form.infiniteContent}
+                onChange={(e) =>
+                  setForm({ ...form, infiniteContent: e.target.value })
+                }
+                placeholder="Link tải / Key bản quyền / Hướng dẫn..."
+                className={`${INPUT_CLS} font-mono text-xs`}
               />
             </div>
-            {form.stockMode === 'INFINITE' && (
-              <div className="md:col-span-3">
-                <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Nội dung giao cho kho vô hạn (∞)
-                </label>
-                <textarea
-                  rows={3}
-                  value={form.infiniteContent}
-                  onChange={(e) =>
-                    setForm({ ...form, infiniteContent: e.target.value })
-                  }
-                  placeholder="Link tải / Key bản quyền / Hướng dẫn..."
-                  className={`${INPUT_CLS} font-mono text-xs`}
-                />
-              </div>
-            )}
-            <div className="flex flex-wrap items-center justify-between gap-3 md:col-span-3">
-              <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.isFeatured}
-                  onChange={(e) =>
-                    setForm({ ...form, isFeatured: e.target.checked })
-                  }
-                  className="h-4 w-4 rounded accent-primary-500"
-                />
-                Ghim nổi bật ★ ra Menu chính Bot
-              </label>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowForm(false)}
-                  className={BTN_SECONDARY}
-                >
-                  Huỷ
-                </button>
-                <button
-                  type="submit"
-                  disabled={saveMutation.isPending}
-                  className={BTN_PRIMARY}
-                >
-                  {editingId ? 'Cập nhật' : 'Tạo sản phẩm'}
-                </button>
-              </div>
-            </div>
-          </form>
-        </SurfaceCard>
-      )}
+          )}
+        </form>
+      </Modal>
 
       {/* Products Table */}
       <SurfaceCard className="overflow-hidden">

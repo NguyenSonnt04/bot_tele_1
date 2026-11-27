@@ -1,5 +1,110 @@
-import { ReactNode } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+
+export function Modal({
+  open,
+  onClose,
+  title,
+  subtitle,
+  icon,
+  footer,
+  maxWidthClass = 'max-w-md',
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  subtitle?: string;
+  icon?: ReactNode;
+  footer?: ReactNode;
+  maxWidthClass?: string;
+  children: ReactNode;
+}) {
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+    } else if (rendered) {
+      setClosing(true);
+      const timer = setTimeout(() => {
+        setRendered(false);
+        setClosing(false);
+      }, 170);
+      return () => clearTimeout(timer);
+    }
+  }, [open, rendered]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!rendered) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div
+        onClick={onClose}
+        className={`fixed inset-0 bg-[#111715]/45 backdrop-blur-[3px] ${
+          closing ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+        }`}
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        className={`relative z-10 w-full ${maxWidthClass} overflow-hidden rounded-2xl border border-[#e5e3dd] bg-white shadow-[0_28px_80px_-16px_rgba(16,24,20,0.32)] dark:border-white/10 dark:bg-[#121816] ${
+          closing ? 'animate-modal-panel-out' : 'animate-modal-panel-in'
+        }`}
+      >
+        {/* Modal Header */}
+        <div className="flex items-start justify-between gap-4 border-b border-[#efede8] bg-[#faf9f6] px-5 py-4 dark:border-white/[0.08] dark:bg-[#161d1a]">
+          <div className="flex items-start gap-3 min-w-0">
+            {icon && (
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary-500/12 text-primary-600 dark:bg-primary-500/20 dark:text-primary-300">
+                {icon}
+              </div>
+            )}
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-bold tracking-[-0.015em] text-[#1c2220] dark:text-white">
+                {title}
+              </h2>
+              {subtitle && (
+                <p className="mt-0.5 text-xs leading-relaxed text-[#64706c] dark:text-slate-400">
+                  {subtitle}
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng hộp thoại"
+            className="inline-flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg text-[#64706c] transition hover:bg-black/[0.06] hover:text-[#1c2220] dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Modal Body */}
+        <div className="px-5 py-4">{children}</div>
+
+        {/* Modal Footer */}
+        {footer && (
+          <div className="flex items-center justify-between gap-3 border-t border-[#efede8] bg-[#faf9f6]/80 px-5 py-3.5 dark:border-white/[0.07] dark:bg-[#151c19]">
+            {footer}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export function ToggleSwitch({
   checked,
