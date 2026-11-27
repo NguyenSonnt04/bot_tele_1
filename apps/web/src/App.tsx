@@ -5,6 +5,7 @@ import { AdminLayout } from './components/AdminLayout';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { BotsPage } from './pages/BotsPage';
+import { BotUiPage } from './pages/BotUiPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { ProductAccountsPage } from './pages/ProductAccountsPage';
@@ -27,6 +28,7 @@ function ProtectedRoutes() {
       <Routes>
         <Route path="/admin/dashboard" element={<DashboardPage />} />
         <Route path="/admin/bots" element={<BotsPage />} />
+        <Route path="/admin/bot-ui" element={<BotUiPage />} />
         <Route path="/admin/categories" element={<CategoriesPage />} />
         <Route path="/admin/products" element={<ProductsPage />} />
         <Route

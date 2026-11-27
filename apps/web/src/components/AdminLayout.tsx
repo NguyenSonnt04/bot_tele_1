@@ -8,7 +8,6 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import {
   Bell,
-  Bot,
   ChevronDown,
   CreditCard,
   FolderTree,
@@ -19,7 +18,9 @@ import {
   Menu,
   Moon,
   Package,
+  Palette,
   Search,
+  Send,
   ShoppingCart,
   Sun,
   Users,
@@ -58,7 +59,8 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Danh mục', to: '/admin/categories', icon: FolderTree },
       { label: 'Sản phẩm & Kho', to: '/admin/products', icon: Package },
-      { label: 'Bots & Giao diện', to: '/admin/bots', icon: Bot },
+      { label: 'Quản lý Bot', to: '/admin/bots', icon: Send },
+      { label: 'Giao diện Bot', to: '/admin/bot-ui', icon: Palette },
     ],
   },
   {
