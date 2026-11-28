@@ -60,8 +60,8 @@ export class AuthService {
       where: { id: adminId },
       include: { permissions: true },
     });
-    if (!admin) {
-      throw new UnauthorizedException('Tài khoản không tồn tại');
+    if (!admin || !admin.isActive) {
+      throw new UnauthorizedException('Tài khoản không tồn tại hoặc đã bị khoá');
     }
     return {
       id: admin.id,

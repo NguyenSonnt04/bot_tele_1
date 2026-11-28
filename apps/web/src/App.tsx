@@ -1,6 +1,14 @@
+import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { getAuthToken } from './lib/api';
+import {
+  AUTH_LOGOUT_EVENT,
+  forceLogout,
+  getAuthToken,
+  hasRawStoredToken,
+  isTokenExpired,
+  parseJwtExpMs,
+} from './lib/api';
 import { AdminLayout } from './components/AdminLayout';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -23,8 +31,63 @@ const queryClient = new QueryClient({
 });
 
 function ProtectedRoutes() {
-  if (!getAuthToken()) {
-    return <Navigate to="/login" replace />;
+  const hadRawToken = hasRawStoredToken();
+  const token = getAuthToken();
+
+  useEffect(() => {
+    const onLogout = () => queryClient.clear();
+    window.addEventListener(AUTH_LOGOUT_EVENT, onLogout);
+    return () => window.removeEventListener(AUTH_LOGOUT_EVENT, onLogout);
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+
+    const checkSession = () => {
+      const current = localStorage.getItem('bot_admin_token');
+      if (!current || isTokenExpired(current)) {
+        forceLogout('expired');
+      }
+    };
+
+    const expMs = parseJwtExpMs(token);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (expMs) {
+      const remaining = expMs - Date.now() - 2000;
+      if (remaining <= 0) {
+        forceLogout('expired');
+        return;
+      }
+      // Cap setTimeout below 2^31-1 (~24.8 days) and re-check cleanly
+      timer = setTimeout(checkSession, Math.min(remaining, 2_000_000_000));
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkSession();
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'bot_admin_token' && !e.newValue) {
+        forceLogout('manual');
+      }
+    };
+
+    window.addEventListener('focus', checkSession);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('storage', onStorage);
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('focus', checkSession);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [token]);
+
+  if (!token) {
+    queryClient.clear();
+    return (
+      <Navigate to={hadRawToken ? '/login?expired=1' : '/login'} replace />
+    );
   }
   return (
     <AdminLayout>

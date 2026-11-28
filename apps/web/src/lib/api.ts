@@ -1,10 +1,45 @@
 const TOKEN_KEY = 'bot_admin_token';
+export const AUTH_LOGOUT_EVENT = 'botdesk:auth-logout';
+
+let redirectingToLogin = false;
+
+export function parseJwtExpMs(token: string): number | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+    const json = atob(padded);
+    const payload = JSON.parse(json) as { exp?: number };
+    return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isTokenExpired(token: string | null, skewMs = 5000): boolean {
+  if (!token) return true;
+  const expMs = parseJwtExpMs(token);
+  if (!expMs) return true;
+  return Date.now() >= expMs - skewMs;
+}
 
 export function getAuthToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (!token) return null;
+  if (isTokenExpired(token)) {
+    localStorage.removeItem(TOKEN_KEY);
+    return null;
+  }
+  return token;
+}
+
+export function hasRawStoredToken(): boolean {
+  return Boolean(localStorage.getItem(TOKEN_KEY));
 }
 
 export function setAuthToken(token: string | null) {
+  redirectingToLogin = false;
   if (token) {
     localStorage.setItem(TOKEN_KEY, token);
   } else {
@@ -12,11 +47,29 @@ export function setAuthToken(token: string | null) {
   }
 }
 
+export function forceLogout(reason: 'expired' | 'manual' = 'expired') {
+  localStorage.removeItem(TOKEN_KEY);
+  window.dispatchEvent(new CustomEvent(AUTH_LOGOUT_EVENT, { detail: { reason } }));
+  if (window.location.pathname !== '/login' && !redirectingToLogin) {
+    redirectingToLogin = true;
+    const target = reason === 'expired' ? '/login?expired=1' : '/login';
+    window.location.replace(target);
+  }
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
-  const token = getAuthToken();
+  const isLoginCall = path.startsWith('/auth/login');
+  const rawToken = localStorage.getItem(TOKEN_KEY);
+
+  if (!isLoginCall && rawToken && isTokenExpired(rawToken)) {
+    forceLogout('expired');
+    throw new Error('Phiên đăng nhập đã hết hạn');
+  }
+
+  const token = isLoginCall ? null : getAuthToken();
   const headers = new Headers(options.headers);
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
@@ -30,11 +83,8 @@ export async function apiFetch<T>(
     headers,
   });
 
-  if (res.status === 401) {
-    setAuthToken(null);
-    if (window.location.pathname !== '/login') {
-      window.location.href = '/login';
-    }
+  if (res.status === 401 && !isLoginCall) {
+    forceLogout('expired');
     throw new Error('Phiên đăng nhập hết hạn');
   }
 
@@ -53,10 +103,19 @@ export async function apiFetch<T>(
 }
 
 export async function apiDownloadCsv(path: string, fallbackFilename: string) {
+  const rawToken = localStorage.getItem(TOKEN_KEY);
+  if (rawToken && isTokenExpired(rawToken)) {
+    forceLogout('expired');
+    throw new Error('Phiên đăng nhập đã hết hạn');
+  }
   const token = getAuthToken();
   const res = await fetch(`/api${path}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
+  if (res.status === 401) {
+    forceLogout('expired');
+    throw new Error('Phiên đăng nhập đã hết hạn');
+  }
   if (!res.ok) {
     throw new Error(`Không thể xuất tệp CSV (HTTP ${res.status})`);
   }

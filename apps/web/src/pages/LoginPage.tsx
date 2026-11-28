@@ -1,5 +1,6 @@
 import { FormEvent, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Check, Eye, EyeOff, Moon, Sun } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
 import { useTheme } from '../lib/theme';
@@ -113,6 +114,9 @@ type PreviewTab = 'overview' | 'stock' | 'bot';
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const qc = useQueryClient();
+  const sessionExpired = searchParams.get('expired') === '1';
   const { theme, toggleTheme } = useTheme();
   const [mode, setMode] = useState<'login' | 'rent'>('login');
   const [previewTab, setPreviewTab] = useState<PreviewTab>('overview');
@@ -131,8 +135,9 @@ export function LoginPage() {
         method: 'POST',
         body: JSON.stringify({ username, password }),
       });
+      qc.clear();
       setAuthToken(res.accessToken);
-      navigate('/admin/dashboard');
+      navigate('/admin/dashboard', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Đăng nhập thất bại');
     } finally {
@@ -210,6 +215,16 @@ export function LoginPage() {
                   Quản lý danh mục, kho tài khoản, đơn hàng và bảo hành cho các bot của bạn.
                 </p>
               </div>
+
+              {sessionExpired && !error && (
+                <div
+                  role="status"
+                  className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800 dark:border-amber-400/20 dark:bg-amber-500/10 dark:text-amber-300"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để tiếp tục.</span>
+                </div>
+              )}
 
               {error && (
                 <div

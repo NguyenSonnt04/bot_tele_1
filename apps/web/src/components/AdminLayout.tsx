@@ -5,7 +5,7 @@ import {
   useNavigate,
   useSearchParams,
 } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
   ChevronDown,
@@ -99,6 +99,7 @@ const NAV_GROUPS: NavGroup[] = [
 export function AdminLayout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const { theme, toggleTheme } = useTheme();
   const [searchParams, setSearchParams] = useSearchParams();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -109,12 +110,17 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   const { data: bots = [] } = useQuery({
     queryKey: ['bots'],
     queryFn: () => apiFetch<BotItem[]>('/admin/bots'),
+    refetchOnWindowFocus: true,
+    retry: 2,
   });
 
   const { data: me } = useQuery({
     queryKey: ['auth-me'],
     queryFn: () =>
       apiFetch<{ username: string; isSuperAdmin: boolean }>('/auth/me'),
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+    retry: false,
   });
 
   useEffect(() => {
@@ -148,7 +154,8 @@ export function AdminLayout({ children }: { children: ReactNode }) {
 
   const handleLogout = () => {
     setAuthToken(null);
-    navigate('/login');
+    qc.clear();
+    navigate('/login', { replace: true });
   };
 
   const botQuery = currentBotId ? `?bot_id=${currentBotId}` : '';
