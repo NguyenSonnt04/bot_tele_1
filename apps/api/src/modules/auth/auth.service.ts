@@ -1,6 +1,8 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
+import { randomUUID } from 'node:crypto';
+import { getSubscriptionPlan, normalizePlanCode } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 
@@ -12,7 +14,7 @@ export class AuthService {
     private readonly audit: AuditService,
   ) {}
 
-  async login(username: string, password: string, ipAddress?: string) {
+  async login(username: string, password: string, ipAddress?: string, userAgent = '') {
     const admin = await this.prisma.adminUser.findUnique({
       where: { username },
       include: { permissions: true },
@@ -27,12 +29,18 @@ export class AuthService {
       throw new UnauthorizedException('Sai tài khoản hoặc mật khẩu');
     }
 
+    const sessionId = randomUUID();
     const accessToken = await this.jwtService.signAsync({
+      sid: sessionId,
       sub: admin.id.toString(),
       username: admin.username,
       isSuperAdmin: admin.isSuperAdmin,
     });
 
+    const { exp } = this.jwtService.decode<{ exp: number }>(accessToken);
+    await this.prisma.adminSession.create({
+      data: { id: sessionId, adminUserId: admin.id, userAgent: userAgent.slice(0, 512), expiresAt: new Date(exp * 1000) },
+    });
     await this.audit.log({
       actorId: admin.id,
       action: 'ADMIN_LOGIN',
@@ -63,14 +71,44 @@ export class AuthService {
     if (!admin || !admin.isActive) {
       throw new UnauthorizedException('Tài khoản không tồn tại hoặc đã bị khoá');
     }
+    const normalizedPlan = getSubscriptionPlan(normalizePlanCode(admin.planCode));
     return {
       id: admin.id,
       username: admin.username,
+      fullName: admin.fullName,
+      email: admin.email,
+      planCode: normalizedPlan.code,
+      planEntitlements: normalizedPlan.entitlements,
       isSuperAdmin: admin.isSuperAdmin,
       permissions: admin.permissions.map((p) => ({
         botId: p.botId,
         role: p.role,
       })),
     };
+  }
+
+  async sessions(adminId: bigint, currentId: string) {
+    const sessions = await this.prisma.adminSession.findMany({
+      where: { adminUserId: adminId, revokedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true, userAgent: true, createdAt: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    return sessions.map(session => ({ ...session, current: session.id === currentId }));
+  }
+
+  async logout(adminId: bigint, sessionId: string) {
+    await this.prisma.adminSession.updateMany({
+      where: { id: sessionId, adminUserId: adminId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  }
+
+  async logoutAll(adminId: bigint) {
+    await this.prisma.$transaction([
+      this.prisma.adminUser.update({ where: { id: adminId }, data: { legacySessionsDisabled: true } }),
+      this.prisma.adminSession.updateMany({
+        where: { adminUserId: adminId, revokedAt: null }, data: { revokedAt: new Date() },
+      }),
+    ]);
   }
 }

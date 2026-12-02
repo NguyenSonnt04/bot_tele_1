@@ -21,12 +21,30 @@ export class AuthController {
 
   @Post('login')
   login(@Body() dto: LoginDto, @Req() req: Request) {
-    return this.authService.login(dto.username, dto.password, req.ip);
+    return this.authService.login(dto.username, dto.password, req.ip, req.get('user-agent'));
   }
 
   @Get('me')
   @UseGuards(JwtAuthGuard)
   me(@CurrentAdmin() admin: { id: bigint }) {
     return this.authService.me(admin.id);
+  }
+
+  @Get('sessions')
+  @UseGuards(JwtAuthGuard)
+  sessions(@CurrentAdmin() admin: { id: bigint; sessionId: string }) {
+    return this.authService.sessions(admin.id, admin.sessionId);
+  }
+
+  @Post('logout')
+  @UseGuards(JwtAuthGuard)
+  logout(@CurrentAdmin() admin: { id: bigint; sessionId: string }) {
+    return this.authService.logout(admin.id, admin.sessionId);
+  }
+
+  @Post('logout-all')
+  @UseGuards(JwtAuthGuard)
+  logoutAll(@CurrentAdmin() admin: { id: bigint }) {
+    return this.authService.logoutAll(admin.id);
   }
 }

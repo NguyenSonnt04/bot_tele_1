@@ -7,11 +7,13 @@ import {
   StaffController,
 } from './operations.controller';
 import { StaffService } from './staff.service';
+import { SystemSettingsController } from './system-settings.controller';
 import { OperationsService } from './operations.service';
 
 @Module({
   imports: [AuthModule],
   controllers: [
+    SystemSettingsController,
     StaffController,
     AuditController,
     BroadcastController,
