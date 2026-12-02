@@ -2,11 +2,13 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AccountStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { PlanService } from '../../common/plan/plan.service';
 import { ProductsService } from '../products/products.service';
 
 const BULK_CHUNK_SIZE = 1000;
@@ -18,6 +20,7 @@ export class AccountsService {
     private readonly crypto: CryptoService,
     private readonly audit: AuditService,
     private readonly productsService: ProductsService,
+    @Optional() private readonly planService?: PlanService,
   ) {}
 
   async listForProduct(params: {
@@ -148,8 +151,15 @@ export class AccountsService {
       throw new BadRequestException('Nội dung tài khoản không được để trống');
     }
 
+    const canCheckDuplicate = this.planService
+      ? await this.planService.hasFeature(actorId, 'duplicateCheck')
+      : true;
+    const effectiveCheckDuplicate = canCheckDuplicate
+      ? (dto.checkDuplicate ?? true)
+      : false;
+
     const hash = this.crypto.hashCredential(normalized);
-    if (dto.checkDuplicate ?? true) {
+    if (effectiveCheckDuplicate) {
       const exists = await this.prisma.productAccount.findFirst({
         where: { productId, credentialHash: hash },
         select: { id: true },
@@ -214,7 +224,12 @@ export class AccountsService {
     });
     if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
 
-    const checkDuplicate = dto.checkDuplicate ?? true;
+    const canCheckDuplicate = this.planService
+      ? await this.planService.hasFeature(actorId, 'duplicateCheck')
+      : true;
+    const checkDuplicate = canCheckDuplicate
+      ? (dto.checkDuplicate ?? true)
+      : false;
     const parsed = this.crypto.parseBulkLines(dto.rawText, checkDuplicate);
 
     if (parsed.uniqueLines.length === 0) {

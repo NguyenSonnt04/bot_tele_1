@@ -2,11 +2,15 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { OutboxLane, Prisma, RestockSubStatus, StockMode } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { PlanService } from '../../common/plan/plan.service';
+
+import { ProductSettings, readProductSettings, validateProductSettings } from '@bot/shared';
 
 const RESTOCK_COOLDOWN_MS = 10 * 60 * 1000;
 
@@ -16,6 +20,7 @@ export class ProductsService {
     private readonly prisma: PrismaService,
     private readonly crypto: CryptoService,
     private readonly audit: AuditService,
+    @Optional() private readonly planService?: PlanService,
   ) {}
 
   async list(params: {
@@ -69,6 +74,25 @@ export class ProductsService {
     });
   }
 
+  priceGroups(botId: bigint) {
+    return this.prisma.customerGroup.findMany({
+      where: { botId, name: { not: 'Khách hàng' } },
+      select: { id: true, name: true }, orderBy: { name: 'asc' },
+    });
+  }
+
+  private async validateSettings(settings: ProductSettings, max: number, botId: bigint) {
+    const error = validateProductSettings(settings, max);
+    if (error) throw new BadRequestException(error);
+    if (settings.groupPrices.length) {
+      const groups = await this.priceGroups(botId);
+      const valid = new Set(groups.map(group => Number(group.id)));
+      if (settings.groupPrices.some(item => !valid.has(item.groupId))) {
+        throw new BadRequestException('Nhóm giá không thuộc bot này.');
+      }
+    }
+  }
+
   async getById(id: bigint) {
     const product = await this.prisma.product.findUnique({
       where: { id },
@@ -90,12 +114,13 @@ export class ProductsService {
   async create(
     dto: {
       botId: number;
-      categoryId: number;
+      categoryId?: number | null;
       name: string;
       description?: string | null;
       priceVnd: number;
       stockMode?: StockMode;
       infiniteContent?: string | null;
+      settingsJson?: ProductSettings;
       warrantyCode?: string | null;
       warrantyHours?: number;
       maxQuantityPerOrder?: number;
@@ -108,13 +133,15 @@ export class ProductsService {
     if (dto.priceVnd <= 0) {
       throw new BadRequestException('Giá sản phẩm phải lớn hơn 0 VND');
     }
+    if (this.planService) {
+      await this.planService.assertCanCreateProduct(actorId);
+    }
 
     const botId = BigInt(dto.botId);
-    const category = await this.prisma.category.findFirst({
-      where: { id: BigInt(dto.categoryId), botId },
-    });
-    if (!category) {
-      throw new BadRequestException('Danh mục không thuộc bot này');
+    if (dto.settingsJson) await this.validateSettings(dto.settingsJson, dto.maxQuantityPerOrder ?? 20, botId);
+    if (dto.categoryId != null) {
+      const category = await this.prisma.category.findFirst({ where: { id: BigInt(dto.categoryId), botId } });
+      if (!category) throw new BadRequestException('Danh mục không thuộc bot này');
     }
 
     const stockMode = dto.stockMode ?? StockMode.ACCOUNT_POOL;
@@ -126,7 +153,8 @@ export class ProductsService {
     const created = await this.prisma.product.create({
       data: {
         botId,
-        categoryId: category.id,
+        categoryId: dto.categoryId == null ? null : BigInt(dto.categoryId),
+        settingsJson: dto.settingsJson,
         name: dto.name.trim(),
         description: dto.description?.trim() || null,
         priceVnd: BigInt(Math.trunc(dto.priceVnd)),
@@ -160,12 +188,13 @@ export class ProductsService {
   async update(
     id: bigint,
     dto: {
-      categoryId?: number;
+      categoryId?: number | null;
       name?: string;
       description?: string | null;
       priceVnd?: number;
       stockMode?: StockMode;
       infiniteContent?: string | null;
+      settingsJson?: ProductSettings;
       warrantyCode?: string | null;
       warrantyHours?: number;
       maxQuantityPerOrder?: number;
@@ -182,7 +211,11 @@ export class ProductsService {
       throw new BadRequestException('Giá sản phẩm phải lớn hơn 0 VND');
     }
 
-    if (dto.categoryId !== undefined) {
+    if (dto.settingsJson || dto.maxQuantityPerOrder !== undefined) {
+      await this.validateSettings(dto.settingsJson ?? readProductSettings(existing.settingsJson), dto.maxQuantityPerOrder ?? existing.maxQuantityPerOrder, existing.botId);
+    }
+
+    if (dto.categoryId != null) {
       const cat = await this.prisma.category.findFirst({
         where: { id: BigInt(dto.categoryId), botId: existing.botId },
       });
@@ -193,8 +226,9 @@ export class ProductsService {
       where: { id },
       data: {
         ...(dto.categoryId !== undefined
-          ? { categoryId: BigInt(dto.categoryId) }
+          ? { categoryId: dto.categoryId === null ? null : BigInt(dto.categoryId) }
           : {}),
+        ...(dto.settingsJson ? { settingsJson: dto.settingsJson } : {}),
         ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
         ...(dto.description !== undefined
           ? { description: dto.description?.trim() || null }

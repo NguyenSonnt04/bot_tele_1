@@ -1,12 +1,11 @@
+import { Button } from '../components/ui/button';
 import { FormEvent, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Copy, Eye, EyeOff, Search, Trash2 } from 'lucide-react';
-import { AccountStatus } from '@bot/shared';
+import { AccountStatus, PlanEntitlements } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import {
-  BTN_ACCENT,
-  BTN_PRIMARY,
   INPUT_CLS,
   NoticeBanner,
   SELECT_CLS,
@@ -71,6 +70,16 @@ export function ProductAccountsPage() {
 
   const [revealed, setRevealed] = useState<Record<number, string>>({});
   const [notice, setNotice] = useState<{ msg: string; tone: 'info' | 'success' | 'error' } | null>(null);
+
+  const { data: me } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: () =>
+      apiFetch<{
+        planCode?: string;
+        planEntitlements?: PlanEntitlements;
+      }>('/auth/me'),
+  });
+  const canCheckDuplicate = me?.planEntitlements?.duplicateCheck ?? true;
 
   const { data, isLoading } = useQuery({
     queryKey: ['product-accounts', productId, statusFilter, search, page],
@@ -170,7 +179,7 @@ export function ProductAccountsPage() {
       <div className="flex items-center gap-3">
         <Link
           to={`/admin/products${botId ? `?bot_id=${botId}` : ''}`}
-          className="inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-[#e3e1db] bg-white text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200"
+          className="inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-neutral-200 bg-white text-[#1c2220] transition hover:bg-neutral-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200"
         >
           <ArrowLeft className="h-4 w-4" />
         </Link>
@@ -236,13 +245,12 @@ export function ProductAccountsPage() {
               placeholder="mail@domain.com:matkhau123"
               className={`${INPUT_CLS} font-mono text-xs`}
             />
-            <button
+            <Button size="toolbar" variant="toolbarPrimary"
               type="submit"
               disabled={addSingleMutation.isPending}
-              className={BTN_PRIMARY}
             >
               Thêm 1 tài khoản
-            </button>
+            </Button>
           </form>
         </SurfaceCard>
 
@@ -260,14 +268,29 @@ export function ProductAccountsPage() {
             />
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1 text-xs text-[#6d7878] dark:text-slate-300">
-                <label className="flex items-center gap-2 cursor-pointer">
+                <label
+                  className={`flex items-center gap-2 ${
+                    canCheckDuplicate
+                      ? 'cursor-pointer'
+                      : 'cursor-not-allowed opacity-60'
+                  }`}
+                >
                   <input
                     type="checkbox"
-                    checked={checkDuplicate}
+                    checked={canCheckDuplicate ? checkDuplicate : false}
+                    disabled={!canCheckDuplicate}
                     onChange={(e) => setCheckDuplicate(e.target.checked)}
                     className="accent-primary-500"
                   />
-                  Kiểm tra trùng trước khi thêm
+                  <span>Kiểm tra trùng trước khi thêm</span>
+                  {!canCheckDuplicate && (
+                    <Link
+                      to={`/admin/account/subscription${botId ? `?bot_id=${botId}` : ''}`}
+                      className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:underline dark:bg-amber-500/20 dark:text-amber-300"
+                    >
+                      Cần gói BASIC+
+                    </Link>
+                  )}
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
@@ -279,13 +302,12 @@ export function ProductAccountsPage() {
                   Gửi báo hàng về cho khách
                 </label>
               </div>
-              <button
+              <Button size="toolbar" variant="toolbarPrimary"
                 type="submit"
                 disabled={bulkMutation.isPending}
-                className={BTN_ACCENT}
               >
                 {bulkMutation.isPending ? 'Đang nạp...' : 'Nạp hàng loạt'}
-              </button>
+              </Button>
             </div>
           </form>
         </SurfaceCard>
@@ -293,7 +315,7 @@ export function ProductAccountsPage() {
 
       {/* Table */}
       <SurfaceCard className="overflow-hidden">
-        <div className="flex flex-wrap items-center gap-2.5 border-b border-[#eceae4] p-3.5 dark:border-white/[0.07]">
+        <div className="flex flex-wrap items-center gap-2.5 border-b border-neutral-200 p-3.5 dark:border-white/[0.07]">
           <select
             value={statusFilter}
             onChange={(e) => {
@@ -328,7 +350,7 @@ export function ProductAccountsPage() {
 
         <div className="overflow-x-auto">
           <table className="w-full text-left">
-            <thead className="border-b border-[#eceae4] bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
+            <thead className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3">ID</th>
                 <th className="px-4 py-3">Tài khoản</th>
@@ -355,7 +377,7 @@ export function ProductAccountsPage() {
                 data?.items.map((acc) => (
                   <tr
                     key={acc.id}
-                    className="border-t border-[#f0eee9] transition hover:bg-[#faf9f6] dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
+                    className="border-t border-neutral-100 transition hover:bg-neutral-50 dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
                   >
                     <td className="px-4 py-3 font-mono text-xs text-[#64706c]">
                       #{acc.id}
@@ -389,7 +411,7 @@ export function ProductAccountsPage() {
                     <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
                       <button
                         onClick={() => handleReveal(acc.id)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#e3e1db] bg-white text-[#64706c] transition hover:bg-[#f4f3ee] hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-[#64706c] transition hover:bg-neutral-100 hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
                         title={revealed[acc.id] ? 'Ẩn' : 'Xem rõ (ghi log)'}
                       >
                         {revealed[acc.id] ? (
@@ -404,7 +426,7 @@ export function ProductAccountsPage() {
                             void navigator.clipboard.writeText(revealed[acc.id]);
                             setNotice({ msg: `Đã sao chép tài khoản #${acc.id}`, tone: 'info' });
                           }}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#e3e1db] bg-white text-[#64706c] transition hover:bg-[#f4f3ee] hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-[#64706c] transition hover:bg-neutral-100 hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
                           title="Sao chép"
                         >
                           <Copy className="h-3.5 w-3.5" />
@@ -432,25 +454,23 @@ export function ProductAccountsPage() {
         </div>
 
         {(data?.pagination.totalPages ?? 1) > 1 && (
-          <div className="flex items-center justify-between border-t border-[#eceae4] px-4 py-3 text-xs text-[#64706c] dark:border-white/[0.07]">
+          <div className="flex items-center justify-between border-t border-neutral-200 px-4 py-3 text-xs text-[#64706c] dark:border-white/[0.07]">
             <span>
               Trang {data?.pagination.page} / {data?.pagination.totalPages}
             </span>
             <div className="space-x-1.5">
-              <button
+              <Button size="toolbar" variant="toolbarSecondary"
                 disabled={page <= 1}
                 onClick={() => setPage((p) => p - 1)}
-                className="h-7 rounded-md border border-[#e3e1db] bg-white px-2.5 text-xs font-medium disabled:opacity-40 cursor-pointer dark:border-white/10 dark:bg-white/[0.04]"
               >
                 Trước
-              </button>
-              <button
+              </Button>
+              <Button size="toolbar" variant="toolbarSecondary"
                 disabled={page >= (data?.pagination.totalPages ?? 1)}
                 onClick={() => setPage((p) => p + 1)}
-                className="h-7 rounded-md border border-[#e3e1db] bg-white px-2.5 text-xs font-medium disabled:opacity-40 cursor-pointer dark:border-white/10 dark:bg-white/[0.04]"
               >
                 Sau
-              </button>
+              </Button>
             </div>
           </div>
         )}

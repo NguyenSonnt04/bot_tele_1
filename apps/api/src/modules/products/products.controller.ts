@@ -16,10 +16,12 @@ import {
   IsEnum,
   IsInt,
   IsOptional,
+  IsObject,
   IsString,
   Min,
   MinLength,
 } from 'class-validator';
+import type { ProductSettings } from '@bot/shared';
 import { StockMode } from '@prisma/client';
 import { ProductsService } from './products.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -29,12 +31,17 @@ class CreateProductDto {
   @IsInt()
   botId: number;
 
+  @IsOptional()
   @IsInt()
-  categoryId: number;
+  categoryId?: number | null;
 
   @IsString()
   @MinLength(1)
   name: string;
+
+  @IsOptional()
+  @IsObject()
+  settingsJson?: ProductSettings;
 
   @IsOptional()
   @IsString()
@@ -82,12 +89,16 @@ class CreateProductDto {
 class UpdateProductDto {
   @IsOptional()
   @IsInt()
-  categoryId?: number;
+  categoryId?: number | null;
 
   @IsOptional()
   @IsString()
   @MinLength(1)
   name?: string;
+
+  @IsOptional()
+  @IsObject()
+  settingsJson?: ProductSettings;
 
   @IsOptional()
   @IsString()
@@ -166,6 +177,12 @@ export class ProductsController {
             : undefined,
       search,
     });
+  }
+
+  @Get('price-groups')
+  priceGroups(@Query('bot_id') botId: string) {
+    if (!botId) throw new BadRequestException('Thiếu bot_id');
+    return this.productsService.priceGroups(BigInt(botId));
   }
 
   @Get(':id')
