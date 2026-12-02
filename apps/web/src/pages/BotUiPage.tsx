@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { Button } from '../components/ui/button';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronLeft,
   ExternalLink,
+  Loader2,
   MoreVertical,
   Paperclip,
   Plus,
@@ -17,13 +19,17 @@ import {
   BotUiConfig,
   DEFAULT_BOT_UI_CONFIG,
   mergeBotUiConfig,
+  productDetailParts,
+  categoryHeaderParts,
+  PlanEntitlements,
 } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import {
-  NoticeBanner,
   PageHeader,
   SurfaceCard,
   TelegramLogo,
+  Toast,
+  ToastState,
   ToggleSwitch,
 } from '../components/ui';
 
@@ -48,10 +54,10 @@ interface BotRecord {
 }
 
 const STUDIO_INPUT =
-  'h-8.5 w-full rounded-lg border border-[#e3e1db] bg-[#faf9f6] px-2.5 text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white';
+  'h-8.5 w-full rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white';
 
 const STUDIO_TEXTAREA =
-  'w-full rounded-lg border border-[#e3e1db] bg-[#faf9f6] px-3 py-2 text-xs leading-relaxed text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white';
+  'w-full rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs leading-relaxed text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white';
 
 const TG_BTN_CLS =
   'flex-1 min-w-0 truncate rounded-[9px] bg-[#162721]/42 px-2.5 py-[7px] text-center text-[11.5px] font-medium text-white backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition hover:bg-[#162721]/56 active:scale-[0.99] dark:bg-[#233240]/85 dark:hover:bg-[#2c3f50] cursor-pointer';
@@ -64,48 +70,138 @@ function chunkPreview<T>(items: T[], size: number): T[][] {
   return rows;
 }
 
+function cloneBotUiConfig(config: BotUiConfig): BotUiConfig {
+  return {
+    ...config,
+    customQuickButtons: config.customQuickButtons.map((btn) => ({ ...btn })),
+  };
+}
+
+function isBotUiConfigEqual(a: BotUiConfig, b: BotUiConfig): boolean {
+  if (
+    a.welcomeMessage !== b.welcomeMessage ||
+    a.mainMenuColumns !== b.mainMenuColumns ||
+    a.showFeaturedOnMain !== b.showFeaturedOnMain ||
+    a.featuredPrefix !== b.featuredPrefix ||
+    a.showChannelBtn !== b.showChannelBtn || a.channelBtnLabel !== b.channelBtnLabel ||
+    a.showReferralBtn !== b.showReferralBtn || a.referralBtnLabel !== b.referralBtnLabel ||
+    a.showOrdersBtn !== b.showOrdersBtn ||
+    a.ordersBtnLabel !== b.ordersBtnLabel ||
+    a.showWarrantyBtn !== b.showWarrantyBtn ||
+    a.warrantyBtnLabel !== b.warrantyBtnLabel ||
+    a.showRefreshBtn !== b.showRefreshBtn ||
+    a.refreshBtnLabel !== b.refreshBtnLabel ||
+    a.showHomeBtn !== b.showHomeBtn ||
+    a.homeBtnLabel !== b.homeBtnLabel ||
+    a.supportContact !== b.supportContact ||
+    a.categoryHeaderTemplate !== b.categoryHeaderTemplate ||
+    a.subCategoryColumns !== b.subCategoryColumns ||
+    a.backCategoryLabel !== b.backCategoryLabel ||
+    a.emptyCategoryText !== b.emptyCategoryText ||
+    a.productButtonTemplate !== b.productButtonTemplate ||
+    a.stockAvailableLabel !== b.stockAvailableLabel ||
+    a.stockInfiniteLabel !== b.stockInfiniteLabel ||
+    a.stockOutLabel !== b.stockOutLabel ||
+    a.hideOutOfStock !== b.hideOutOfStock ||
+    a.productDetailTemplate !== b.productDetailTemplate ||
+    a.buyButtonPrefix !== b.buyButtonPrefix ||
+    a.restockButtonLabel !== b.restockButtonLabel ||
+    a.paymentGuide !== b.paymentGuide ||
+    a.deliveryTemplate !== b.deliveryTemplate
+  ) {
+    return false;
+  }
+
+  if (a.customQuickButtons.length !== b.customQuickButtons.length) {
+    return false;
+  }
+
+  for (let i = 0; i < a.customQuickButtons.length; i += 1) {
+    if (
+      a.customQuickButtons[i].label !== b.customQuickButtons[i].label ||
+      a.customQuickButtons[i].url !== b.customQuickButtons[i].url
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export function BotUiPage() {
   const qc = useQueryClient();
   const [searchParams] = useSearchParams();
   const botIdParam = searchParams.get('bot_id');
-
-  const [studioTab, setStudioTab] = useState<StudioTab>('main');
-  const [uiDraft, setUiDraft] = useState<BotUiConfig>(DEFAULT_BOT_UI_CONFIG);
-  const [notice, setNotice] = useState<{
-    msg: string;
-    tone: 'info' | 'success' | 'error';
-  } | null>(null);
 
   const { data: bots = [], isLoading } = useQuery({
     queryKey: ['bots'],
     queryFn: () => apiFetch<BotRecord[]>('/admin/bots'),
   });
 
+  const { data: me } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: () =>
+      apiFetch<{
+        planCode?: string;
+        planEntitlements?: PlanEntitlements;
+      }>('/auth/me'),
+  });
+  const canCustomizeUi = me?.planEntitlements?.botUiCustomization ?? true;
+
   const activeBot =
     bots.find((b) => String(b.id) === botIdParam) ?? bots[0] ?? null;
 
+  const [studioTab, setStudioTab] = useState<StudioTab>('main');
+  const [uiDraft, setUiDraft] = useState<BotUiConfig>(() =>
+    cloneBotUiConfig(
+      activeBot ? mergeBotUiConfig(activeBot.uiConfigJson) : DEFAULT_BOT_UI_CONFIG,
+    ),
+  );
+  const [savedConfig, setSavedConfig] = useState<BotUiConfig>(() =>
+    cloneBotUiConfig(
+      activeBot ? mergeBotUiConfig(activeBot.uiConfigJson) : DEFAULT_BOT_UI_CONFIG,
+    ),
+  );
+  const [syncedBotId, setSyncedBotId] = useState<number | null>(
+    () => activeBot?.id ?? null,
+  );
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const handleCloseToast = useCallback(() => setToast(null), []);
+
   useEffect(() => {
-    if (!activeBot) return;
-    setUiDraft(mergeBotUiConfig(activeBot.uiConfigJson));
-  }, [activeBot?.id]);
+    if (!activeBot || syncedBotId === activeBot.id) return;
+    const normalized = mergeBotUiConfig(activeBot.uiConfigJson);
+    setUiDraft(cloneBotUiConfig(normalized));
+    setSavedConfig(cloneBotUiConfig(normalized));
+    setSyncedBotId(activeBot.id);
+  }, [activeBot, syncedBotId]);
+
+  const hasChanges =
+    !!activeBot &&
+    syncedBotId === activeBot.id &&
+    !isBotUiConfigEqual(uiDraft, savedConfig);
 
   const saveMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: (payload: BotUiConfig) => {
       if (!activeBot) throw new Error('Chưa chọn Bot');
       return apiFetch(`/admin/bots/${activeBot.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ uiConfigJson: uiDraft }),
+        body: JSON.stringify({ uiConfigJson: payload }),
       });
     },
-    onSuccess: () => {
+    onSuccess: (_data, savedPayload) => {
+      setSavedConfig(cloneBotUiConfig(savedPayload));
       qc.invalidateQueries({ queryKey: ['bots'] });
-      setNotice({
-        msg: 'Đã lưu cấu hình Giao diện Bot — áp dụng ngay trên Telegram.',
+      setToast({
+        id: Date.now(),
+        msg: 'Đã lưu cấu hình Giao diện Bot — áp dụng ngay trên Telegram',
         tone: 'success',
       });
     },
     onError: (err) =>
-      setNotice({
+      setToast({
+        id: Date.now(),
         msg: err instanceof Error ? err.message : 'Lỗi lưu cấu hình',
         tone: 'error',
       }),
@@ -121,12 +217,13 @@ export function BotUiPage() {
         <p className="text-sm text-[#64706c]">
           Chưa có Bot nào để cấu hình giao diện.
         </p>
-        <Link
-          to="/admin/bots"
-          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white hover:bg-primary-600"
-        >
-          Đi tới Quản lý Bot
-        </Link>
+        <Button asChild size="toolbar" variant="toolbarPrimary">
+          <Link
+            to="/admin/bots"
+          >
+            Đi tới Quản lý Bot
+          </Link>
+        </Button>
       </SurfaceCard>
     );
   }
@@ -138,46 +235,64 @@ export function BotUiPage() {
         subtitle="Tuỳ chỉnh trực quan 5 màn hình tương tác trên Telegram. Thay đổi áp dụng ngay sau khi lưu."
         actions={
           <>
-            <Link
-              to={`/admin/bots?bot_id=${activeBot.id}`}
-              className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-[#e3e1db] bg-white px-3 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200"
-            >
-              <Settings2 className="h-3.5 w-3.5 text-[#64706c]" />
-              Quản lý Bot
-            </Link>
-            <button
+            <Button asChild size="toolbar" variant="toolbarSecondary">
+              <Link
+                to={`/admin/bots?bot_id=${activeBot.id}`}
+              >
+                <Settings2 className="h-3.5 w-3.5 text-[#64706c]" />
+                Quản lý Bot
+              </Link>
+            </Button>
+            <Button size="toolbar" variant="toolbarSecondary"
               type="button"
-              onClick={() => setUiDraft(DEFAULT_BOT_UI_CONFIG)}
-              className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-[#e3e1db] bg-white px-3 text-xs font-medium text-[#64706c] transition hover:bg-[#f4f3ee] hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
+              onClick={() => setUiDraft(cloneBotUiConfig(DEFAULT_BOT_UI_CONFIG))}
               title="Khôi phục mẫu mặc định"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               Mặc định
-            </button>
-            <button
+            </Button>
+            <Button size="toolbar" variant="toolbarPrimary"
               type="button"
-              disabled={saveMutation.isPending}
-              onClick={() => saveMutation.mutate()}
-              className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
+              disabled={!canCustomizeUi || !hasChanges || saveMutation.isPending}
+              onClick={() => saveMutation.mutate(cloneBotUiConfig(uiDraft))}
+              title={
+                !canCustomizeUi
+                  ? 'Tính năng Tùy biến giao diện Bot yêu cầu gói BASIC hoặc PREMIUM'
+                  : hasChanges
+                    ? 'Lưu thay đổi và áp dụng ngay trên Telegram'
+                    : 'Chưa có thay đổi nào để lưu'
+              }
             >
-              <Save className="h-3.5 w-3.5" />
+              {saveMutation.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
               {saveMutation.isPending ? 'Đang lưu...' : 'Lưu thay đổi'}
-            </button>
+            </Button>
           </>
         }
       />
 
-      {notice && (
-        <NoticeBanner
-          message={notice.msg}
-          tone={notice.tone}
-          onClose={() => setNotice(null)}
-        />
+      <Toast toast={toast} onClose={handleCloseToast} />
+
+      {!canCustomizeUi && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+          <span>
+            Gói <strong>LITE</strong> chỉ hỗ trợ giao diện Bot mặc định. Nâng cấp lên gói <strong>BASIC</strong> hoặc <strong>PREMIUM</strong> để lưu tùy biến giao diện và bố cục nút Bot.
+          </span>
+          <Link
+            to={`/admin/account/subscription?bot_id=${activeBot.id}`}
+            className="inline-flex h-7 items-center rounded-lg bg-amber-600 px-3 text-[11.5px] font-semibold text-white transition hover:bg-amber-700"
+          >
+            Xem gói đăng ký
+          </Link>
+        </div>
       )}
 
       <SurfaceCard className="overflow-hidden">
         {/* Top Bar: Active Bot info + 5-Tab Segmented Navigation */}
-        <div className="flex flex-col gap-3 border-b border-[#eceae4] bg-[#faf9f6] px-5 py-3.5 lg:flex-row lg:items-center lg:justify-between dark:border-white/[0.07] dark:bg-white/[0.02]">
+        <div className="flex flex-col gap-3 border-b border-neutral-200 bg-neutral-50 px-5 py-3.5 lg:flex-row lg:items-center lg:justify-between dark:border-white/[0.07] dark:bg-white/[0.02]">
           <div className="flex items-center gap-2.5 min-w-0">
             <TelegramLogo className="h-8 w-8 shrink-0" />
             <div className="min-w-0">
@@ -189,7 +304,7 @@ export function BotUiPage() {
                   className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                     activeBot.pollingRunning
                       ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/20 dark:text-primary-300'
-                      : 'bg-[#eceae4] text-[#64706c] dark:bg-white/[0.06] dark:text-slate-400'
+                      : 'bg-neutral-200 text-[#64706c] dark:bg-white/[0.06] dark:text-slate-400'
                   }`}
                 >
                   <span
@@ -197,7 +312,7 @@ export function BotUiPage() {
                       activeBot.pollingRunning ? 'bg-primary-500' : 'bg-[#9aa39f]'
                     }`}
                   />
-                  {activeBot.pollingRunning ? 'Polling' : 'Offline'}
+                  {activeBot.pollingRunning ? 'Đang chạy' : 'Offline'}
                 </span>
               </div>
               <div className="text-[11px] text-[#64706c] dark:text-slate-400">
@@ -207,7 +322,7 @@ export function BotUiPage() {
           </div>
 
           {/* 5-Tab Pill Switcher */}
-          <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[#efeee9] p-1 dark:bg-white/[0.06]">
+          <div className="flex flex-wrap items-center gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-white/[0.06]">
             {STUDIO_TABS.map((tab) => {
               const active = studioTab === tab.id;
               return (
@@ -254,7 +369,7 @@ export function BotUiPage() {
                 </div>
 
                 <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[#ebe9e3] bg-[#faf9f6] px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
                     <div>
                       <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                         Số cột danh mục
@@ -263,7 +378,7 @@ export function BotUiPage() {
                         Khuyến nghị 2 cột
                       </div>
                     </div>
-                    <div className="inline-flex items-center gap-0.5 rounded-md bg-[#ecebe5] p-0.5 dark:bg-white/[0.06]">
+                    <div className="inline-flex items-center gap-0.5 rounded-md bg-neutral-200 p-0.5 dark:bg-white/[0.06]">
                       {([1, 2, 3] as const).map((cols) => (
                         <button
                           key={cols}
@@ -283,7 +398,7 @@ export function BotUiPage() {
                     </div>
                   </div>
 
-                  <div className="rounded-lg border border-[#ebe9e3] bg-[#faf9f6] px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                  <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                         Hiện nhóm sản phẩm nổi bật
@@ -312,7 +427,7 @@ export function BotUiPage() {
                         }
                         disabled={!uiDraft.showFeaturedOnMain}
                         placeholder="Để trống nếu không cần"
-                        className="h-7 w-full rounded-md border border-[#e3e1db] bg-white px-2.5 text-xs text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+                        className="h-7 w-full rounded-md border border-neutral-200 bg-white px-2.5 text-xs text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
                       />
                     </div>
                   </div>
@@ -329,6 +444,16 @@ export function BotUiPage() {
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {[
+                      {
+                        toggleKey: 'showChannelBtn' as const,
+                        labelKey: 'channelBtnLabel' as const,
+                        hint: 'Mở kênh thông báo đã cấu hình',
+                      },
+                      {
+                        toggleKey: 'showReferralBtn' as const,
+                        labelKey: 'referralBtnLabel' as const,
+                        hint: 'Mở link mời khi chương trình đang bật',
+                      },
                       {
                         toggleKey: 'showOrdersBtn' as const,
                         labelKey: 'ordersBtnLabel' as const,
@@ -352,7 +477,7 @@ export function BotUiPage() {
                     ].map((item) => (
                       <div
                         key={item.toggleKey}
-                        className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] p-3 dark:border-white/[0.08] dark:bg-white/[0.02]"
+                        className="rounded-xl border border-neutral-200 bg-neutral-50 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]"
                       >
                         <div className="mb-2 flex items-center justify-between gap-2">
                           <span className="text-[11.5px] text-[#64706c] dark:text-slate-400">
@@ -377,7 +502,7 @@ export function BotUiPage() {
                               [item.labelKey]: e.target.value,
                             })
                           }
-                          className="h-9 w-full rounded-lg border border-[#e3e1db] bg-white px-3 text-xs font-medium text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+                          className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
                         />
                       </div>
                     ))}
@@ -390,7 +515,7 @@ export function BotUiPage() {
                     <span className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Nút liên kết ngoài tuỳ chỉnh (tối đa 6 nút)
                     </span>
-                    <button
+                    <Button size="toolbar" variant="toolbarSecondary"
                       type="button"
                       disabled={uiDraft.customQuickButtons.length >= 6}
                       onClick={() =>
@@ -402,15 +527,14 @@ export function BotUiPage() {
                           ],
                         })
                       }
-                      className="inline-flex h-7.5 items-center gap-1 rounded-lg border border-[#e3e1db] bg-white px-3 text-xs font-semibold text-primary-600 transition hover:bg-primary-50 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.04] dark:text-primary-400 cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Thêm nút link
-                    </button>
+                    </Button>
                   </div>
 
                   {uiDraft.customQuickButtons.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-[#e3e1db] py-4 text-center text-xs text-[#8b9490] dark:border-white/10">
+                    <div className="rounded-xl border border-dashed border-neutral-200 py-4 text-center text-xs text-[#8b9490] dark:border-white/10">
                       Chưa có nút link ngoài (VD: Kênh thông báo, Nhóm CSKH, Website...).
                     </div>
                   ) : (
@@ -418,7 +542,7 @@ export function BotUiPage() {
                       {uiDraft.customQuickButtons.map((btn, idx) => (
                         <div
                           key={idx}
-                          className="flex flex-col gap-2 rounded-xl border border-[#ebe9e3] bg-[#faf9f6] p-2.5 sm:flex-row sm:items-center dark:border-white/[0.08] dark:bg-white/[0.02]"
+                          className="flex flex-col gap-2 rounded-xl border border-neutral-200 bg-neutral-50 p-2.5 sm:flex-row sm:items-center dark:border-white/[0.08] dark:bg-white/[0.02]"
                         >
                           <input
                             value={btn.label}
@@ -428,7 +552,7 @@ export function BotUiPage() {
                               setUiDraft({ ...uiDraft, customQuickButtons: next });
                             }}
                             placeholder="Nhãn nút (VD: Kênh thông báo)"
-                            className="h-8.5 sm:w-52 rounded-lg border border-[#e3e1db] bg-white px-3 text-xs text-[#1c2220] dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+                            className="h-8.5 sm:w-52 rounded-lg border border-neutral-200 bg-white px-3 text-xs text-[#1c2220] dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
                           />
                           <input
                             value={btn.url}
@@ -438,7 +562,7 @@ export function BotUiPage() {
                               setUiDraft({ ...uiDraft, customQuickButtons: next });
                             }}
                             placeholder="https://t.me/..."
-                            className="h-8.5 flex-1 rounded-lg border border-[#e3e1db] bg-white px-3 font-mono text-xs text-[#1c2220] dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+                            className="h-8.5 flex-1 rounded-lg border border-neutral-200 bg-white px-3 font-mono text-xs text-[#1c2220] dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
                           />
                           <button
                             type="button"
@@ -500,7 +624,7 @@ export function BotUiPage() {
                     {['{{icon}}', '{{name}}'].map((tag) => (
                       <code
                         key={tag}
-                        className="rounded bg-[#f2f1ec] px-1.5 py-0.5 font-mono text-[#1c2220] dark:bg-white/10 dark:text-slate-200"
+                        className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[#1c2220] dark:bg-white/10 dark:text-slate-200"
                       >
                         {tag}
                       </code>
@@ -509,11 +633,11 @@ export function BotUiPage() {
                 </div>
 
                 <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 items-end">
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[#ebe9e3] bg-[#faf9f6] px-3 py-2 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 dark:border-white/[0.08] dark:bg-white/[0.02]">
                     <span className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Số cột danh mục con
                     </span>
-                    <div className="inline-flex items-center gap-0.5 rounded-md bg-[#ecebe5] p-0.5 dark:bg-white/[0.06]">
+                    <div className="inline-flex items-center gap-0.5 rounded-md bg-neutral-200 p-0.5 dark:bg-white/[0.06]">
                       {([1, 2, 3] as const).map((cols) => (
                         <button
                           key={cols}
@@ -591,7 +715,7 @@ export function BotUiPage() {
                     {['{{name}}', '{{price}}', '{{stock}}'].map((tag) => (
                       <code
                         key={tag}
-                        className="rounded bg-[#f2f1ec] px-1.5 py-0.5 font-mono text-[#1c2220] dark:bg-white/10 dark:text-slate-200"
+                        className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[#1c2220] dark:bg-white/10 dark:text-slate-200"
                       >
                         {tag}
                       </code>
@@ -650,7 +774,7 @@ export function BotUiPage() {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-[#ebe9e3] bg-[#faf9f6] px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
                   <div>
                     <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Ẩn sản phẩm đã hết hàng khỏi danh sách
@@ -696,12 +820,15 @@ export function BotUiPage() {
                       '{{name}}',
                       '{{price}}',
                       '{{stock}}',
+                      '{{remaining}}',
+                      '{{sold}}',
+                      '{{emoji}}',
                       '{{warranty}}',
                       '{{description}}',
                     ].map((tag) => (
                       <code
                         key={tag}
-                        className="rounded bg-[#f2f1ec] px-1.5 py-0.5 font-mono text-[#1c2220] dark:bg-white/10 dark:text-slate-200"
+                        className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[#1c2220] dark:bg-white/10 dark:text-slate-200"
                       >
                         {tag}
                       </code>
@@ -779,8 +906,8 @@ export function BotUiPage() {
             </div>
 
             {/* Inline Guide inside Left Column */}
-            <div className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] p-4 dark:border-white/[0.08] dark:bg-white/[0.02]">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#eceae4] pb-2.5 dark:border-white/[0.06]">
+            <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4 dark:border-white/[0.08] dark:bg-white/[0.02]">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-2.5 dark:border-white/[0.06]">
                 <span className="text-xs font-bold text-[#1c2220] dark:text-white">
                   Hướng dẫn tuỳ chỉnh & Biến tự động
                 </span>
@@ -805,7 +932,7 @@ export function BotUiPage() {
                       { code: '{{orderCode}}', desc: 'Mã đơn & {{credentials}} khi giao' },
                     ].map((v) => (
                       <div key={v.code} className="flex items-baseline gap-2">
-                        <code className="shrink-0 rounded bg-white px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-primary-700 border border-[#e7e5e0] dark:border-white/10 dark:bg-white/10 dark:text-primary-300">
+                        <code className="shrink-0 rounded bg-white px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-primary-700 border border-neutral-200 dark:border-white/10 dark:bg-white/10 dark:text-primary-300">
                           {v.code}
                         </code>
                         <span className="truncate">{v.desc}</span>
@@ -855,7 +982,7 @@ export function BotUiPage() {
             </div>
 
             {/* Telegram Chat Window Shell */}
-            <div className="overflow-hidden rounded-[22px] border border-[#dcdad3] bg-white shadow-[0_14px_38px_-14px_rgba(20,36,28,0.18)] dark:border-white/10 dark:bg-[#17212b]">
+            <div className="overflow-hidden rounded-[22px] border border-neutral-300 bg-white shadow-[0_14px_38px_-14px_rgba(20,36,28,0.18)] dark:border-white/10 dark:bg-[#17212b]">
               {/* Telegram Top Chat Header */}
               <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] bg-white/95 px-3.5 py-2.5 dark:border-white/[0.06] dark:bg-[#17212b]">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -1018,9 +1145,8 @@ export function BotUiPage() {
                   {studioTab === 'category' && (
                     <div className="max-w-[96%] space-y-1.5">
                       <div className="rounded-[15px] rounded-bl-[4px] bg-white px-3.5 py-2.5 text-[12px] leading-[1.48] text-[#1c2220] shadow-[0_1px_2px_rgba(0,0,0,0.09)] dark:bg-[#182533] dark:text-slate-100 whitespace-pre-wrap">
-                        {uiDraft.categoryHeaderTemplate
-                          .replace(/\{\{icon\}\}/g, '')
-                          .replace(/\{\{name\}\}/g, 'Tài khoản AI')}
+                        {categoryHeaderParts(uiDraft.categoryHeaderTemplate, 'Tài khoản AI').map((part, i) =>
+                          part.bold ? <strong key={i}>{part.text}</strong> : part.text)}
                         <div className="mt-1 text-right text-[9.5px] text-[#9aa3a0] dark:text-slate-400">
                           04:01
                         </div>
@@ -1073,9 +1199,8 @@ export function BotUiPage() {
                   {studioTab === 'product' && (
                     <div className="max-w-[96%] space-y-1.5">
                       <div className="rounded-[15px] rounded-bl-[4px] bg-white px-3.5 py-2.5 text-[12px] leading-[1.48] text-[#1c2220] shadow-[0_1px_2px_rgba(0,0,0,0.09)] dark:bg-[#182533] dark:text-slate-100 whitespace-pre-wrap">
-                        {uiDraft.categoryHeaderTemplate
-                          .replace(/\{\{icon\}\}/g, '')
-                          .replace(/\{\{name\}\}/g, 'ChatGPT')}
+                        {categoryHeaderParts(uiDraft.categoryHeaderTemplate, 'ChatGPT').map((part, i) =>
+                          part.bold ? <strong key={i}>{part.text}</strong> : part.text)}
                         <div className="mt-1 text-right text-[9.5px] text-[#9aa3a0] dark:text-slate-400">
                           04:01
                         </div>
@@ -1156,15 +1281,11 @@ export function BotUiPage() {
                   {studioTab === 'detail' && (
                     <div className="max-w-[96%] space-y-1.5">
                       <div className="rounded-[15px] rounded-bl-[4px] bg-white px-3.5 py-2.5 text-[12px] leading-[1.48] text-[#1c2220] shadow-[0_1px_2px_rgba(0,0,0,0.09)] dark:bg-[#182533] dark:text-slate-100 whitespace-pre-wrap">
-                        {uiDraft.productDetailTemplate
-                          .replace(/\{\{name\}\}/g, 'ChatGPT Business BH2D')
-                          .replace(/\{\{price\}\}/g, '45,000đ')
-                          .replace(/\{\{stock\}\}/g, 'Còn 18')
-                          .replace(/\{\{warranty\}\}/g, 'BH2D (48h)')
-                          .replace(
-                            /\{\{description\}\}/g,
-                            'Tài khoản cấp riêng qua Gmail, giao tự động ngay sau khi thanh toán.',
-                          )}
+                        {productDetailParts(uiDraft.productDetailTemplate, {
+                          emoji: '🛍️', name: 'ChatGPT Business BH2D', price: '45,000đ', stock: 'Còn 18',
+                          remaining: '18 sản phẩm', sold: '124', warranty: 'BH2D (48h)',
+                          description: 'Tài khoản cấp riêng qua Gmail, giao tự động ngay sau khi thanh toán.',
+                        }).map((part, i) => part.bold ? <strong key={i}>{part.text}</strong> : part.text)}
                         <div className="mt-1 text-right text-[9.5px] text-[#9aa3a0] dark:text-slate-400">
                           04:02
                         </div>
@@ -1172,20 +1293,9 @@ export function BotUiPage() {
 
                       <div className="space-y-[5px]">
                         <div className="flex gap-[5px]">
-                          {[1, 2, 3, 5].map((q) => (
-                            <button
-                              key={q}
-                              type="button"
-                              className={TG_BTN_CLS}
-                            >
-                              {`${uiDraft.buyButtonPrefix} ${q}`.trim()}
-                            </button>
-                          ))}
-                        </div>
-                        <div className="flex">
-                          <div className="flex-1 truncate rounded-[9px] bg-[#162721]/28 px-2.5 py-1.5 text-center text-[10.5px] font-medium text-white/90 backdrop-blur-sm">
-                            Khi hết hàng: {uiDraft.restockButtonLabel}
-                          </div>
+                          <button type="button" className={TG_BTN_CLS}>
+                            {uiDraft.buyButtonPrefix === 'Mua' ? '💳 Mua ngay' : uiDraft.buyButtonPrefix || '💳 Mua ngay'}
+                          </button>
                         </div>
                         <div className="flex gap-[5px]">
                           <button
@@ -1193,19 +1303,14 @@ export function BotUiPage() {
                             onClick={() => setStudioTab('product')}
                             className={TG_BTN_CLS}
                           >
-                            {uiDraft.backCategoryLabel}
+                            {uiDraft.backCategoryLabel === 'Quay lại' ? '⬅️ Quay lại' : uiDraft.backCategoryLabel}
                           </button>
-                          {uiDraft.showRefreshBtn && (
-                            <button type="button" className={TG_BTN_CLS}>
-                              {uiDraft.refreshBtnLabel}
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => setStudioTab('main')}
                             className={TG_BTN_CLS}
                           >
-                            {uiDraft.homeBtnLabel}
+                            {uiDraft.homeBtnLabel === 'Menu chính' ? '🏠 Menu chính' : uiDraft.homeBtnLabel}
                           </button>
                         </div>
                       </div>

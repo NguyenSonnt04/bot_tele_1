@@ -1,29 +1,31 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { Button } from '../components/ui/button';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpRight,
+  BookOpen,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
   Palette,
-  Play,
   Plus,
   Save,
   ShieldCheck,
-  Square,
   Trash2,
   Wifi,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
+  Drawer,
   Modal,
-  NoticeBanner,
   PageHeader,
   SurfaceCard,
   TelegramLogo,
+  Toast,
+  ToastState,
   ToggleSwitch,
 } from '../components/ui';
 
@@ -150,7 +152,7 @@ function ConnectionCheckButton({
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
+      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] transition hover:bg-neutral-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
     >
       <Wifi className="h-3 w-3 text-primary-500" />
       <span>{label}</span>
@@ -163,8 +165,9 @@ export function BotsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlBotId = searchParams.get('bot_id');
 
-  // Create Modal state
+  // Create Modal & Guide Drawer state
   const [showCreate, setShowCreate] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
   const [name, setName] = useState('');
   const [token, setToken] = useState('');
   const [showNewToken, setShowNewToken] = useState(false);
@@ -178,11 +181,14 @@ export function BotsPage() {
   const [editUsername, setEditUsername] = useState('');
   const [editToken, setEditToken] = useState('');
   const [showEditToken, setShowEditToken] = useState(false);
+  const [savedSnapshot, setSavedSnapshot] = useState<{
+    name: string;
+    username: string;
+  }>({ name: '', username: '' });
+  const [syncedBotId, setSyncedBotId] = useState<number | null>(null);
 
-  const [notice, setNotice] = useState<{
-    msg: string;
-    tone: 'info' | 'success' | 'error';
-  } | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const handleCloseToast = useCallback(() => setToast(null), []);
   const [checkResults, setCheckResults] = useState<
     Record<number, ConnectionCheckResult>
   >({});
@@ -222,18 +228,32 @@ export function BotsPage() {
     if (selectedBotId !== selectedBot.id) {
       setSelectedBotId(selectedBot.id);
     }
-    setEditName(selectedBot.name);
-    setEditUsername(selectedBot.username ?? '');
+    const nextName = selectedBot.name;
+    const nextUsername = selectedBot.username ?? '';
+    setEditName(nextName);
+    setEditUsername(nextUsername);
     setEditToken('');
     setShowEditToken(false);
+    setSavedSnapshot({
+      name: nextName.trim(),
+      username: nextUsername.trim(),
+    });
+    setSyncedBotId(selectedBot.id);
   }, [selectedBot?.id, selectedBot?.name, selectedBot?.username]);
 
   const selectBot = (bot: BotRecord) => {
+    const nextName = bot.name;
+    const nextUsername = bot.username ?? '';
     setSelectedBotId(bot.id);
-    setEditName(bot.name);
-    setEditUsername(bot.username ?? '');
+    setEditName(nextName);
+    setEditUsername(nextUsername);
     setEditToken('');
     setShowEditToken(false);
+    setSavedSnapshot({
+      name: nextName.trim(),
+      username: nextUsername.trim(),
+    });
+    setSyncedBotId(bot.id);
     const next = new URLSearchParams(searchParams);
     next.set('bot_id', String(bot.id));
     setSearchParams(next, { replace: true });
@@ -252,13 +272,15 @@ export function BotsPage() {
       setToken('');
       setUsername('');
       setSelectedBotId(created.id);
-      setNotice({
-        msg: `Đã thêm Bot #${created.id} và mã hóa Token thành công.`,
+      setToast({
+        id: Date.now(),
+        msg: `Đã thêm Bot #${created.id} và mã hóa Token thành công`,
         tone: 'success',
       });
     },
     onError: (err) =>
-      setNotice({
+      setToast({
+        id: Date.now(),
         msg: err instanceof Error ? err.message : 'Lỗi tạo Bot',
         tone: 'error',
       }),
@@ -270,13 +292,24 @@ export function BotsPage() {
         method: 'PATCH',
         body: JSON.stringify(payload.body),
       }),
-    onSuccess: () => {
+    onSuccess: (_res, vars) => {
       qc.invalidateQueries({ queryKey: ['bots'] });
+      const nextName = String(vars.body.name ?? '').trim();
+      const nextUsername = String(vars.body.username ?? '').trim();
+      setEditName(nextName);
+      setEditUsername(nextUsername);
       setEditToken('');
-      setNotice({ msg: 'Đã lưu thông tin Bot thành công.', tone: 'success' });
+      setShowEditToken(false);
+      setSavedSnapshot({ name: nextName, username: nextUsername });
+      setToast({
+        id: Date.now(),
+        msg: 'Đã lưu thông tin Bot thành công',
+        tone: 'success',
+      });
     },
     onError: (err) =>
-      setNotice({
+      setToast({
+        id: Date.now(),
         msg: err instanceof Error ? err.message : 'Lỗi cập nhật',
         tone: 'error',
       }),
@@ -290,16 +323,18 @@ export function BotsPage() {
       ),
     onSuccess: (res, vars) => {
       qc.invalidateQueries({ queryKey: ['bots'] });
-      setNotice({
+      setToast({
+        id: Date.now(),
         msg:
           vars.action === 'start'
-            ? `Bot #${vars.id} (@${res.username ?? 'bot'}) đã chạy Polling nhận tin Telegram!`
-            : `Bot #${vars.id} đã dừng Polling.`,
+            ? `Bot #${vars.id} (@${res.username ?? 'bot'}) đã bật và đang nhận tin Telegram`
+            : `Bot #${vars.id} đã tạm tắt`,
         tone: 'success',
       });
     },
     onError: (err) =>
-      setNotice({
+      setToast({
+        id: Date.now(),
         msg:
           err instanceof Error
             ? err.message
@@ -351,10 +386,15 @@ export function BotsPage() {
         setSearchParams(next, { replace: true });
       }
       qc.invalidateQueries({ queryKey: ['bots'] });
-      setNotice({ msg: `Đã xoá Bot #${deletedId}.`, tone: 'success' });
+      setToast({
+        id: Date.now(),
+        msg: `Đã xoá Bot #${deletedId}`,
+        tone: 'success',
+      });
     },
     onError: (err) =>
-      setNotice({
+      setToast({
+        id: Date.now(),
         msg: err instanceof Error ? err.message : 'Không thể xoá Bot',
         tone: 'error',
       }),
@@ -365,9 +405,30 @@ export function BotsPage() {
     createMutation.mutate();
   };
 
+  const hasChanges =
+    !!selectedBot &&
+    syncedBotId === selectedBot.id &&
+    editName.trim().length > 0 &&
+    (editName.trim() !== savedSnapshot.name ||
+      editUsername.trim() !== savedSnapshot.username ||
+      editToken.trim().length > 0);
+
+  const isSavingForm = updateMutation.isPending;
+
+  const isTogglingBot = (botId: number) =>
+    pollingMutation.isPending && pollingMutation.variables?.id === botId;
+
+  const handleToggleBot = (bot: BotRecord) => {
+    if (isTogglingBot(bot.id)) return;
+    pollingMutation.mutate({
+      id: bot.id,
+      action: bot.pollingRunning ? 'stop' : 'start',
+    });
+  };
+
   const handleSaveSelected = (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedBot) return;
+    if (!selectedBot || !hasChanges) return;
     updateMutation.mutate({
       id: selectedBot.id,
       body: {
@@ -386,24 +447,212 @@ export function BotsPage() {
         title="Quản lý Bot"
         subtitle="Kết nối đa bot theo bot_id, quản lý trạng thái Polling, kiểm tra kết nối và chỉnh sửa thông tin Bot."
         actions={
-          <button
-            type="button"
-            onClick={() => setShowCreate(true)}
-            className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-[#1c2220] px-3.5 text-xs font-semibold text-white transition hover:bg-[#101413] dark:bg-primary-500 dark:hover:bg-primary-600 cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Thêm Bot mới
-          </button>
+          <>
+            <Button size="toolbar" variant="toolbarSecondary"
+              type="button"
+              onClick={() => setShowGuide(true)}
+            >
+              <BookOpen className="h-3.5 w-3.5 text-primary-600 dark:text-primary-400" />
+              Hướng dẫn
+            </Button>
+            <Button size="toolbar" variant="toolbarPrimary"
+              type="button"
+              onClick={() => setShowCreate(true)}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Thêm Bot mới
+            </Button>
+          </>
         }
       />
 
-      {notice && (
-        <NoticeBanner
-          message={notice.msg}
-          tone={notice.tone}
-          onClose={() => setNotice(null)}
-        />
-      )}
+      <Toast toast={toast} onClose={handleCloseToast} />
+
+      {/* Beginner Guide Slide-Over Drawer */}
+      <Drawer
+        open={showGuide}
+        onClose={() => setShowGuide(false)}
+        title="Hướng dẫn cho người mới"
+        subtitle="Các bước tạo, kết nối và vận hành Bot Telegram trên BotDesk"
+        maxWidthClass="md:max-w-[70vw] lg:max-w-[50vw]"
+        footer={
+          <>
+            <a
+              href="https://t.me/BotFather"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#229ED9]/10 px-3.5 py-2 text-xs font-semibold text-[#1884ba] transition hover:bg-[#229ED9]/18 dark:bg-[#229ED9]/20 dark:text-[#6bc4f0]"
+            >
+              Mở @BotFather
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <div className="flex items-center gap-2">
+              <Button size="toolbar" variant="toolbarPrimary"
+                type="button"
+                onClick={() => {
+                  setShowGuide(false);
+                  setShowCreate(true);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Thêm Bot mới
+              </Button>
+              <Button size="toolbar" variant="toolbarPrimary"
+                type="button"
+                onClick={() => setShowGuide(false)}
+              >
+                Đã hiểu
+              </Button>
+            </div>
+          </>
+        }
+      >
+        <div className="space-y-6">
+          {/* Step-by-step Onboarding Card */}
+          <div className="space-y-3.5 rounded-2xl border border-neutral-200 bg-neutral-50 p-5 dark:border-white/[0.07] dark:bg-white/[0.03]">
+            <div className="text-xs font-bold uppercase tracking-wider text-primary-700 dark:text-primary-400">
+              Lộ trình 4 bước bắt đầu nhanh
+            </div>
+            <ol className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 text-[13px] leading-relaxed text-[#4b5753] dark:text-slate-300">
+              <li className="flex gap-3 rounded-xl border border-neutral-200 bg-white p-4 dark:border-white/[0.06] dark:bg-[#141b18]">
+                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary-500 text-xs font-bold text-white">
+                  1
+                </span>
+                <div>
+                  <div className="font-semibold text-[#1c2220] dark:text-white">
+                    Tạo Bot và lấy Token từ @BotFather
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed">
+                    Mở chat với{' '}
+                    <a
+                      href="https://t.me/BotFather"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold text-[#1884ba] hover:underline dark:text-[#6bc4f0]"
+                    >
+                      @BotFather
+                    </a>{' '}
+                    trên Telegram, gửi lệnh{' '}
+                    <code className="rounded bg-black/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-[#1c2220] dark:bg-white/10 dark:text-white">
+                      /newbot
+                    </code>
+                    , nhập tên cửa hàng và username kết thúc bằng{' '}
+                    <code className="rounded bg-black/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-[#1c2220] dark:bg-white/10 dark:text-white">
+                      bot
+                    </code>
+                    , sau đó sao chép đoạn mã <b>HTTP API Token</b>.
+                  </p>
+                </div>
+              </li>
+
+              <li className="flex gap-3 rounded-xl border border-neutral-200 bg-white p-4 dark:border-white/[0.06] dark:bg-[#141b18]">
+                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary-500 text-xs font-bold text-white">
+                  2
+                </span>
+                <div>
+                  <div className="font-semibold text-[#1c2220] dark:text-white">
+                    Thêm Bot vào hệ thống
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed">
+                    Bấm nút <b>+ Thêm Bot mới</b> ở góc trên phải, nhập tên hiển thị và dán Token vừa lấy. Bạn có thể để trống ô Username để hệ thống tự đồng bộ từ Telegram.
+                  </p>
+                </div>
+              </li>
+
+              <li className="flex gap-3 rounded-xl border border-neutral-200 bg-white p-4 dark:border-white/[0.06] dark:bg-[#141b18]">
+                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary-500 text-xs font-bold text-white">
+                  3
+                </span>
+                <div>
+                  <div className="font-semibold text-[#1c2220] dark:text-white">
+                    Kiểm tra kết nối &amp; bật công tắc hoạt động
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed">
+                    Bấm <b>Kiểm tra</b> để xác nhận Token hợp lệ, sau đó gạt <b>công tắc xanh</b> trên thẻ Bot để chuyển sang trạng thái <b>Đang chạy</b> và bắt đầu nhận lệnh{' '}
+                    <code className="rounded bg-black/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-[#1c2220] dark:bg-white/10 dark:text-white">
+                      /start
+                    </code>{' '}
+                    từ khách hàng.
+                  </p>
+                </div>
+              </li>
+
+              <li className="flex gap-3 rounded-xl border border-neutral-200 bg-white p-4 dark:border-white/[0.06] dark:bg-[#141b18]">
+                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary-500 text-xs font-bold text-white">
+                  4
+                </span>
+                <div>
+                  <div className="font-semibold text-[#1c2220] dark:text-white">
+                    Tuỳ chỉnh giao diện &amp; thêm sản phẩm
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed">
+                    Mở mục <b>Giao diện</b> để chỉnh lời chào, số cột nút và mẫu tin nhắn 5 màn hình; sau đó tạo <b>Danh mục</b> và nạp kho ở <b>Sản phẩm &amp; Kho</b> để bot bán tự động.
+                  </p>
+                </div>
+              </li>
+            </ol>
+          </div>
+
+          {/* Controls Reference Card */}
+          <div className="space-y-3.5 rounded-2xl border border-neutral-200 p-5 dark:border-white/[0.08]">
+            <div className="text-xs font-bold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
+              Ý nghĩa các nút &amp; chức năng
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+              <div className="rounded-xl border border-neutral-100 bg-neutral-50/70 p-3.5 dark:border-white/[0.06] dark:bg-white/[0.02]">
+                <div className="text-[13px] font-semibold text-[#1c2220] dark:text-white">
+                  Công tắc hoạt động (Đang chạy / Offline)
+                </div>
+                <p className="mt-1 leading-relaxed text-[#64706c] dark:text-slate-400">
+                  Bật để kết nối Telegram và nhận tin nhắn/đơn hàng tự động; tắt để tạm ngưng bot khi bảo trì kho. Khi server khởi động lại, các bot đang bật sẽ tự động chạy tiếp.
+                </p>
+              </div>
+              <div className="rounded-xl border border-neutral-100 bg-neutral-50/70 p-3.5 dark:border-white/[0.06] dark:bg-white/[0.02]">
+                <div className="text-[13px] font-semibold text-[#1c2220] dark:text-white">
+                  Kiểm tra / Kiểm tra API
+                </div>
+                <p className="mt-1 leading-relaxed text-[#64706c] dark:text-slate-400">
+                  Kiểm tra tốc độ phản hồi của Telegram API và tự động cập nhật lại Telegram Bot ID cùng Username thật của bot.
+                </p>
+              </div>
+              <div className="rounded-xl border border-neutral-100 bg-neutral-50/70 p-3.5 dark:border-white/[0.06] dark:bg-white/[0.02]">
+                <div className="text-[13px] font-semibold text-[#1c2220] dark:text-white">
+                  Đổi Telegram Bot Token
+                </div>
+                <p className="mt-1 leading-relaxed text-[#64706c] dark:text-slate-400">
+                  Token cũ luôn được mã hóa AES-256-GCM và không hiển thị lại. Chỉ dán token mới khi bạn vừa thu hồi (revoke) token cũ trên @BotFather — hệ thống sẽ tự làm mới phiên chạy mà không mất dữ liệu.
+                </p>
+              </div>
+              <div className="rounded-xl border border-neutral-100 bg-neutral-50/70 p-3.5 dark:border-white/[0.06] dark:bg-white/[0.02]">
+                <div className="text-[13px] font-semibold text-[#1c2220] dark:text-white">
+                  Sửa giao diện 5 tab
+                </div>
+                <p className="mt-1 leading-relaxed text-[#64706c] dark:text-slate-400">
+                  Chuyển sang trang Giao diện Bot để chỉnh sửa nội dung menu, nút thao tác nhanh và xem trước trực tiếp như trên ứng dụng Telegram.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Troubleshooting & Notes */}
+          <div className="space-y-2.5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
+              Lưu ý &amp; xử lý lỗi thường gặp
+            </div>
+            <div className="space-y-2.5 rounded-2xl border border-dashed border-neutral-200 p-4.5 text-[13px] leading-relaxed text-[#4b5753] dark:border-white/10 dark:text-slate-300">
+              <p>
+                • <b>Không chạy trùng 1 Token ở 2 nơi:</b> Nếu cùng 1 Bot Token đang chạy trên máy/server khác, Telegram sẽ báo lỗi xung đột (<code className="font-mono text-xs">409 Conflict</code>).
+              </p>
+              <p>
+                • <b>Gõ /start trên Telegram không phản hồi:</b> Hãy kiểm tra công tắc đã bật xanh (<b>Đang chạy</b>) chưa và bấm <b>Kiểm tra</b> để xác nhận Token vẫn còn hiệu lực.
+              </p>
+              <p>
+                • <b>Bảo vệ doanh thu:</b> Bot đã phát sinh đơn hàng sẽ không cho xoá cứng để giữ nguyên lịch sử — bạn chỉ cần gạt tắt công tắc khi ngừng bán.
+              </p>
+            </div>
+          </div>
+        </div>
+      </Drawer>
 
       {/* Modal: Create Bot */}
       <Modal
@@ -421,21 +670,19 @@ export function BotsPage() {
               Token mã hóa AES-256-GCM
             </span>
             <div className="flex items-center gap-2.5">
-              <button
+              <Button size="toolbar" variant="toolbarSecondary"
                 type="button"
                 onClick={() => setShowCreate(false)}
-                className="h-9 rounded-lg border border-[#e3e1db] bg-white px-4 text-xs font-medium text-[#64706c] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-transparent dark:text-slate-300 cursor-pointer"
               >
                 Huỷ
-              </button>
-              <button
+              </Button>
+              <Button size="toolbar" variant="toolbarPrimary"
                 type="submit"
                 form="create-bot-form"
                 disabled={createMutation.isPending}
-                className="h-9 rounded-lg bg-primary-500 px-5 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
               >
                 {createMutation.isPending ? 'Đang tạo...' : 'Tạo Bot'}
-              </button>
+              </Button>
             </div>
           </>
         }
@@ -459,7 +706,7 @@ export function BotsPage() {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="VD: Shop Tài Khoản AI"
-                className="h-10.5 w-full rounded-xl border border-[#e3e1db] bg-[#faf9f6] px-3.5 text-sm text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                className="h-10.5 w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 text-sm text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
               />
             </div>
 
@@ -467,8 +714,8 @@ export function BotsPage() {
               <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 Username <span className="font-normal text-[#8b9490]">(tuỳ chọn)</span>
               </label>
-              <div className="flex h-10.5 items-center overflow-hidden rounded-xl border border-[#e3e1db] bg-[#faf9f6] transition focus-within:border-primary-500 focus-within:bg-white focus-within:ring-3 focus-within:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04]">
-                <span className="flex h-full items-center border-r border-[#e7e5e0] bg-[#f2f1ec] px-3 text-xs font-semibold text-[#64706c] dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-400">
+              <div className="flex h-10.5 items-center overflow-hidden rounded-xl border border-neutral-200 bg-neutral-50 transition focus-within:border-primary-500 focus-within:bg-white focus-within:ring-3 focus-within:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04]">
+                <span className="flex h-full items-center border-r border-neutral-200 bg-neutral-100 px-3 text-xs font-semibold text-[#64706c] dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-400">
                   @
                 </span>
                 <input
@@ -497,7 +744,7 @@ export function BotsPage() {
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 placeholder="123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                className="h-10.5 w-full rounded-xl border border-[#e3e1db] bg-[#faf9f6] pl-10 pr-10 font-mono text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                className="h-10.5 w-full rounded-xl border border-neutral-200 bg-neutral-50 pl-10 pr-10 font-mono text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
               />
               <button
                 type="button"
@@ -514,7 +761,7 @@ export function BotsPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-[#e9e7e1] bg-[#faf9f6] p-4 dark:border-white/[0.08] dark:bg-white/[0.03]">
+          <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4 dark:border-white/[0.08] dark:bg-white/[0.03]">
             <div className="mb-2.5 flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-[#1c2220] dark:text-slate-100">
                 Hướng dẫn lấy Bot Token trên Telegram
@@ -531,7 +778,7 @@ export function BotsPage() {
             </div>
             <ol className="space-y-1.5 text-xs leading-relaxed text-[#55615d] dark:text-slate-300">
               <li className="flex gap-2">
-                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[#e9e7e1] text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-slate-200">
+                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-neutral-200 text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-slate-200">
                   1
                 </span>
                 <span>
@@ -552,7 +799,7 @@ export function BotsPage() {
                 </span>
               </li>
               <li className="flex gap-2">
-                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[#e9e7e1] text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-slate-200">
+                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-neutral-200 text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-slate-200">
                   2
                 </span>
                 <span>
@@ -564,7 +811,7 @@ export function BotsPage() {
                 </span>
               </li>
               <li className="flex gap-2">
-                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[#e9e7e1] text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-slate-200">
+                <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-neutral-200 text-[10.5px] font-bold text-[#1c2220] dark:bg-white/10 dark:text-slate-200">
                   3
                 </span>
                 <span>
@@ -574,8 +821,8 @@ export function BotsPage() {
                 </span>
               </li>
             </ol>
-            <p className="mt-2.5 border-t border-[#eceae4] pt-2 text-[11px] text-[#7c8783] dark:border-white/[0.06] dark:text-slate-400">
-              Mẹo: Bạn có thể để trống ô Username — hệ thống sẽ tự lấy username thật từ Telegram ngay khi bấm «Kiểm tra» hoặc «Chạy bot».
+            <p className="mt-2.5 border-t border-neutral-200 pt-2 text-[11px] text-[#7c8783] dark:border-white/[0.06] dark:text-slate-400">
+              Mẹo: Bạn có thể để trống ô Username — hệ thống sẽ tự lấy username thật từ Telegram ngay khi bấm «Kiểm tra» hoặc bật công tắc hoạt động của Bot.
             </p>
           </div>
         </form>
@@ -601,26 +848,26 @@ export function BotsPage() {
               <p className="text-sm text-[#64706c]">
                 Chưa có Bot Telegram nào được kết nối.
               </p>
-              <button
+              <Button size="toolbar" variant="toolbarPrimary"
                 type="button"
                 onClick={() => setShowCreate(true)}
-                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white hover:bg-primary-600 cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Thêm Bot mới
-              </button>
+              </Button>
             </SurfaceCard>
           ) : (
             bots.map((bot) => {
               const isSelected = selectedBot?.id === bot.id;
               const check = checkResults[bot.id];
+              const toggling = isTogglingBot(bot.id);
               return (
                 <SurfaceCard
                   key={bot.id}
                   className={`p-4 transition cursor-pointer ${
                     isSelected
                       ? 'border-primary-500 ring-2 ring-primary-500/15 dark:border-primary-400'
-                      : 'hover:border-[#d5d3cc] dark:hover:border-white/20'
+                      : 'hover:border-neutral-300 dark:hover:border-white/20'
                   }`}
                 >
                   <div onClick={() => selectBot(bot)} className="space-y-3">
@@ -638,17 +885,29 @@ export function BotsPage() {
                             </span>
                             <span
                               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                bot.pollingRunning
-                                  ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/20 dark:text-primary-300'
-                                  : 'bg-[#f2f1ec] text-[#64706c] dark:bg-white/[0.06] dark:text-slate-400'
+                                toggling
+                                  ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                                  : bot.pollingRunning
+                                    ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/20 dark:text-primary-300'
+                                    : 'bg-neutral-100 text-[#64706c] dark:bg-white/[0.06] dark:text-slate-400'
                               }`}
                             >
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  bot.pollingRunning ? 'bg-primary-500' : 'bg-[#9aa39f]'
-                                }`}
-                              />
-                              {bot.pollingRunning ? 'Polling' : 'Offline'}
+                              {toggling ? (
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              ) : (
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    bot.pollingRunning ? 'bg-primary-500' : 'bg-[#9aa39f]'
+                                  }`}
+                                />
+                              )}
+                              {toggling
+                                ? bot.pollingRunning
+                                  ? 'Đang tắt...'
+                                  : 'Đang bật...'
+                                : bot.pollingRunning
+                                  ? 'Đang chạy'
+                                  : 'Offline'}
                             </span>
                           </div>
                           <div className="mt-0.5 flex items-center gap-2 text-xs text-[#64706c] dark:text-slate-400">
@@ -675,21 +934,24 @@ export function BotsPage() {
                         </div>
                       </div>
 
-                      <div onClick={(e) => e.stopPropagation()}>
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        title={
+                          bot.pollingRunning
+                            ? 'Bot đang chạy — Gạt để tắt'
+                            : 'Bot đang tắt — Gạt để bật chạy ngay'
+                        }
+                      >
                         <ToggleSwitch
-                          checked={bot.isActive}
-                          label="Bật/tắt nhận đơn"
-                          onChange={() =>
-                            updateMutation.mutate({
-                              id: bot.id,
-                              body: { isActive: !bot.isActive },
-                            })
-                          }
+                          checked={Boolean(bot.pollingRunning)}
+                          disabled={toggling}
+                          label="Bật/tắt chạy Bot"
+                          onChange={() => handleToggleBot(bot)}
                         />
                       </div>
                     </div>
 
-                    <div className="flex items-center divide-x divide-[#eceae4] rounded-lg bg-[#faf9f6] py-2 text-center text-xs dark:divide-white/[0.06] dark:bg-white/[0.03]">
+                    <div className="flex items-center divide-x divide-neutral-200 rounded-lg bg-neutral-50 py-2 text-center text-xs dark:divide-white/[0.06] dark:bg-white/[0.03]">
                       {[
                         { label: 'Danh mục', val: bot._count?.categories ?? 0 },
                         { label: 'Sản phẩm', val: bot._count?.products ?? 0 },
@@ -709,32 +971,8 @@ export function BotsPage() {
                 </div>
 
                 {/* Quick card actions */}
-                <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#f0eee9] pt-2.5 dark:border-white/[0.06]">
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-neutral-100 pt-2.5 dark:border-white/[0.06]">
                   <div className="flex items-center gap-1.5">
-                    {bot.pollingRunning ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          pollingMutation.mutate({ id: bot.id, action: 'stop' })
-                        }
-                        className="inline-flex h-7 items-center gap-1 rounded-md bg-amber-50 px-2.5 text-[11.5px] font-semibold text-amber-700 transition hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300 cursor-pointer"
-                      >
-                        <Square className="h-3 w-3" />
-                        Dừng
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          pollingMutation.mutate({ id: bot.id, action: 'start' })
-                        }
-                        className="inline-flex h-7 items-center gap-1 rounded-md bg-primary-500 px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
-                      >
-                        <Play className="h-3 w-3" />
-                        Chạy bot
-                      </button>
-                    )}
-
                     <ConnectionCheckButton
                       checking={checkingBotId === bot.id}
                       result={check}
@@ -742,13 +980,14 @@ export function BotsPage() {
                       onClick={() => checkConnectionMutation.mutate(bot.id)}
                     />
 
-                      <Link
-                        to={`/admin/bot-ui?bot_id=${bot.id}`}
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200"
-                      >
-                        <Palette className="h-3 w-3 text-[#64706c]" />
-                        Giao diện
-                      </Link>
+                      <Button asChild size="toolbar" variant="toolbarSecondary">
+                        <Link
+                          to={`/admin/bot-ui?bot_id=${bot.id}`}
+                        >
+                          <Palette className="h-3 w-3 text-[#64706c]" />
+                          Giao diện
+                        </Link>
+                      </Button>
                     </div>
 
                     <button
@@ -784,7 +1023,7 @@ export function BotsPage() {
           ) : (
             <SurfaceCard className="overflow-hidden">
               {/* Panel Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eceae4] bg-[#faf9f6] px-6 py-4 dark:border-white/[0.07] dark:bg-white/[0.02]">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50 px-6 py-4 dark:border-white/[0.07] dark:bg-white/[0.02]">
                 <div className="flex items-center gap-3 min-w-0">
                   <TelegramLogo className="h-9.5 w-9.5 shrink-0" />
                   <div className="min-w-0">
@@ -800,22 +1039,31 @@ export function BotsPage() {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <Link
-                    to={`/admin/bot-ui?bot_id=${selectedBot.id}`}
-                    className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-[#e3e1db] bg-white px-3 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200"
-                  >
-                    <Palette className="h-3.5 w-3.5 text-primary-600" />
-                    Sửa giao diện 5 tab
-                  </Link>
-                  <button
+                  <Button asChild size="toolbar" variant="toolbarSecondary">
+                    <Link
+                      to={`/admin/bot-ui?bot_id=${selectedBot.id}`}
+                    >
+                      <Palette className="h-3.5 w-3.5 text-primary-600" />
+                      Sửa giao diện 5 tab
+                    </Link>
+                  </Button>
+                  <Button size="toolbar" variant="toolbarPrimary"
                     type="submit"
                     form="inline-edit-bot-form"
-                    disabled={updateMutation.isPending}
-                    className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
+                    disabled={!hasChanges || isSavingForm}
+                    title={
+                      hasChanges
+                        ? 'Lưu thông tin thay đổi của Bot'
+                        : 'Chưa có thay đổi nào để lưu'
+                    }
                   >
-                    <Save className="h-3.5 w-3.5" />
-                    {updateMutation.isPending ? 'Đang lưu...' : 'Lưu thay đổi'}
-                  </button>
+                    {isSavingForm ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
+                    )}
+                    {isSavingForm ? 'Đang lưu...' : 'Lưu thay đổi'}
+                  </Button>
                 </div>
               </div>
 
@@ -838,7 +1086,7 @@ export function BotsPage() {
                       autoComplete="off"
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
-                      className="h-10.5 w-full rounded-xl border border-[#e3e1db] bg-[#faf9f6] px-3.5 text-sm text-[#1c2220] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                      className="h-10.5 w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 text-sm text-[#1c2220] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
                     />
                   </div>
 
@@ -846,8 +1094,8 @@ export function BotsPage() {
                     <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Username Telegram
                     </label>
-                    <div className="flex h-10.5 items-center overflow-hidden rounded-xl border border-[#e3e1db] bg-[#faf9f6] transition focus-within:border-primary-500 focus-within:bg-white focus-within:ring-3 focus-within:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04]">
-                      <span className="flex h-full items-center border-r border-[#e7e5e0] bg-[#f2f1ec] px-3 text-xs font-semibold text-[#64706c] dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-400">
+                    <div className="flex h-10.5 items-center overflow-hidden rounded-xl border border-neutral-200 bg-neutral-50 transition focus-within:border-primary-500 focus-within:bg-white focus-within:ring-3 focus-within:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04]">
+                      <span className="flex h-full items-center border-r border-neutral-200 bg-neutral-100 px-3 text-xs font-semibold text-[#64706c] dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-400">
                         @
                       </span>
                       <input
@@ -881,7 +1129,7 @@ export function BotsPage() {
                       value={editToken}
                       onChange={(e) => setEditToken(e.target.value)}
                       placeholder="Dán token mới từ @BotFather nếu muốn thay..."
-                      className="h-10.5 w-full rounded-xl border border-[#e3e1db] bg-[#faf9f6] pl-10 pr-10 font-mono text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                      className="h-10.5 w-full rounded-xl border border-neutral-200 bg-neutral-50 pl-10 pr-10 font-mono text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
                     />
                     <button
                       type="button"
@@ -902,63 +1150,59 @@ export function BotsPage() {
                   </p>
                 </div>
 
-                {/* Active Status Toggle Box */}
-                <div className="flex items-center justify-between gap-4 rounded-xl border border-[#ebe9e3] bg-[#faf9f6] px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                {/* Unified Bot Power Switch */}
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
                   <div>
-                    <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-100">
-                      Trạng thái nhận đơn của Bot
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#1c2220] dark:text-slate-100">
+                      <span>Trạng thái hoạt động của Bot</span>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          isTogglingBot(selectedBot.id)
+                            ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                            : selectedBot.pollingRunning
+                              ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/20 dark:text-primary-300'
+                              : 'bg-neutral-200 text-[#64706c] dark:bg-white/[0.06] dark:text-slate-400'
+                        }`}
+                      >
+                        {isTogglingBot(selectedBot.id) ? (
+                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                        ) : (
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              selectedBot.pollingRunning
+                                ? 'bg-primary-500'
+                                : 'bg-[#9aa39f]'
+                            }`}
+                          />
+                        )}
+                        {isTogglingBot(selectedBot.id)
+                          ? selectedBot.pollingRunning
+                            ? 'Đang tắt...'
+                            : 'Đang bật...'
+                          : selectedBot.pollingRunning
+                            ? 'Đang chạy'
+                            : 'Offline'}
+                      </span>
                     </div>
                     <div className="mt-0.5 text-[11.5px] text-[#64706c] dark:text-slate-400">
-                      Tắt tạm thời khi bảo trì kho mà không cần xoá Bot hay ngắt lịch sử đơn hàng.
+                      Bật để kết nối Telegram và nhận tin nhắn, đơn hàng tự động; tắt để tạm dừng bot khi bảo trì.
                     </div>
                   </div>
                   <ToggleSwitch
-                    checked={selectedBot.isActive}
-                    onChange={() =>
-                      updateMutation.mutate({
-                        id: selectedBot.id,
-                        body: { isActive: !selectedBot.isActive },
-                      })
-                    }
+                    checked={Boolean(selectedBot.pollingRunning)}
+                    disabled={isTogglingBot(selectedBot.id)}
+                    label="Bật/tắt chạy Bot"
+                    onChange={() => handleToggleBot(selectedBot)}
                   />
                 </div>
 
                 {/* Connection & Runtime Summary */}
-                <div className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] p-4 space-y-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4 space-y-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold text-[#1c2220] dark:text-white">
                       Trạng thái kết nối Telegram & Lối tắt dữ liệu
                     </span>
                     <div className="flex items-center gap-1.5">
-                      {selectedBot.pollingRunning ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            pollingMutation.mutate({
-                              id: selectedBot.id,
-                              action: 'stop',
-                            })
-                          }
-                          className="inline-flex h-7 items-center gap-1 rounded-md bg-amber-50 px-2.5 text-[11.5px] font-semibold text-amber-700 hover:bg-amber-100 cursor-pointer"
-                        >
-                          <Square className="h-3 w-3" />
-                          Dừng Polling
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            pollingMutation.mutate({
-                              id: selectedBot.id,
-                              action: 'start',
-                            })
-                          }
-                          className="inline-flex h-7 items-center gap-1 rounded-md bg-primary-500 px-2.5 text-[11.5px] font-semibold text-white hover:bg-primary-600 cursor-pointer"
-                        >
-                          <Play className="h-3 w-3" />
-                          Chạy Polling
-                        </button>
-                      )}
                       <ConnectionCheckButton
                         checking={checkingBotId === selectedBot.id}
                         result={selectedCheck}
@@ -971,7 +1215,7 @@ export function BotsPage() {
                   </div>
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-xs">
-                    <div className="rounded-lg border border-[#ebe9e3] bg-white px-3 py-2.5 dark:border-white/[0.07] dark:bg-[#121816]">
+                    <div className="rounded-lg border border-neutral-200 bg-white px-3 py-2.5 dark:border-white/[0.07] dark:bg-[#121816]">
                       <div className="text-[10.5px] text-[#8b9490]">
                         Telegram Bot ID
                       </div>
@@ -979,7 +1223,7 @@ export function BotsPage() {
                         {selectedBot.telegramBotId ?? 'Chưa đồng bộ'}
                       </div>
                     </div>
-                    <div className="rounded-lg border border-[#ebe9e3] bg-white px-3 py-2.5 dark:border-white/[0.07] dark:bg-[#121816]">
+                    <div className="rounded-lg border border-neutral-200 bg-white px-3 py-2.5 dark:border-white/[0.07] dark:bg-[#121816]">
                       <div className="text-[10.5px] text-[#8b9490]">
                         Chế độ nhận tin
                       </div>
@@ -989,7 +1233,7 @@ export function BotsPage() {
                           : 'Chưa bật Polling'}
                       </div>
                     </div>
-                    <div className="rounded-lg border border-[#ebe9e3] bg-white px-3 py-2.5 dark:border-white/[0.07] dark:bg-[#121816]">
+                    <div className="rounded-lg border border-neutral-200 bg-white px-3 py-2.5 dark:border-white/[0.07] dark:bg-[#121816]">
                       <div className="text-[10.5px] text-[#8b9490]">
                         Mở trên Telegram
                       </div>
@@ -1038,7 +1282,7 @@ export function BotsPage() {
                       <Link
                         key={link.label}
                         to={link.to}
-                        className="group flex items-center justify-between rounded-lg border border-[#e7e5e0] bg-white px-3 py-2 text-xs transition hover:border-primary-400 dark:border-white/[0.07] dark:bg-[#121816]"
+                        className="group flex items-center justify-between rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs transition hover:border-primary-400 dark:border-white/[0.07] dark:bg-[#121816]"
                       >
                         <div>
                           <div className="font-bold text-[#1c2220] dark:text-white">
@@ -1055,7 +1299,7 @@ export function BotsPage() {
                 </div>
 
                 {/* Danger Strip */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#f0eee9] pt-4 dark:border-white/[0.07]">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-4 dark:border-white/[0.07]">
                   <span className="text-[11.5px] text-[#8b9490]">
                     Bot đã phát sinh đơn hàng sẽ được bảo vệ khỏi xoá cứng để giữ lịch sử doanh thu.
                   </span>
