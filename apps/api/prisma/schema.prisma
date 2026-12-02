@@ -110,6 +110,11 @@ enum OutboxStatus {
   FAILED
 }
 
+enum DiscountType {
+  PERCENT
+  FIXED_VND
+}
+
 model Bot {
   id             BigInt   @id @default(autoincrement())
   name           String
@@ -122,6 +127,16 @@ model Bot {
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
+  channelChat           String   @default("") @map("channel_chat")
+  channelUrl            String   @default("") @map("channel_url")
+  requireMembership     Boolean  @default(false) @map("require_membership")
+  postRestocks          Boolean  @default(false) @map("post_restocks")
+  enableReferrals       Boolean  @default(false) @map("enable_referrals")
+  postReferrals         Boolean  @default(false) @map("post_referrals")
+  inviterProductId      BigInt?  @map("inviter_product_id")
+  newcomerProductId     BigInt?  @map("newcomer_product_id")
+  inviterQuantity       Int      @default(2) @map("inviter_quantity")
+  newcomerQuantity      Int      @default(1) @map("newcomer_quantity")
   permissions          BotPermission[]
   categories           Category[]
   products             Product[]
@@ -140,14 +155,25 @@ model Bot {
 }
 
 model AdminUser {
-  id                 BigInt   @id @default(autoincrement())
-  username           String   @unique
-  passwordHash       String   @map("password_hash")
-  mfaSecretEncrypted String?  @map("mfa_secret_encrypted")
-  isSuperAdmin       Boolean  @default(false) @map("is_super_admin")
-  isActive           Boolean  @default(true) @map("is_active")
-  createdAt          DateTime @default(now()) @map("created_at")
-  updatedAt          DateTime @updatedAt @map("updated_at")
+  sessions           AdminSession[]
+  legacySessionsDisabled Boolean @default(false) @map("legacy_sessions_disabled")
+  id                 BigInt    @id @default(autoincrement())
+  username           String    @unique
+  passwordHash       String    @map("password_hash")
+  fullName           String?   @map("full_name")
+  email              String?
+  phone              String?
+  telegramHandle     String?   @map("telegram_handle")
+  bio                String?
+  planCode           String    @default("BASIC") @map("plan_code")
+  planBillingCycle   String    @default("MONTHLY") @map("plan_billing_cycle")
+  planExpiresAt      DateTime? @map("plan_expires_at")
+  planAutoRenew      Boolean   @default(true) @map("plan_auto_renew")
+  mfaSecretEncrypted String?   @map("mfa_secret_encrypted")
+  isSuperAdmin       Boolean   @default(false) @map("is_super_admin")
+  isActive           Boolean   @default(true) @map("is_active")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
 
   permissions      BotPermission[]
   ticketMessages   TicketMessage[]
@@ -156,6 +182,26 @@ model AdminUser {
   approvedRefunds  Refund[] @relation("RefundApprovedBy")
 
   @@map("admin_users")
+}
+
+model AdminSession {
+  id          String    @id
+  adminUserId BigInt    @map("admin_user_id")
+  admin       AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+  userAgent   String    @map("user_agent")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  expiresAt   DateTime  @map("expires_at")
+  revokedAt   DateTime? @map("revoked_at")
+
+  @@index([adminUserId, expiresAt])
+  @@map("admin_sessions")
+}
+
+model SystemSettings {
+  id       Int    @id
+  language String @default("vi")
+
+  @@map("system_settings")
 }
 
 model BotPermission {
@@ -178,6 +224,8 @@ model Category {
   botId     BigInt   @map("bot_id")
   parentId  BigInt?  @map("parent_id")
   name      String
+  description String?
+  descriptionEn String? @map("description_en")
   imageUrl  String?  @map("image_url")
   iconEmoji String?  @map("icon_emoji")
   sortOrder Int      @default(0) @map("sort_order")
@@ -197,11 +245,12 @@ model Category {
 model Product {
   id                       BigInt    @id @default(autoincrement())
   botId                    BigInt    @map("bot_id")
-  categoryId               BigInt    @map("category_id")
+  categoryId               BigInt?   @map("category_id")
   name                     String
   description              String?
   priceVnd                 BigInt    @map("price_vnd")
   stockMode                StockMode @default(ACCOUNT_POOL) @map("stock_mode")
+  settingsJson             Json?     @map("settings_json")
   infiniteContentEncrypted String?   @map("infinite_content_encrypted")
   warrantyCode             String?   @map("warranty_code")
   warrantyHours            Int       @default(0) @map("warranty_hours")
@@ -220,7 +269,7 @@ model Product {
   updatedAt                DateTime  @updatedAt @map("updated_at")
 
   bot                  Bot                   @relation(fields: [botId], references: [id], onDelete: Cascade)
-  category             Category              @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  category             Category?             @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   accounts             ProductAccount[]
   restockSubscriptions RestockSubscription[]
   orders               Order[]
@@ -301,6 +350,10 @@ model BotUser {
   firstSeenAt    DateTime @default(now()) @map("first_seen_at")
   lastSeenAt     DateTime @default(now()) @map("last_seen_at")
   isBlocked      Boolean  @default(false) @map("is_blocked")
+  needsStart     Boolean  @default(false) @map("needs_start")
+  pendingTarget  String?  @map("pending_target")
+  invitation     Referral? @relation("Invitation")
+  invitations    Referral[] @relation("Inviter")
   pointsBalance  BigInt   @default(0) @map("points_balance")
   groupId        BigInt?  @map("group_id")
 
@@ -527,4 +580,52 @@ model JobOutbox {
 
   @@index([status, lane, nextRunAt])
   @@map("job_outbox")
+}
+
+enum ReferralStatus {
+  JOINING
+  WAITING_STOCK
+  DELIVERING
+  COMPLETED
+}
+
+model Referral {
+  id                 BigInt @id @default(autoincrement())
+  inviterId          BigInt @map("inviter_id")
+  newcomerId         BigInt @unique @map("newcomer_id")
+  inviter            BotUser @relation("Inviter", fields: [inviterId], references: [id], onDelete: Cascade)
+  newcomer           BotUser @relation("Invitation", fields: [newcomerId], references: [id], onDelete: Cascade)
+  inviterProductId   BigInt @map("inviter_product_id")
+  newcomerProductId  BigInt @map("newcomer_product_id")
+  inviterProductName String @map("inviter_product_name")
+  newcomerProductName String @map("newcomer_product_name")
+  inviterQuantity    Int @map("inviter_quantity")
+  newcomerQuantity   Int @map("newcomer_quantity")
+  inviterSent        Boolean @default(false) @map("inviter_sent")
+  newcomerSent       Boolean @default(false) @map("newcomer_sent")
+  status             ReferralStatus @default(JOINING)
+  createdAt          DateTime @default(now()) @map("created_at")
+  completedAt        DateTime? @map("completed_at")
+  @@index([inviterId])
+  @@map("referrals")
+}
+
+model SubscriptionCoupon {
+  id              BigInt       @id @default(autoincrement())
+  code            String       @unique
+  description     String?
+  discountType    DiscountType @default(PERCENT) @map("discount_type")
+  discountValue   Int          @map("discount_value")
+  maxDiscountVnd  Int?         @map("max_discount_vnd")
+  minOrderVnd     Int          @default(0) @map("min_order_vnd")
+  applicablePlans String[]     @default([]) @map("applicable_plans")
+  maxUses         Int?         @map("max_uses")
+  usedCount       Int          @default(0) @map("used_count")
+  expiresAt       DateTime?    @map("expires_at")
+  isActive        Boolean      @default(true) @map("is_active")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+
+  @@index([isActive, expiresAt])
+  @@map("subscription_coupons")
 }

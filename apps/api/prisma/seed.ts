@@ -23,6 +23,8 @@ async function main() {
     create: {
       username,
       passwordHash,
+      planCode: 'PREMIUM',
+      planBillingCycle: 'MONTHLY',
       isSuperAdmin: true,
       isActive: true,
     },
@@ -142,6 +144,56 @@ async function main() {
         sortOrder: 0,
       },
     });
+  }
+
+  const defaultCoupons = [
+    {
+      code: 'WELCOME10',
+      description: 'Giảm 10% (tối đa 100.000đ) cho mọi gói đăng ký',
+      discountType: 'PERCENT',
+      discountValue: 10,
+      maxDiscountVnd: 100000,
+      minOrderVnd: 0,
+      applicablePlans: [] as string[],
+    },
+    {
+      code: 'PRO20',
+      description: 'Giảm 20% (tối đa 250.000đ) cho gói Basic & Premium',
+      discountType: 'PERCENT',
+      discountValue: 20,
+      maxDiscountVnd: 250000,
+      minOrderVnd: 100000,
+      applicablePlans: ['BASIC', 'PREMIUM'],
+    },
+    {
+      code: 'GIAM50K',
+      description: 'Giảm trực tiếp 50.000đ cho đơn đăng ký từ 100.000đ',
+      discountType: 'FIXED_VND',
+      discountValue: 50000,
+      maxDiscountVnd: null as number | null,
+      minOrderVnd: 100000,
+      applicablePlans: [] as string[],
+    },
+  ];
+
+  for (const c of defaultCoupons) {
+    await prisma.$executeRaw`
+      INSERT INTO subscription_coupons (
+        code, description, discount_type, discount_value, max_discount_vnd, min_order_vnd, applicable_plans, is_active, updated_at
+      )
+      VALUES (
+        ${c.code},
+        ${c.description},
+        ${c.discountType}::"DiscountType",
+        ${c.discountValue},
+        ${c.maxDiscountVnd},
+        ${c.minOrderVnd},
+        ${c.applicablePlans}::text[],
+        true,
+        NOW()
+      )
+      ON CONFLICT (code) DO NOTHING
+    `;
   }
 
   console.log(
