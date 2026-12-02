@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   OnModuleDestroy,
+  OnModuleInit,
 } from '@nestjs/common';
 import { Bot } from 'grammy';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -12,7 +13,7 @@ import { TicketsService } from '../tickets/tickets.service';
 import { createShopBot } from './telegram.builder';
 
 @Injectable()
-export class TelegramManagerService implements OnModuleDestroy {
+export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelegramManagerService.name);
   private readonly bots = new Map<string, Bot>();
   private readonly pollingActive = new Set<string>();
@@ -23,6 +24,37 @@ export class TelegramManagerService implements OnModuleDestroy {
     private readonly ordersService: OrdersService,
     private readonly ticketsService: TicketsService,
   ) {}
+
+  onModuleInit() {
+    if (process.env.NODE_ENV === 'test') return;
+    void this.autoStartActiveBots();
+  }
+
+  private async autoStartActiveBots() {
+    try {
+      const activeBots = await this.prisma.bot.findMany({
+        where: { isActive: true },
+        select: { id: true, name: true },
+      });
+      for (const b of activeBots) {
+        try {
+          await this.startPolling(b.id);
+        } catch (err) {
+          this.logger.warn(
+            `Không thể tự chạy Polling cho Bot #${b.id.toString()} (${b.name}): ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Không thể tải danh sách Bot để tự chạy Polling: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
 
   async getOrCreateBot(botId: bigint): Promise<Bot> {
     const key = botId.toString();
@@ -119,12 +151,14 @@ export class TelegramManagerService implements OnModuleDestroy {
       data: {
         telegramBotId: BigInt(me.id),
         username: me.username ?? null,
+        isActive: true,
       },
     });
 
     if (this.pollingActive.has(key)) {
       return {
         running: true,
+        isActive: true,
         telegramBotId: String(me.id),
         username: me.username,
         message: 'Bot đang chạy polling',
@@ -148,6 +182,7 @@ export class TelegramManagerService implements OnModuleDestroy {
 
     return {
       running: true,
+      isActive: true,
       telegramBotId: String(me.id),
       username: me.username,
     };
@@ -160,7 +195,13 @@ export class TelegramManagerService implements OnModuleDestroy {
       await bot.stop();
       this.pollingActive.delete(key);
     }
-    return { running: false };
+    await this.prisma.bot
+      .update({
+        where: { id: botId },
+        data: { isActive: false },
+      })
+      .catch(() => undefined);
+    return { running: false, isActive: false };
   }
 
   isPolling(botId: bigint): boolean {
