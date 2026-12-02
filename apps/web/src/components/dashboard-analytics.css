@@ -1,0 +1,20 @@
+@media (prefers-reduced-motion: no-preference) {
+  .dashboard-chart-line {
+    stroke-dasharray: 1;
+    animation: dashboard-chart-draw 540ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .dashboard-chart-area {
+    animation: dashboard-chart-fade 440ms ease-out both;
+  }
+}
+
+@keyframes dashboard-chart-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes dashboard-chart-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

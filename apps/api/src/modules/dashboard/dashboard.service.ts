@@ -1,172 +1,154 @@
 import { Injectable } from '@nestjs/common';
-import { OrderSource, OrderStatus, PaymentMethod, TicketStatus } from '@prisma/client';
+import { OrderSource, OrderStatus, PaymentMethod, Prisma, TicketStatus } from '@prisma/client';
+import type { DashboardPeriod, DashboardPoint } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 
-function getVietnamBoundaries(now = new Date()) {
-  // Asia/Ho_Chi_Minh is fixed UTC+7 (no DST)
-  const OFFSET_MS = 7 * 60 * 60 * 1000;
-  const local = new Date(now.getTime() + OFFSET_MS);
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const VIETNAM_OFFSET_MS = 7 * HOUR_MS;
+
+function getVietnamBoundaries(now: Date) {
+  const local = new Date(now.getTime() + VIETNAM_OFFSET_MS);
   const year = local.getUTCFullYear();
   const month = local.getUTCMonth();
   const date = local.getUTCDate();
-  const dayOfWeek = local.getUTCDay(); // 0=Sun, 1=Mon...
-  const daysSinceMonday = (dayOfWeek + 6) % 7;
+  const daysSinceMonday = (local.getUTCDay() + 6) % 7;
 
-  const startOfToday = new Date(Date.UTC(year, month, date) - OFFSET_MS);
-  const startOfWeek = new Date(
-    Date.UTC(year, month, date - daysSinceMonday) - OFFSET_MS,
+  return {
+    startOfToday: Date.UTC(year, month, date) - VIETNAM_OFFSET_MS,
+    startOfWeek: Date.UTC(year, month, date - daysSinceMonday) - VIETNAM_OFFSET_MS,
+    startOfMonth: Date.UTC(year, month, 1) - VIETNAM_OFFSET_MS,
+    startOfYear: Date.UTC(year, 0, 1) - VIETNAM_OFFSET_MS,
+  };
+}
+
+function nextMonth(timestamp: number) {
+  const local = new Date(timestamp + VIETNAM_OFFSET_MS);
+  return Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 1) - VIETNAM_OFFSET_MS;
+}
+
+function buildSeries(
+  start: number,
+  end: number,
+  next: (timestamp: number) => number,
+  entries: DashboardPoint[],
+) {
+  const series: DashboardPoint[] = [];
+  let index = 0;
+  while (index < entries.length && Date.parse(entries[index].startsAt) < start) index++;
+
+  for (let timestamp = start; timestamp <= end; timestamp = next(timestamp)) {
+    const nextTimestamp = next(timestamp);
+    const point: DashboardPoint = {
+      startsAt: new Date(timestamp).toISOString(),
+      directVnd: 0,
+      marketplaceVnd: 0,
+      totalVnd: 0,
+      ordersCount: 0,
+      newUsers: 0,
+    };
+
+    while (index < entries.length && Date.parse(entries[index].startsAt) < nextTimestamp) {
+      const entry = entries[index++];
+      point.directVnd += entry.directVnd;
+      point.marketplaceVnd += entry.marketplaceVnd;
+      point.totalVnd += entry.totalVnd;
+      point.ordersCount += entry.ordersCount;
+      point.newUsers += entry.newUsers;
+    }
+    series.push(point);
+  }
+  return series;
+}
+
+function summarize(series: DashboardPoint[]) {
+  return series.reduce(
+    (total, point) => ({
+      totalVnd: total.totalVnd + point.totalVnd,
+      directVnd: total.directVnd + point.directVnd,
+      marketplaceVnd: total.marketplaceVnd + point.marketplaceVnd,
+      ordersCount: total.ordersCount + point.ordersCount,
+      newUsers: total.newUsers + point.newUsers,
+    }),
+    { totalVnd: 0, directVnd: 0, marketplaceVnd: 0, ordersCount: 0, newUsers: 0 },
   );
-  const startOfMonth = new Date(Date.UTC(year, month, 1) - OFFSET_MS);
-
-  return { startOfToday, startOfWeek, startOfMonth };
 }
 
 @Injectable()
 export class DashboardService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getSummary(botId: bigint) {
-    const { startOfToday, startOfWeek, startOfMonth } = getVietnamBoundaries();
+  async getSummary(botId: bigint, now = new Date()) {
+    const { startOfToday, startOfWeek, startOfMonth, startOfYear } = getVietnamBoundaries(now);
+    const legacyStart = startOfToday - 13 * DAY_MS;
+    const dailyStart = new Date(Math.min(startOfWeek, startOfMonth, legacyStart));
+    const earliest = new Date(Math.min(startOfYear, dailyStart.getTime()));
+    const today = new Date(startOfToday);
 
-    const paidStatuses: OrderStatus[] = [
-      OrderStatus.PAID,
-      OrderStatus.DELIVERED,
-    ];
-    const cashMethods: PaymentMethod[] = [
-      PaymentMethod.BANK_TRANSFER,
-      PaymentMethod.MANUAL_DEV,
-    ];
-
-    const aggregateRevenue = async (since: Date) => {
-      const grouped = await this.prisma.order.groupBy({
-        by: ['source'],
-        where: {
-          botId,
-          status: { in: paidStatuses },
-          paymentMethod: { in: cashMethods },
-          paidAt: { gte: since },
-        },
-        _sum: { totalVnd: true },
-        _count: { _all: true },
-      });
-
-      let directVnd = 0;
-      let marketplaceVnd = 0;
-      let ordersCount = 0;
-
-      for (const row of grouped) {
-        const sum = Number(row._sum.totalVnd ?? 0n);
-        if (row.source === OrderSource.DIRECT) directVnd += sum;
-        if (row.source === OrderSource.MARKETPLACE) marketplaceVnd += sum;
-        ordersCount += row._count._all;
-      }
-
-      return {
-        totalVnd: directVnd + marketplaceVnd,
-        directVnd,
-        marketplaceVnd,
-        ordersCount,
-      };
-    };
+    // Stored columns are UTC timestamps without time zone. Raw Date parameters are timestamptz.
+    const utcTimestamp = (date: Date) => Prisma.sql`(${date}::timestamptz AT TIME ZONE 'UTC')`;
+    const bucket = (column: Prisma.Sql) => Prisma.sql`
+      date_trunc(
+        CASE WHEN ${column} >= ${utcTimestamp(today)} THEN 'hour'
+             WHEN ${column} >= ${utcTimestamp(dailyStart)} THEN 'day'
+             ELSE 'month' END,
+        ${column} + INTERVAL '7 hours'
+      ) - INTERVAL '7 hours'
+    `;
 
     const [
-      todayRev,
-      weekRev,
-      monthRev,
-      usersToday,
-      usersWeek,
-      usersMonth,
+      revenueRows,
+      userRows,
       usersTotal,
       pendingOrders,
       ticketNeedReply,
       ticketWaitingCustomer,
       ticketUrgent,
       ticketUnread,
+      bot,
+      recentOrders,
     ] = await Promise.all([
-      aggregateRevenue(startOfToday),
-      aggregateRevenue(startOfWeek),
-      aggregateRevenue(startOfMonth),
-      this.prisma.botUser.count({
-        where: { botId, firstSeenAt: { gte: startOfToday } },
-      }),
-      this.prisma.botUser.count({
-        where: { botId, firstSeenAt: { gte: startOfWeek } },
-      }),
-      this.prisma.botUser.count({
-        where: { botId, firstSeenAt: { gte: startOfMonth } },
-      }),
+      this.prisma.$queryRaw<{
+        startsAt: Date;
+        directVnd: Prisma.Decimal;
+        marketplaceVnd: Prisma.Decimal;
+        ordersCount: bigint;
+      }[]>`
+        SELECT
+          ${bucket(Prisma.sql`paid_at`)} AS "startsAt",
+          COALESCE(SUM(total_vnd) FILTER (WHERE source = ${OrderSource.DIRECT}::"OrderSource"), 0) AS "directVnd",
+          COALESCE(SUM(total_vnd) FILTER (WHERE source = ${OrderSource.MARKETPLACE}::"OrderSource"), 0) AS "marketplaceVnd",
+          COUNT(*) AS "ordersCount"
+        FROM orders
+        WHERE bot_id = ${botId}
+          AND status IN (${OrderStatus.PAID}::"OrderStatus", ${OrderStatus.DELIVERED}::"OrderStatus")
+          AND payment_method IN (${PaymentMethod.BANK_TRANSFER}::"PaymentMethod", ${PaymentMethod.MANUAL_DEV}::"PaymentMethod")
+          AND paid_at >= ${utcTimestamp(earliest)} AND paid_at <= ${utcTimestamp(now)}
+        GROUP BY 1
+      `,
+      this.prisma.$queryRaw<{ startsAt: Date; newUsers: bigint }[]>`
+        SELECT ${bucket(Prisma.sql`first_seen_at`)} AS "startsAt", COUNT(*) AS "newUsers"
+        FROM bot_users
+        WHERE bot_id = ${botId}
+          AND first_seen_at >= ${utcTimestamp(earliest)} AND first_seen_at <= ${utcTimestamp(now)}
+        GROUP BY 1
+      `,
       this.prisma.botUser.count({ where: { botId } }),
       this.prisma.order.count({
         where: {
           botId,
           status: OrderStatus.PENDING_PAYMENT,
-          reservedUntil: { gt: new Date() },
+          reservedUntil: { gt: now },
         },
       }),
+      this.prisma.ticket.count({ where: { botId, status: TicketStatus.NEED_REPLY } }),
+      this.prisma.ticket.count({ where: { botId, status: TicketStatus.WAITING_CUSTOMER } }),
       this.prisma.ticket.count({
-        where: { botId, status: TicketStatus.NEED_REPLY },
+        where: { botId, isUrgent: true, status: { not: TicketStatus.CLOSED } },
       }),
       this.prisma.ticket.count({
-        where: { botId, status: TicketStatus.WAITING_CUSTOMER },
+        where: { botId, hasUnreadCustomerMsg: true, status: { not: TicketStatus.CLOSED } },
       }),
-      this.prisma.ticket.count({
-        where: {
-          botId,
-          isUrgent: true,
-          status: { not: TicketStatus.CLOSED },
-        },
-      }),
-      this.prisma.ticket.count({
-        where: {
-          botId,
-          hasUnreadCustomerMsg: true,
-          status: { not: TicketStatus.CLOSED },
-        },
-      }),
-    ]);
-
-    const averageOrderValueMonth =
-      monthRev.ordersCount > 0
-        ? Math.round(monthRev.totalVnd / monthRev.ordersCount)
-        : 0;
-
-    // 14-day daily revenue series (excluding POINTS)
-    const OFFSET_MS = 7 * 60 * 60 * 1000;
-    const fourteenDaysAgo = new Date(startOfToday.getTime() - 13 * 86400 * 1000);
-    const recentPaidOrders = await this.prisma.order.findMany({
-      where: {
-        botId,
-        status: { in: paidStatuses },
-        paymentMethod: { in: cashMethods },
-        paidAt: { gte: fourteenDaysAgo },
-      },
-      select: { paidAt: true, totalVnd: true },
-    });
-
-    const dayBuckets = new Map<string, { totalVnd: number; ordersCount: number }>();
-    for (let i = 13; i >= 0; i--) {
-      const d = new Date(startOfToday.getTime() - i * 86400 * 1000 + OFFSET_MS);
-      const key = `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-      dayBuckets.set(key, { totalVnd: 0, ordersCount: 0 });
-    }
-    for (const o of recentPaidOrders) {
-      if (!o.paidAt) continue;
-      const d = new Date(o.paidAt.getTime() + OFFSET_MS);
-      const key = `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-      const b = dayBuckets.get(key);
-      if (b) {
-        b.totalVnd += Number(o.totalVnd);
-        b.ordersCount += 1;
-      }
-    }
-
-    const dailyChart = Array.from(dayBuckets.entries()).map(([label, v]) => ({
-      label,
-      totalVnd: v.totalVnd,
-      ordersCount: v.ordersCount,
-    }));
-
-    const [botInfo, recentOrders] = await Promise.all([
       this.prisma.bot.findUnique({
         where: { id: botId },
         select: { id: true, name: true, username: true, isActive: true },
@@ -188,33 +170,64 @@ export class DashboardService {
       }),
     ]);
 
+    const usersByBucket = new Map(userRows.map((row) => [row.startsAt.toISOString(), Number(row.newUsers)]));
+    const entries: DashboardPoint[] = revenueRows.map((row) => {
+      const startsAt = row.startsAt.toISOString();
+      const newUsers = usersByBucket.get(startsAt) ?? 0;
+      usersByBucket.delete(startsAt);
+      return {
+        startsAt,
+        totalVnd: row.directVnd.plus(row.marketplaceVnd).toNumber(),
+        directVnd: row.directVnd.toNumber(),
+        marketplaceVnd: row.marketplaceVnd.toNumber(),
+        ordersCount: Number(row.ordersCount),
+        newUsers,
+      };
+    });
+    for (const [startsAt, newUsers] of usersByBucket) {
+      entries.push({ startsAt, totalVnd: 0, directVnd: 0, marketplaceVnd: 0, ordersCount: 0, newUsers });
+    }
+    entries.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+
+    const end = now.getTime();
+    const daySeries = (start: number) => buildSeries(start, end, (t) => t + DAY_MS, entries);
+    const series = {
+      today: buildSeries(startOfToday, end, (t) => t + HOUR_MS, entries),
+      week: daySeries(startOfWeek),
+      month: daySeries(startOfMonth),
+      year: buildSeries(startOfYear, end, nextMonth, entries),
+    } satisfies Record<DashboardPeriod, DashboardPoint[]>;
+
+    const { newUsers: usersToday, ...todayRev } = summarize(series.today);
+    const { newUsers: usersWeek, ...weekRev } = summarize(series.week);
+    const { newUsers: usersMonth, ...monthRev } = summarize(series.month);
     return {
       botId,
-      bot: botInfo,
+      bot,
       timezone: 'Asia/Ho_Chi_Minh',
+      generatedAt: now.toISOString(),
       revenue: {
         today: todayRev,
         week: weekRev,
         month: monthRev,
-        averageOrderValueMonth,
+        averageOrderValueMonth: monthRev.ordersCount > 0
+          ? Math.round(monthRev.totalVnd / monthRev.ordersCount)
+          : 0,
       },
-      chart: dailyChart,
+      chart: daySeries(legacyStart).map(({ startsAt, totalVnd, ordersCount }) => {
+        const localDate = new Date(Date.parse(startsAt) + VIETNAM_OFFSET_MS).toISOString();
+        return { label: `${localDate.slice(8, 10)}/${localDate.slice(5, 7)}`, totalVnd, ordersCount };
+      }),
+      series,
       recentOrders,
-      users: {
-        today: usersToday,
-        week: usersWeek,
-        month: usersMonth,
-        total: usersTotal,
-      },
+      users: { today: usersToday, week: usersWeek, month: usersMonth, total: usersTotal },
       tickets: {
         needReply: ticketNeedReply,
         waitingCustomer: ticketWaitingCustomer,
         urgent: ticketUrgent,
         unread: ticketUnread,
       },
-      operations: {
-        pendingOrders,
-      },
+      operations: { pendingOrders },
     };
   }
 }
