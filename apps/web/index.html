@@ -7,7 +7,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,500;0,600;1,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,100..900;1,100..900&amp;display=swap"
+      media="print"
+      onload="this.media='all'"
       rel="stylesheet"
     />
     <script>
@@ -20,11 +22,189 @@
         } catch {}
       })();
     </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background-color: #ffffff;
+        color: #1c2220;
+      }
+      html.dark,
+      html.dark body {
+        background-color: #0b0f0e;
+        color: #f1f5f9;
+      }
+      .app-boot-shell {
+        --slow-load-delay: 2s;
+        --paper: #ffffff;
+        --ink: #203932;
+        --caption: #55675d;
+        --trail: #829a8b;
+        --upper-wing: #91c7ae;
+        --lower-wing: #318777;
+        --crease: #195a50;
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+        min-height: 100dvh;
+        background: var(--paper);
+        color: var(--ink);
+      }
+      html.dark .app-boot-shell {
+        --paper: #101b18;
+        --ink: #ecf2e8;
+        --caption: #aebfb4;
+        --trail: #78938a;
+        --upper-wing: #bbdfc5;
+        --lower-wing: #66af97;
+        --crease: #36846f;
+      }
+      .app-boot-compact, .app-boot-signature {
+        grid-area: 1 / 1;
+        animation: boot-reveal 240ms ease-out var(--slow-load-delay) both;
+      }
+      .app-boot-compact {
+        display: grid;
+        justify-items: center;
+        gap: 14px;
+        animation-direction: reverse;
+      }
+      .app-boot-badge {
+        display: grid;
+        place-items: center;
+        width: 40px;
+        height: 40px;
+        border-radius: 12px;
+        background: #0f766e;
+        box-shadow: 0 8px 24px -8px #0f766e73;
+      }
+      .app-boot-bar {
+        width: 88px;
+        height: 3px;
+        border-radius: 3px;
+        overflow: hidden;
+        background: color-mix(in srgb, var(--ink) 12%, transparent);
+      }
+      .app-boot-bar::before {
+        content: "";
+        display: block;
+        width: 45%;
+        height: 100%;
+        border-radius: inherit;
+        background: #0f766e;
+        animation: boot-slide 1.15s ease-in-out infinite;
+      }
+      @keyframes boot-slide {
+        from { transform: translateX(-100%); }
+        to { transform: translateX(225%); }
+      }
+      .app-boot-signature {
+        width: min(280px, 88vw);
+        position: relative;
+        text-align: center;
+      }
+      .app-boot-flight {
+        display: block;
+        width: 100%;
+        height: auto;
+        overflow: visible;
+      }
+      .app-boot-trail {
+        fill: none;
+        stroke: var(--trail);
+        stroke-width: 1.25;
+        stroke-dasharray: 3 5;
+        stroke-linecap: round;
+        animation: boot-drift 2.8s linear infinite;
+      }
+      @keyframes boot-drift {
+        to { stroke-dashoffset: -16; }
+      }
+      .app-boot-plane {
+        transform-origin: 211px 37px;
+        animation: boot-glide 3.6s ease-in-out infinite;
+      }
+      @keyframes boot-glide {
+        50% { transform: translate(3px, -5px) rotate(-3deg); }
+      }
+      /* Each wing pivots about the same crease, from the tail to the nose. */
+      .app-boot-wing {
+        transform-origin: 149px 58px;
+        animation: boot-fold 3.6s ease-in-out infinite;
+      }
+      @keyframes boot-fold {
+        50% { transform: rotate(-20deg) scaleY(.72) rotate(20deg); }
+      }
+      .app-boot-name {
+        display: block;
+        margin: -3px 0 0;
+        font: 600 clamp(54px, 12vw, 72px)/1 Georgia, 'Times New Roman', serif;
+        letter-spacing: -.075em;
+      }
+      .app-boot-name i { font-weight: 400; }
+      .app-boot-message {
+        position: absolute;
+        inset: 100% 0 auto;
+        margin: 18px 0 0;
+        font: 500 13px/1.5 system-ui, sans-serif;
+        color: var(--caption);
+      }
+      .app-boot-dots {
+        display: inline-flex;
+        gap: 2px;
+        margin-inline-start: 2px;
+      }
+      .app-boot-dots i {
+        width: 3px;
+        height: 3px;
+        border-radius: 50%;
+        background: currentColor;
+        animation: boot-dot 1.6s ease-in-out infinite;
+      }
+      .app-boot-dots i:nth-child(2) { animation-delay: 160ms; }
+      .app-boot-dots i:nth-child(3) { animation-delay: 320ms; }
+      @keyframes boot-dot {
+        0%, 70%, 100% { opacity: .35; }
+        35% { opacity: 1; }
+      }
+      @keyframes boot-reveal {
+        from { visibility: hidden; opacity: 0; }
+        to { visibility: visible; opacity: 1; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .app-boot-trail, .app-boot-plane, .app-boot-wing, .app-boot-dots i { animation: none; }
+        .app-boot-bar::before { animation: none; }
+        .app-boot-compact, .app-boot-signature { animation-duration: 0s; }
+      }
+    </style>
   </head>
-  <body
-    class="min-h-full bg-[#f7f7f4] text-[#1c2220] antialiased transition-colors duration-200 dark:bg-[#0b0f0e] dark:text-slate-100"
-  >
-    <div id="root"></div>
+  <body class="min-h-full bg-white text-[#1c2220] antialiased dark:bg-[#0b0f0e] dark:text-slate-100">
+    <div id="root">
+      <div class="app-boot-shell" role="status" aria-label="Đang tải BotDesk">
+        <div class="app-boot-compact" aria-hidden="true">
+          <div class="app-boot-badge">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+              <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65m20 5-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
+            </svg>
+          </div>
+          <div class="app-boot-bar"></div>
+        </div>
+        <div class="app-boot-signature">
+          <svg class="app-boot-flight" viewBox="0 0 280 112" aria-hidden="true" focusable="false">
+            <path class="app-boot-trail" d="M22 88C40 94 68 91 75 72C82 52 62 49 62 66C62 85 100 91 138 64" />
+            <g class="app-boot-plane">
+              <path d="M149 58 255 19 162 78Z" fill="var(--crease)" />
+              <path d="M162 78 255 19 177 67Z" fill="var(--upper-wing)" />
+              <path d="M158 60 255 19 200 85Z" fill="var(--lower-wing)" />
+              <path class="app-boot-wing" d="M116 43 255 19 149 58Z" fill="var(--upper-wing)" />
+            </g>
+          </svg>
+          <span class="app-boot-name" aria-hidden="true">Bot<i>Desk</i></span>
+          <p class="app-boot-message">Đang tải<span class="app-boot-dots" aria-hidden="true"><i></i><i></i><i></i></span></p>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
