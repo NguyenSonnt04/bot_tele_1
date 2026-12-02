@@ -1,10 +1,13 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
+import { bannerDirectory, bannerPrefix } from './modules/categories/category-banner';
 import { AppModule } from './app.module';
 import { BigIntSerializerInterceptor } from './common/interceptors/bigint.interceptor';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.useStaticAssets(bannerDirectory, { prefix: bannerPrefix, index: false, dotfiles: 'deny' });
 
   app.setGlobalPrefix('api');
   app.enableCors({

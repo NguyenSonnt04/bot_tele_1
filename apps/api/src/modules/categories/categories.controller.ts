@@ -9,7 +9,11 @@ import {
   Post,
   Query,
   UseGuards,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { storeBanner } from './category-banner';
 import {
   IsArray,
   IsBoolean,
@@ -17,12 +21,25 @@ import {
   IsOptional,
   IsString,
   MinLength,
+  MaxLength,
 } from 'class-validator';
 import { CategoriesService } from './categories.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 
-class CreateCategoryDto {
+class CategoryDescriptionDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  description?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  descriptionEn?: string | null;
+}
+
+class CreateCategoryDto extends CategoryDescriptionDto {
   @IsInt()
   botId: number;
 
@@ -51,7 +68,7 @@ class CreateCategoryDto {
   isActive?: boolean;
 }
 
-class UpdateCategoryDto {
+class UpdateCategoryDto extends CategoryDescriptionDto {
   @IsOptional()
   @IsInt()
   parentId?: number | null;
@@ -91,6 +108,12 @@ class ReorderCategoriesDto {
 @UseGuards(JwtAuthGuard)
 export class CategoriesController {
   constructor(private readonly categoriesService: CategoriesService) {}
+
+  @Post('banner')
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 5 * 1024 * 1024, files: 1 } }))
+  uploadBanner(@UploadedFile() file?: { buffer: Buffer }) {
+    return storeBanner(file?.buffer);
+  }
 
   @Get()
   list(@Query('bot_id') botIdRaw?: string) {

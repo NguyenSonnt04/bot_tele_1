@@ -29,6 +29,8 @@ export class CategoriesService {
       botId: number;
       parentId?: number | null;
       name: string;
+      description?: string | null;
+      descriptionEn?: string | null;
       imageUrl?: string | null;
       iconEmoji?: string | null;
       sortOrder?: number;
@@ -37,26 +39,15 @@ export class CategoriesService {
     actorId: bigint,
   ) {
     const botId = BigInt(dto.botId);
-    let parentId: bigint | null = null;
-
-    if (dto.parentId) {
-      const parent = await this.prisma.category.findFirst({
-        where: { id: BigInt(dto.parentId), botId },
-      });
-      if (!parent) {
-        throw new BadRequestException('Danh mục cha không thuộc bot này');
-      }
-      if (parent.parentId !== null) {
-        throw new BadRequestException('Chỉ hỗ trợ tối đa 2 cấp Danh mục (Cha → Con)');
-      }
-      parentId = parent.id;
-    }
+    if (dto.parentId != null) throw new BadRequestException('Chỉ hỗ trợ danh mục cấp gốc.');
 
     const created = await this.prisma.category.create({
       data: {
         botId,
-        parentId,
+        parentId: null,
         name: dto.name.trim(),
+        description: dto.description?.trim() || null,
+        descriptionEn: dto.descriptionEn?.trim() || null,
         imageUrl: dto.imageUrl?.trim() || null,
         iconEmoji: dto.iconEmoji?.trim() || null,
         sortOrder: dto.sortOrder ?? 0,
@@ -81,6 +72,8 @@ export class CategoriesService {
     dto: {
       parentId?: number | null;
       name?: string;
+      description?: string | null;
+      descriptionEn?: string | null;
       imageUrl?: string | null;
       iconEmoji?: string | null;
       sortOrder?: number;
@@ -91,33 +84,15 @@ export class CategoriesService {
     const existing = await this.prisma.category.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Không tìm thấy danh mục');
 
-    let parentId: bigint | null | undefined = undefined;
-    if (dto.parentId !== undefined) {
-      if (dto.parentId === null) {
-        parentId = null;
-      } else {
-        const candidate = BigInt(dto.parentId);
-        if (candidate === id) {
-          throw new BadRequestException('Danh mục không thể là cha của chính nó');
-        }
-        const parent = await this.prisma.category.findFirst({
-          where: { id: candidate, botId: existing.botId },
-        });
-        if (!parent) {
-          throw new BadRequestException('Danh mục cha không hợp lệ');
-        }
-        if (parent.parentId !== null) {
-          throw new BadRequestException('Chỉ hỗ trợ tối đa 2 cấp Danh mục (Cha → Con)');
-        }
-        parentId = parent.id;
-      }
-    }
+    if (dto.parentId != null) throw new BadRequestException('Chỉ hỗ trợ danh mục cấp gốc.');
 
     const updated = await this.prisma.category.update({
       where: { id },
       data: {
-        ...(parentId !== undefined ? { parentId } : {}),
+        ...(dto.parentId === null ? { parentId: null } : {}),
         ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+        ...(dto.description !== undefined ? { description: dto.description?.trim() || null } : {}),
+        ...(dto.descriptionEn !== undefined ? { descriptionEn: dto.descriptionEn?.trim() || null } : {}),
         ...(dto.imageUrl !== undefined
           ? { imageUrl: dto.imageUrl?.trim() || null }
           : {}),

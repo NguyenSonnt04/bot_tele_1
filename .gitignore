@@ -30,3 +30,4 @@ coverage/
 
 # Project-local PostgreSQL cluster
 .pgdata/
+apps/api/uploads/
