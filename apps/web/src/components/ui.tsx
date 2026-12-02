@@ -538,12 +538,3 @@ export const INPUT_CLS =
 
 export const SELECT_CLS =
   'h-8.5 rounded-lg border border-neutral-200 bg-white px-3 text-xs text-[#1c2220] transition focus:border-primary-500 focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100';
-
-export const BTN_PRIMARY =
-  'inline-flex h-8.5 items-center justify-center gap-1.5 rounded-lg bg-[#1c2220] px-3.5 text-xs font-semibold text-white transition hover:bg-[#101413] active:scale-[0.99] disabled:opacity-50 dark:bg-primary-500 dark:hover:bg-primary-600 cursor-pointer';
-
-export const BTN_ACCENT =
-  'inline-flex h-8.5 items-center justify-center gap-1.5 rounded-lg bg-primary-500 px-3.5 text-xs font-semibold text-white transition hover:bg-primary-600 active:scale-[0.99] disabled:opacity-50 cursor-pointer';
-
-export const BTN_SECONDARY =
-  'inline-flex h-8.5 items-center justify-center gap-1.5 rounded-lg border border-[#e3e1db] bg-white px-3 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08] cursor-pointer';

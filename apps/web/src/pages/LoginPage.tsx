@@ -1,3 +1,4 @@
+import { Button } from '../components/ui/button';
 import { FormEvent, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
@@ -148,7 +149,7 @@ export function LoginPage() {
   return (
     <div className="grid min-h-screen grid-cols-1 bg-white text-[#191f1d] lg:grid-cols-12 dark:bg-[#0c100f] dark:text-slate-100">
       {/* Left Column: Preserved exact Login + Bảng giá thuê bot */}
-      <div className="flex flex-col justify-between px-6 py-6 sm:px-10 lg:col-span-5 lg:border-r lg:border-[#e6e4de] dark:lg:border-white/[0.08]">
+      <div className="flex flex-col justify-between px-6 py-6 sm:px-10 lg:col-span-5 lg:border-r lg:border-neutral-200 dark:lg:border-white/[0.08]">
         {/* Brand Top Bar */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -167,7 +168,7 @@ export function LoginPage() {
             type="button"
             onClick={toggleTheme}
             aria-label="Đổi giao diện sáng/tối"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#6b7571] transition hover:bg-[#f4f3ee] hover:text-[#191f1d] dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-white cursor-pointer"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#6b7571] transition hover:bg-neutral-100 hover:text-[#191f1d] dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-white cursor-pointer"
           >
             {theme === 'dark' ? (
               <Sun className="h-4 w-4" />
@@ -180,7 +181,7 @@ export function LoginPage() {
         {/* Center Main Block */}
         <div className="mx-auto my-8 w-full max-w-[390px] space-y-6">
           {/* Segmented Mode Switcher */}
-          <div className="inline-flex rounded-lg border border-[#e4e2dc] bg-[#f7f6f2] p-0.5 text-xs font-medium dark:border-white/10 dark:bg-white/[0.04]">
+          <div className="inline-flex rounded-lg border border-neutral-200 bg-neutral-50 p-0.5 text-xs font-medium dark:border-white/10 dark:bg-white/[0.04]">
             <button
               type="button"
               onClick={() => setMode('login')}
@@ -251,7 +252,7 @@ export function LoginPage() {
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     required
-                    className="h-10 w-full rounded-lg border border-[#d8d6cf] bg-white px-3 text-sm text-[#191f1d] transition placeholder:text-[#9ca39f] focus:border-[#0f766e] focus:outline-none dark:border-white/15 dark:bg-[#131917] dark:text-white dark:focus:border-[#3eb8a0]"
+                    className="h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-[#191f1d] transition placeholder:text-[#9ca39f] focus:border-[#0f766e] focus:outline-none dark:border-white/15 dark:bg-[#131917] dark:text-white dark:focus:border-[#3eb8a0]"
                   />
                 </div>
 
@@ -270,7 +271,7 @@ export function LoginPage() {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       required
-                      className="h-10 w-full rounded-lg border border-[#d8d6cf] bg-white pl-3 pr-9 text-sm text-[#191f1d] transition placeholder:text-[#9ca39f] focus:border-[#0f766e] focus:outline-none dark:border-white/15 dark:bg-[#131917] dark:text-white dark:focus:border-[#3eb8a0]"
+                      className="h-10 w-full rounded-lg border border-neutral-300 bg-white pl-3 pr-9 text-sm text-[#191f1d] transition placeholder:text-[#9ca39f] focus:border-[#0f766e] focus:outline-none dark:border-white/15 dark:bg-[#131917] dark:text-white dark:focus:border-[#3eb8a0]"
                     />
                     <button
                       type="button"
@@ -287,17 +288,16 @@ export function LoginPage() {
                   </div>
                 </div>
 
-                <button
+                <Button size="toolbar" variant="toolbarPrimary" className="w-full"
                   type="submit"
                   disabled={loading}
-                  className="h-10 w-full rounded-lg bg-[#191f1d] text-sm font-medium text-white transition hover:bg-[#0f766e] disabled:opacity-50 dark:bg-[#0f766e] dark:hover:bg-[#138c82] cursor-pointer"
                 >
                   {loading ? 'Đang đăng nhập...' : 'Tiếp tục'}
-                </button>
+                </Button>
               </form>
 
               {/* Rental Summary Strip */}
-              <div className="border-t border-[#eceae4] pt-5 dark:border-white/[0.08]">
+              <div className="border-t border-neutral-200 pt-5 dark:border-white/[0.08]">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-[#191f1d] dark:text-white">
                     Chưa có hệ thống bán hàng riêng?
@@ -317,7 +317,7 @@ export function LoginPage() {
                       key={p.name}
                       type="button"
                       onClick={() => setMode('rent')}
-                      className="rounded-lg border border-[#e6e4de] bg-[#faf9f6] p-3 text-left transition hover:border-[#0f766e]/50 dark:border-white/10 dark:bg-[#131917] cursor-pointer"
+                      className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-left transition hover:border-[#0f766e]/50 dark:border-white/10 dark:bg-[#131917] cursor-pointer"
                     >
                       <div className="text-[11px] font-medium text-[#6b7571] dark:text-slate-400">
                         {p.name}
@@ -348,7 +348,7 @@ export function LoginPage() {
                 {RENTAL_PLANS.map((plan) => (
                   <div
                     key={plan.name}
-                    className="rounded-xl border border-[#e4e2dc] bg-[#faf9f6] p-4 dark:border-white/10 dark:bg-[#131917]"
+                    className="rounded-xl border border-neutral-200 bg-neutral-50 p-4 dark:border-white/10 dark:bg-[#131917]"
                   >
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="text-sm font-semibold text-[#191f1d] dark:text-white">
@@ -383,26 +383,25 @@ export function LoginPage() {
                 </li>
               </ul>
 
-              <button
+              <Button size="toolbar" variant="toolbarPrimary" className="w-full"
                 type="button"
                 onClick={() => setMode('login')}
-                className="h-10 w-full rounded-lg bg-[#0f766e] text-sm font-medium text-white transition hover:bg-[#0c625b] cursor-pointer"
               >
                 Quay lại đăng nhập
-              </button>
+              </Button>
             </>
           )}
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[#f0eee9] pt-4 text-xs text-[#8a938f] dark:border-white/[0.06] dark:text-slate-500">
+        <div className="flex items-center justify-between border-t border-neutral-100 pt-4 text-xs text-[#8a938f] dark:border-white/[0.06] dark:text-slate-500">
           <span>© 2026 {BRAND_NAME}</span>
           <span>Không thu phí giao dịch · Hỗ trợ 24/7</span>
         </div>
       </div>
 
       {/* Right Column: Management Focus Only (no "thuê bot" wording) */}
-      <div className="hidden overflow-hidden bg-[#f2f0e9] lg:col-span-7 lg:flex lg:flex-col lg:gap-6 lg:pt-10 lg:pl-12 dark:bg-[#111715]">
+      <div className="hidden overflow-hidden bg-white lg:col-span-7 lg:flex lg:flex-col lg:gap-6 lg:pt-10 lg:pl-12 dark:bg-[#111715]">
         {/* Header Copy */}
         <div className="pr-10">
           <h2 className="font-display text-[40px] font-medium leading-[1.12] tracking-[-0.02em] text-[#191f1d] dark:text-slate-50">
@@ -419,7 +418,7 @@ export function LoginPage() {
         </div>
 
         {/* 3-Step Management Workflow */}
-        <div className="mr-10 grid grid-cols-3 gap-5 border-y border-[#dfddd6] py-4 dark:border-white/[0.08]">
+        <div className="mr-10 grid grid-cols-3 gap-5 border-y border-neutral-200 py-4 dark:border-white/[0.08]">
           {WORKFLOW_STEPS.map((s) => (
             <div key={s.num}>
               <div className="flex items-center gap-2">
@@ -452,8 +451,8 @@ export function LoginPage() {
         </div>
 
         {/* Interactive Workspace Preview Frame */}
-        <div className="mt-auto flex flex-1 flex-col overflow-hidden rounded-tl-2xl border-l border-t border-[#dcdad2] bg-white shadow-[0_20px_50px_-20px_rgba(25,31,29,0.14)] dark:border-white/10 dark:bg-[#0c100f]">
-          <div className="flex items-center justify-between border-b border-[#eceae4] bg-[#faf9f6] px-5 py-2.5 dark:border-white/[0.07] dark:bg-[#121816]">
+        <div className="mt-auto flex flex-1 flex-col overflow-hidden rounded-tl-2xl border-l border-t border-neutral-300 bg-white shadow-[0_20px_50px_-20px_rgba(25,31,29,0.14)] dark:border-white/10 dark:bg-[#0c100f]">
+          <div className="flex items-center justify-between border-b border-neutral-200 bg-neutral-50 px-5 py-2.5 dark:border-white/[0.07] dark:bg-[#121816]">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#191f1d] dark:text-white">
               <span className="h-2 w-2 rounded-full bg-[#0f766e]" />
               Shop Của Bạn
@@ -474,7 +473,7 @@ export function LoginPage() {
                   className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
                     previewTab === tab.id
                       ? 'bg-[#0f766e] text-white'
-                      : 'text-[#6b7571] hover:bg-[#eceae4] dark:text-slate-400 dark:hover:bg-white/[0.06]'
+                      : 'text-[#6b7571] hover:bg-neutral-200 dark:text-slate-400 dark:hover:bg-white/[0.06]'
                   }`}
                 >
                   {tab.label}
@@ -484,7 +483,7 @@ export function LoginPage() {
           </div>
 
           <div className="grid flex-1 grid-cols-12">
-            <div className="col-span-3 border-r border-[#eceae4] bg-[#faf9f6]/70 p-3 text-xs dark:border-white/[0.07] dark:bg-[#101513]">
+            <div className="col-span-3 border-r border-neutral-200 bg-neutral-50/70 p-3 text-xs dark:border-white/[0.07] dark:bg-[#101513]">
               <div className="space-y-1">
                 {[
                   { label: 'Tổng quan', active: previewTab === 'overview', tab: 'overview' as PreviewTab },
@@ -513,7 +512,7 @@ export function LoginPage() {
             <div className="col-span-9 flex flex-col">
               {previewTab === 'overview' && (
                 <>
-                  <div className="grid grid-cols-3 divide-x divide-[#eceae4] border-b border-[#eceae4] dark:divide-white/[0.07] dark:border-white/[0.07]">
+                  <div className="grid grid-cols-3 divide-x divide-neutral-200 border-b border-neutral-200 dark:divide-white/[0.07] dark:border-white/[0.07]">
                     <div className="px-4 py-3">
                       <div className="text-[11px] text-[#6b7571] dark:text-slate-400">
                         Doanh thu ngày
@@ -559,7 +558,7 @@ export function LoginPage() {
                     <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8a938f]">
                       Đơn phát sinh gần đây
                     </div>
-                    <div className="divide-y divide-[#f2f1ec] dark:divide-white/[0.06]">
+                    <div className="divide-y divide-neutral-100 dark:divide-white/[0.06]">
                       {SAMPLE_ROWS.map((row) => (
                         <div
                           key={row.code}
@@ -597,7 +596,7 @@ export function LoginPage() {
 
               {previewTab === 'stock' && (
                 <>
-                  <div className="grid grid-cols-4 divide-x divide-[#eceae4] border-b border-[#eceae4] text-center dark:divide-white/[0.07] dark:border-white/[0.07]">
+                  <div className="grid grid-cols-4 divide-x divide-neutral-200 border-b border-neutral-200 text-center dark:divide-white/[0.07] dark:border-white/[0.07]">
                     {[
                       { label: 'Còn lại', val: '142', cls: 'text-[#0f766e] dark:text-[#4fc5b1]' },
                       { label: 'Đang giữ', val: '3', cls: 'text-amber-600' },
@@ -614,7 +613,7 @@ export function LoginPage() {
                     <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8a938f]">
                       Danh sách kho tài khoản (che mật khẩu mặc định)
                     </div>
-                    <div className="divide-y divide-[#f2f1ec] dark:divide-white/[0.06]">
+                    <div className="divide-y divide-neutral-100 dark:divide-white/[0.06]">
                       {SAMPLE_STOCK_ROWS.map((r) => (
                         <div
                           key={r.id}
@@ -646,9 +645,9 @@ export function LoginPage() {
               )}
 
               {previewTab === 'bot' && (
-                <div className="flex flex-1 items-center justify-center bg-[#f6f7f4] p-5 dark:bg-[#0f1513]">
+                <div className="flex flex-1 items-center justify-center bg-neutral-50 p-5 dark:bg-[#0f1513]">
                   <div className="w-full max-w-sm space-y-2">
-                    <div className="rounded-xl rounded-tl-xs border border-[#e5e3dd] bg-white p-3.5 text-xs leading-relaxed text-[#191f1d] shadow-2xs dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100">
+                    <div className="rounded-xl rounded-tl-xs border border-neutral-200 bg-white p-3.5 text-xs leading-relaxed text-[#191f1d] shadow-2xs dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100">
                       🛒 Chào mừng đến với <strong>Shop Của Bạn</strong>. Vui lòng chọn danh mục
                       hoặc sản phẩm nổi bật bên dưới:
                     </div>

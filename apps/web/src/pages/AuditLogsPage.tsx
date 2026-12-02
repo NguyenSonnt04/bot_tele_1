@@ -1,3 +1,4 @@
+import { Button } from '../components/ui/button';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -38,7 +39,7 @@ function actionTone(action: string): string {
   if (action.includes('CREATE') || action.includes('CONFIRM') || action.includes('IMPORT')) {
     return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400';
   }
-  return 'bg-[#f2f1ec] text-[#55615d] dark:bg-white/[0.08] dark:text-slate-300';
+  return 'bg-neutral-100 text-[#55615d] dark:bg-white/[0.08] dark:text-slate-300';
 }
 
 export function AuditLogsPage() {
@@ -72,7 +73,7 @@ export function AuditLogsPage() {
       />
 
       <SurfaceCard className="p-3.5 flex flex-wrap items-center gap-2.5">
-        <div className="inline-flex items-center gap-0.5 rounded-lg bg-[#ecebe5] p-0.5 dark:bg-white/[0.06]">
+        <div className="inline-flex items-center gap-0.5 rounded-lg bg-neutral-200 p-0.5 dark:bg-white/[0.06]">
           {[
             { id: 'all' as const, label: 'Toàn hệ thống' },
             { id: 'current' as const, label: 'Chỉ Bot đang xem' },
@@ -132,7 +133,7 @@ export function AuditLogsPage() {
       <SurfaceCard className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
-            <thead className="border-b border-[#eceae4] bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
+            <thead className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3">Thời gian</th>
                 <th className="px-4 py-3">Người thực hiện</th>
@@ -158,7 +159,7 @@ export function AuditLogsPage() {
                 data?.items.map((log) => (
                   <tr
                     key={log.id}
-                    className="border-t border-[#f0eee9] transition hover:bg-[#faf9f6] dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
+                    className="border-t border-neutral-100 transition hover:bg-neutral-50 dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
                   >
                     <td className="px-4 py-3 text-xs text-[#64706c] whitespace-nowrap">
                       {new Date(log.createdAt).toLocaleString('vi-VN')}
@@ -197,25 +198,23 @@ export function AuditLogsPage() {
         </div>
 
         {(data?.pagination.totalPages ?? 1) > 1 && (
-          <div className="flex items-center justify-between border-t border-[#eceae4] px-4 py-3 text-xs text-[#64706c] dark:border-white/[0.07]">
+          <div className="flex items-center justify-between border-t border-neutral-200 px-4 py-3 text-xs text-[#64706c] dark:border-white/[0.07]">
             <span>
               Trang {data?.pagination.page} / {data?.pagination.totalPages}
             </span>
             <div className="space-x-1.5">
-              <button
+              <Button size="toolbar" variant="toolbarSecondary"
                 disabled={page <= 1}
                 onClick={() => setPage((p) => p - 1)}
-                className="h-7 rounded-md border border-[#e3e1db] bg-white px-2.5 text-xs font-medium disabled:opacity-40 cursor-pointer dark:border-white/10 dark:bg-white/[0.04]"
               >
                 Trước
-              </button>
-              <button
+              </Button>
+              <Button size="toolbar" variant="toolbarSecondary"
                 disabled={page >= (data?.pagination.totalPages ?? 1)}
                 onClick={() => setPage((p) => p + 1)}
-                className="h-7 rounded-md border border-[#e3e1db] bg-white px-2.5 text-xs font-medium disabled:opacity-40 cursor-pointer dark:border-white/10 dark:bg-white/[0.04]"
               >
                 Sau
-              </button>
+              </Button>
             </div>
           </div>
         )}

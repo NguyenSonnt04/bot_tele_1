@@ -1,3 +1,4 @@
+import { Button } from '../components/ui/button';
 import { FormEvent, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -11,7 +12,6 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
-  BTN_ACCENT,
   INPUT_CLS,
   NoticeBanner,
   PageHeader,
@@ -183,14 +183,14 @@ export function BroadcastPage() {
                         className={`rounded-xl border p-3 text-left transition cursor-pointer ${
                           active
                             ? 'border-primary-500 bg-primary-50/50 ring-2 ring-primary-500/15 dark:bg-primary-500/10'
-                            : 'border-[#e7e5e0] bg-[#faf9f6] hover:border-[#d5d3cc] dark:border-white/10 dark:bg-white/[0.02]'
+                            : 'border-neutral-200 bg-neutral-50 hover:border-neutral-300 dark:border-white/10 dark:bg-white/[0.02]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-bold text-[#1c2220] dark:text-white">
                             {opt.title}
                           </span>
-                          <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-primary-700 border border-[#e7e5e0] dark:border-white/10 dark:bg-white/10 dark:text-primary-300">
+                          <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-primary-700 border border-neutral-200 dark:border-white/10 dark:bg-white/10 dark:text-primary-300">
                             {opt.count}
                           </span>
                         </div>
@@ -246,7 +246,7 @@ export function BroadcastPage() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#efede8] pt-4 dark:border-white/[0.07]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-4 dark:border-white/[0.07]">
               <span className="text-xs text-[#64706c]">
                 Sẽ xếp hàng gửi tới{' '}
                 <strong className="text-[#1c2220] dark:text-white">
@@ -254,14 +254,13 @@ export function BroadcastPage() {
                 </strong>{' '}
                 khách hàng (~20 tin/giây)
               </span>
-              <button
+              <Button size="toolbar" variant="toolbarPrimary"
                 type="submit"
                 disabled={sendMutation.isPending || targetCount === 0}
-                className={BTN_ACCENT}
               >
                 <Send className="h-3.5 w-3.5" />
                 {sendMutation.isPending ? 'Đang xếp hàng...' : 'Bắt đầu gửi tin'}
-              </button>
+              </Button>
             </div>
           </form>
 
@@ -270,7 +269,7 @@ export function BroadcastPage() {
             <div className="mb-2 text-xs font-semibold text-[#64706c] dark:text-slate-400">
               Xem trước tin Broadcast trên Telegram
             </div>
-            <div className="overflow-hidden rounded-[22px] border border-[#dcdad3] bg-white shadow-[0_14px_38px_-14px_rgba(20,36,28,0.16)] dark:border-white/10 dark:bg-[#17212b]">
+            <div className="overflow-hidden rounded-[22px] border border-neutral-300 bg-white shadow-[0_14px_38px_-14px_rgba(20,36,28,0.16)] dark:border-white/10 dark:bg-[#17212b]">
               <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] bg-white/95 px-3.5 py-2.5 dark:border-white/[0.06] dark:bg-[#17212b]">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <ChevronLeft className="h-4.5 w-4.5 shrink-0 text-[#6e7b76]" />
@@ -331,12 +330,12 @@ export function BroadcastPage() {
 
       {/* Campaign History */}
       <SurfaceCard className="overflow-hidden">
-        <div className="border-b border-[#eceae4] bg-[#faf9f6] px-4 py-3 text-xs font-bold text-[#1c2220] dark:border-white/[0.07] dark:bg-white/[0.02] dark:text-white">
+        <div className="border-b border-neutral-200 bg-neutral-50 px-4 py-3 text-xs font-bold text-[#1c2220] dark:border-white/[0.07] dark:bg-white/[0.02] dark:text-white">
           Lịch sử chiến dịch gửi tin gần đây (tự cập nhật tiến độ)
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left">
-            <thead className="border-b border-[#eceae4] bg-[#faf9f6]/60 text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.02] dark:text-slate-400">
+            <thead className="border-b border-neutral-200 bg-neutral-50/60 text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.02] dark:text-slate-400">
               <tr>
                 <th className="px-4 py-2.5">Mã đợt</th>
                 <th className="px-4 py-2.5">Nội dung</th>
@@ -362,7 +361,7 @@ export function BroadcastPage() {
                 data?.campaigns.map((c) => (
                   <tr
                     key={c.batchId}
-                    className="border-t border-[#f0eee9] hover:bg-[#faf9f6] dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
+                    className="border-t border-neutral-100 hover:bg-neutral-50 dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
                   >
                     <td className="px-4 py-3 font-mono text-xs font-semibold text-[#1c2220] dark:text-white whitespace-nowrap">
                       {c.batchId}

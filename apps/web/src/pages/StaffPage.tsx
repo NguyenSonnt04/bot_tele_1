@@ -1,3 +1,4 @@
+import { Button } from '../components/ui/button';
 import { FormEvent, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -12,7 +13,6 @@ import {
 import { AdminRole } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import {
-  BTN_PRIMARY,
   INPUT_CLS,
   Modal,
   NoticeBanner,
@@ -218,10 +218,10 @@ export function StaffPage() {
         title="Nhân sự & Phân quyền"
         subtitle="Tạo tài khoản nhân viên hoặc đối tác thuê bot, giới hạn quyền truy cập độc lập theo từng bot_id."
         actions={
-          <button type="button" onClick={openCreate} className={BTN_PRIMARY}>
+          <Button size="toolbar" variant="toolbarPrimary" type="button" onClick={openCreate}>
             <Plus className="h-3.5 w-3.5" />
             Thêm tài khoản
-          </button>
+          </Button>
         }
       />
 
@@ -270,7 +270,7 @@ export function StaffPage() {
       <SurfaceCard className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
-            <thead className="border-b border-[#eceae4] bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
+            <thead className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3">Tài khoản</th>
                 <th className="px-4 py-3">Vai trò hệ thống</th>
@@ -297,7 +297,7 @@ export function StaffPage() {
                 staff.map((item) => (
                   <tr
                     key={item.id}
-                    className="border-t border-[#f0eee9] transition hover:bg-[#faf9f6] dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
+                    className="border-t border-neutral-100 transition hover:bg-neutral-50 dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
                   >
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2.5">
@@ -321,7 +321,7 @@ export function StaffPage() {
                           SuperAdmin
                         </span>
                       ) : (
-                        <span className="inline-flex rounded-full bg-[#f2f1ec] px-2.5 py-0.5 text-[11px] font-medium text-[#64706c] dark:bg-white/[0.07] dark:text-slate-300">
+                        <span className="inline-flex rounded-full bg-neutral-100 px-2.5 py-0.5 text-[11px] font-medium text-[#64706c] dark:bg-white/[0.07] dark:text-slate-300">
                           Theo từng Bot
                         </span>
                       )}
@@ -360,14 +360,13 @@ export function StaffPage() {
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
-                        <button
+                        <Button size="toolbar" variant="toolbarSecondary"
                           type="button"
                           onClick={() => openEdit(item)}
-                          className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
                         >
                           <Pencil className="h-3 w-3" />
                           Phân quyền
-                        </button>
+                        </Button>
                         <button
                           type="button"
                           onClick={() => {
@@ -412,25 +411,23 @@ export function StaffPage() {
               Mật khẩu được băm an toàn bằng bcrypt
             </span>
             <div className="flex items-center gap-2">
-              <button
+              <Button size="toolbar" variant="toolbarSecondary"
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="inline-flex h-8.5 items-center rounded-lg border border-[#e3e1db] bg-white px-3.5 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
               >
                 Huỷ
-              </button>
-              <button
+              </Button>
+              <Button size="toolbar" variant="toolbarPrimary"
                 type="submit"
                 form="staff-modal-form"
                 disabled={saveMutation.isPending}
-                className="inline-flex h-8.5 items-center rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
               >
                 {saveMutation.isPending
                   ? 'Đang lưu...'
                   : editing
                     ? 'Lưu thay đổi'
                     : 'Tạo tài khoản'}
-              </button>
+              </Button>
             </div>
           </>
         }
@@ -489,7 +486,7 @@ export function StaffPage() {
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-[#ebe9e3] bg-[#faf9f6] px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
               <div>
                 <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                   Quyền SuperAdmin
@@ -504,7 +501,7 @@ export function StaffPage() {
               />
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-[#ebe9e3] bg-[#faf9f6] px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
               <div>
                 <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                   Trạng thái hoạt động
@@ -525,7 +522,7 @@ export function StaffPage() {
               <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 Phân quyền theo từng Bot
               </div>
-              <div className="max-h-56 divide-y divide-[#efede8] overflow-y-auto rounded-xl border border-[#e7e5e0] dark:divide-white/[0.06] dark:border-white/10">
+              <div className="max-h-56 divide-y divide-neutral-100 overflow-y-auto rounded-xl border border-neutral-200 dark:divide-white/[0.06] dark:border-white/10">
                 {bots.length === 0 ? (
                   <div className="p-4 text-center text-xs text-[#8b9490]">
                     Chưa có Bot nào để gán quyền.
