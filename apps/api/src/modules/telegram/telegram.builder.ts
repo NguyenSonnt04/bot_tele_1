@@ -1,4 +1,6 @@
-import { Bot, Context, InlineKeyboard, InputFile } from 'grammy';
+import { Bot, Context, GrammyError, InlineKeyboard, InputFile } from 'grammy';
+import { localBannerPath } from '../categories/category-banner';
+import { communityFields, joinPrompt, qualifyReferral, rememberStart } from './community';
 import {
   AccountStatus,
   OrderStatus,
@@ -7,7 +9,7 @@ import {
   TicketSenderType,
   TicketStatus,
 } from '@prisma/client';
-import { BotUiConfig, formatVnd, mergeBotUiConfig } from '@bot/shared';
+import { BotUiConfig, categoryHeaderParts, formatVnd, mergeBotUiConfig, productDetailParts, readProductSettings } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { OrdersService } from '../orders/orders.service';
@@ -65,6 +67,18 @@ function escapeHtml(text: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+function addCategoryButton(kb: InlineKeyboard, category: { id: bigint; name: string; iconEmoji: string | null }) {
+  const icon = category.iconEmoji;
+  const custom = icon?.match(/^\{\{(\d{1,20})\}\}$/);
+  const label = icon && !custom ? `${icon} ${category.name}` : category.name;
+  kb.text(label.slice(0, 32), `cat:${category.id}`);
+  if (custom) kb.icon(custom[1]);
+}
+
+function categoryHtml(text: string) {
+  return escapeHtml(text).replace(/\{\{(\d{1,20})\}\}/g, '<tg-emoji emoji-id="$1">📁</tg-emoji>');
 }
 
 export function createShopBot(
@@ -155,7 +169,10 @@ export function createShopBot(
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       }),
       deps.prisma.product.findMany({
-        where: { botId, isFeatured: true, isActive: true, isArchived: false },
+        where: {
+          botId, isActive: true, isArchived: false,
+          OR: [{ categoryId: null }, { isFeatured: true, category: { isActive: true } }],
+        },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       }),
     ]);
@@ -165,30 +182,15 @@ export function createShopBot(
     // Categories grid using configured column count (1, 2 or 3)
     for (const row of chunkArray(categories, ui.mainMenuColumns)) {
       for (const cat of row) {
-        const label = `${cat.iconEmoji ? `${cat.iconEmoji} ` : ''}${cat.name}`.slice(
-          0,
-          32,
-        );
-        kb.text(label, `cat:${cat.id}`);
+        addCategoryButton(kb, cat);
       }
       kb.row();
     }
 
-    // Featured products (★), 1 row each (if enabled)
-    if (ui.showFeaturedOnMain) {
-      for (const prod of featured) {
-        if (
-          ui.hideOutOfStock &&
-          prod.stockMode === StockMode.ACCOUNT_POOL &&
-          prod.availableCount <= 0
-        ) {
-          continue;
-        }
-        kb.text(
-          formatProductBtn(ui, prod, ui.featuredPrefix),
-          `prod:${prod.id}`,
-        ).row();
-      }
+    for (const prod of featured) {
+      if (prod.categoryId !== null && !ui.showFeaturedOnMain) continue;
+      if (ui.hideOutOfStock && prod.stockMode === StockMode.ACCOUNT_POOL && prod.availableCount <= 0) continue;
+      kb.text(formatProductBtn(ui, prod, prod.isFeatured ? ui.featuredPrefix : ''), `prod:${prod.id}`).row();
     }
 
     // Quick actions row 1 (Orders / Warranty)
@@ -197,6 +199,11 @@ export function createShopBot(
       if (ui.showWarrantyBtn) kb.text(ui.warrantyBtnLabel, 'tickets:help');
       kb.row();
     }
+
+    const community = await deps.prisma.bot.findUniqueOrThrow({ where: { id: botId }, select: communityFields });
+    if (community.enableReferrals && ui.showReferralBtn) kb.text(ui.referralBtnLabel, 'referral:share');
+    if (community.channelUrl && ui.showChannelBtn) kb.url(ui.channelBtnLabel, community.channelUrl);
+    kb.row();
 
     // Custom quick URL buttons (2 per row)
     const validCustom = ui.customQuickButtons.filter(
@@ -258,11 +265,7 @@ export function createShopBot(
     const kb = new InlineKeyboard();
     for (const row of chunkArray(subCategories, ui.subCategoryColumns)) {
       for (const sub of row) {
-        const label = `${sub.iconEmoji ? `${sub.iconEmoji} ` : ''}${sub.name}`.slice(
-          0,
-          32,
-        );
-        kb.text(label, `cat:${sub.id}`);
+        addCategoryButton(kb, sub);
       }
       kb.row();
     }
@@ -277,31 +280,48 @@ export function createShopBot(
     if (ui.showRefreshBtn) kb.text(ui.refreshBtnLabel, `cat:${category.id}`);
     kb.text(ui.homeBtnLabel, 'menu:home');
 
-    const iconStr = category.iconEmoji ? `${category.iconEmoji} ` : '';
-    const headerRendered = ui.categoryHeaderTemplate
-      .replace(/\{\{icon\}\}/g, iconStr)
-      .replace(/\{\{name\}\}/g, category.name);
-    const bodyText =
-      products.length === 0 && subCategories.length === 0
-        ? `${escapeHtml(headerRendered)}\n\n${escapeHtml(ui.emptyCategoryText)}`
-        : escapeHtml(headerRendered);
+    const headerRendered = categoryHeaderParts(ui.categoryHeaderTemplate, category.name, category.iconEmoji)
+      .map(part => part.bold ? `<b>${categoryHtml(part.text)}</b>` : categoryHtml(part.text)).join('');
+    const description = ctx.from?.language_code?.toLowerCase().startsWith('en')
+      ? category.descriptionEn || category.description
+      : category.description || category.descriptionEn;
+    const bodyText = [
+      headerRendered,
+      description && categoryHtml(description),
+      !products.length && !subCategories.length && escapeHtml(ui.emptyCategoryText),
+    ].filter(Boolean).join('\n\n');
+    if (category.imageUrl) {
+      const local = localBannerPath(category.imageUrl);
+      const media = local ? new InputFile(local) : category.imageUrl;
+      const shortCaption = bodyText.length <= 1024;
+      const options = shortCaption ? { caption: bodyText, parse_mode: 'HTML' as const, reply_markup: kb } : {};
+      try {
+        if (/\.gif(?:$|[?#])/i.test(category.imageUrl)) await ctx.replyWithAnimation(media, options);
+        else await ctx.replyWithPhoto(media, options);
+      } catch (err) {
+        if (!(err instanceof GrammyError && err.error_code === 400) && (err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+        return safeEditOrReply(ctx, bodyText, kb);
+      }
+      if (!shortCaption) await ctx.reply(bodyText, { parse_mode: 'HTML', reply_markup: kb });
+      if (ctx.callbackQuery) {
+        await ctx.answerCallbackQuery().catch(() => undefined);
+        await ctx.editMessageReplyMarkup().catch(() => undefined);
+      }
+      return;
+    }
     await safeEditOrReply(ctx, bodyText, kb);
   };
 
-  const renderProduct = async (ctx: Context, productId: bigint) => {
+  const renderProduct = async (ctx: Context, productId: bigint, chooseQuantity = false) => {
     const [ui, prod] = await Promise.all([
       getBotConfig(),
       deps.prisma.product.findFirst({
         where: { id: productId, botId, isActive: true, isArchived: false },
-        include: { category: true },
       }),
     ]);
 
     if (!prod) {
-      await ctx.answerCallbackQuery({
-        text: 'Sản phẩm hiện tạm ngưng giao dịch',
-        show_alert: true,
-      });
+      await ctx.reply('Sản phẩm hiện tạm ngưng giao dịch.');
       return renderMainMenu(ctx, true);
     }
 
@@ -319,19 +339,8 @@ export function createShopBot(
         ? `${prod.warrantyHours} giờ`
         : 'Bao đăng nhập lần đầu';
 
-    const detailRendered = ui.productDetailTemplate
-      .replace(/\{\{name\}\}/g, prod.name)
-      .replace(/\{\{price\}\}/g, formatVnd(prod.priceVnd))
-      .replace(/\{\{stock\}\}/g, stockText)
-      .replace(/\{\{warranty\}\}/g, warrantyText)
-      .replace(/\{\{description\}\}/g, prod.description ?? '')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
-
     const kb = new InlineKeyboard();
-    if (isOutOfStock) {
-      kb.text(ui.restockButtonLabel, `restock:${prod.id}`).row();
-    } else {
+    if (chooseQuantity && !isOutOfStock) {
       const maxQty =
         prod.stockMode === StockMode.INFINITE
           ? Math.min(5, prod.maxQuantityPerOrder)
@@ -341,19 +350,85 @@ export function createShopBot(
         kb.text(`${ui.buyButtonPrefix} ${q}`.trim(), `buy:${prod.id}:${q}`);
       }
       kb.row();
+      kb.text(ui.backCategoryLabel, `prod:${prod.id}`);
+      return safeEditOrReply(ctx, `<b>${escapeHtml(prod.name)}</b>\nChọn số lượng muốn mua:`, kb);
     }
 
-    kb.text(ui.backCategoryLabel, `cat:${prod.categoryId}`);
-    if (ui.showRefreshBtn) kb.text(ui.refreshBtnLabel, `prod:${prod.id}`);
-    kb.text(ui.homeBtnLabel, 'menu:home');
+    const settings = readProductSettings(prod.settingsJson);
+    let sold = settings.displaySold ?? prod.soldCount;
+    if (settings.displaySold === null && prod.stockMode === StockMode.INFINITE && ui.productDetailTemplate.includes('{{sold}}')) {
+      const delivered = await deps.prisma.order.aggregate({
+        where: { botId, productId, status: OrderStatus.DELIVERED }, _sum: { quantity: true },
+      });
+      sold = delivered._sum.quantity ?? 0;
+    }
+    const parts = productDetailParts(ui.productDetailTemplate, {
+      emoji: settings.emoji || '🛍️', name: prod.name, description: prod.description ?? '',
+      price: formatVnd(prod.priceVnd), stock: stockText, warranty: warrantyText,
+      remaining: prod.stockMode === StockMode.INFINITE ? '∞' : `${prod.availableCount.toLocaleString('vi-VN')} sản phẩm`,
+      sold: sold.toLocaleString('vi-VN'),
+    });
+    const html = parts.map(part => {
+      const text = escapeHtml(part.text).replace(/\{\{(\d{1,20})\}\}/g, '<tg-emoji emoji-id="$1">🛍️</tg-emoji>');
+      return part.bold ? `<b>${text}</b>` : text;
+    }).join('');
 
-    await safeEditOrReply(ctx, escapeHtml(detailRendered), kb);
+    if (isOutOfStock) kb.text(ui.restockButtonLabel, `restock:${prod.id}`).row();
+    else kb.text(ui.buyButtonPrefix === 'Mua' ? '💳 Mua ngay' : ui.buyButtonPrefix || '💳 Mua ngay', `qty:${prod.id}`).row();
+    if (prod.categoryId !== null) kb.text(ui.backCategoryLabel === 'Quay lại' ? '⬅️ Quay lại' : ui.backCategoryLabel, `cat:${prod.categoryId}`);
+    kb.text(ui.homeBtnLabel === 'Menu chính' ? '🏠 Menu chính' : ui.homeBtnLabel, 'menu:home');
+    await safeEditOrReply(ctx, html, kb);
   };
 
-  bot.command('start', async (ctx) => {
-    await upsertUser(ctx);
-    await renderMainMenu(ctx);
+  const shareInvitation = async (ctx: Context) => {
+    const settings = await deps.prisma.bot.findUniqueOrThrow({ where: { id: botId }, select: communityFields });
+    if (!settings.enableReferrals) return renderMainMenu(ctx);
+    const user = await upsertUser(ctx);
+    if (!user) return;
+    const products = await deps.prisma.product.findMany({ where: {
+      botId, isActive: true, isArchived: false,
+      id: { in: [settings.inviterProductId!, settings.newcomerProductId!] },
+    } });
+    const inviter = products.find(p => p.id === settings.inviterProductId);
+    const newcomer = products.find(p => p.id === settings.newcomerProductId);
+    if (!inviter || !newcomer) return safeEditOrReply(ctx, 'Shop đang cập nhật quà mời bạn.', new InlineKeyboard().text('Menu chính', 'menu:home'));
+    const link = `https://t.me/${ctx.me.username}?start=ref_${user.id}`;
+    const message = `🎁 Mời bạn nhận quà\n\nBạn nhận: ${settings.inviterQuantity} × ${escapeHtml(inviter.name)}\nBạn mới nhận: ${settings.newcomerQuantity} × ${escapeHtml(newcomer.name)}\n\nLink mời của bạn:\n${link}`;
+    await safeEditOrReply(ctx, message, new InlineKeyboard().url('Chia sẻ link mời', 'https://t.me/share/url?url=' + encodeURIComponent(link)).row().text('Menu chính', 'menu:home'));
+  };
+
+  const enter = async (ctx: Context) => {
+    const user = await upsertUser(ctx);
+    if (!user) return;
+    await deps.prisma.botUser.update({ where: { id: user.id }, data: { needsStart: false, pendingTarget: null } });
+    if (await qualifyReferral(deps.prisma, botId, user.id)) await ctx.reply('🎁 Đã ghi nhận lượt mời. Shop sẽ gửi quà cho hai bạn khi kho có đủ hàng.');
+    if (user.pendingTarget?.startsWith('product_')) return renderProduct(ctx, BigInt(user.pendingTarget.slice(8)));
+    if (user.pendingTarget === 'invite') return shareInvitation(ctx);
+    return renderMainMenu(ctx);
+  };
+
+  bot.use(async (ctx, next) => {
+    if (!ctx.from || ctx.chat?.type !== 'private') return;
+    const settings = await deps.prisma.bot.findUniqueOrThrow({ where: { id: botId }, select: communityFields });
+    const start = ctx.hasCommand('start');
+    const action = ctx.callbackQuery?.data;
+    const user = start
+      ? await rememberStart(deps.prisma, botId, ctx, String(ctx.match ?? ''), settings)
+      : settings.requireMembership ? await upsertUser(ctx) : null;
+    if (settings.requireMembership && user) {
+      if (!await joinPrompt(ctx, settings)) {
+        await deps.prisma.botUser.update({ where: { id: user.id }, data: { needsStart: true } });
+        return;
+      }
+      if ((user.needsStart || action === 'channel:check') && action !== 'channel:begin') {
+        return safeEditOrReply(ctx, '✅ Đã xác nhận thành viên. Bấm Bắt đầu để vào shop.', new InlineKeyboard().text('▶️ Bắt đầu', 'channel:begin'));
+      }
+    }
+    if (start || action === 'channel:check' || action === 'channel:begin') return enter(ctx);
+    return next();
   });
+
+  bot.callbackQuery('referral:share', shareInvitation);
 
   bot.callbackQuery('menu:home', async (ctx) => {
     await upsertUser(ctx);
@@ -365,7 +440,7 @@ export function createShopBot(
     await renderMainMenu(ctx, true);
   });
 
-  bot.callbackQuery(/^cat:(\d+)$/, async (ctx) => {
+  bot.callbackQuery(/^cat:(\d+)(?::(\d+))?$/, async (ctx) => {
     await upsertUser(ctx);
     await renderCategory(ctx, BigInt(ctx.match[1]));
   });
@@ -373,6 +448,10 @@ export function createShopBot(
   bot.callbackQuery(/^prod:(\d+)$/, async (ctx) => {
     await upsertUser(ctx);
     await renderProduct(ctx, BigInt(ctx.match[1]));
+  });
+
+  bot.callbackQuery(/^qty:(\d+)$/, async (ctx) => {
+    await renderProduct(ctx, BigInt(ctx.match[1]), true);
   });
 
   bot.callbackQuery(/^restock:(\d+)$/, async (ctx) => {
