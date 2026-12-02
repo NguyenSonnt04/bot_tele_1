@@ -13,8 +13,6 @@ import {
 import { OrderStatus, formatVnd } from '@bot/shared';
 import { apiDownloadCsv, apiFetch } from '../lib/api';
 import {
-  BTN_PRIMARY,
-  BTN_SECONDARY,
   INPUT_CLS,
   Modal,
   NoticeBanner,
@@ -22,6 +20,7 @@ import {
   SELECT_CLS,
   SurfaceCard,
 } from '../components/ui';
+import { Button } from '../components/ui/button';
 
 interface OrderListItem {
   id: number;
@@ -100,7 +99,7 @@ export function OrdersPage() {
   const qc = useQueryClient();
 
   const [statusFilter, setStatusFilter] = useState(initialStatus);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(() => searchParams.get('search') ?? '');
   const [showTestModal, setShowTestModal] = useState(false);
   const [detailOrderId, setDetailOrderId] = useState<number | null>(null);
   const [testUserId, setTestUserId] = useState('');
@@ -222,7 +221,7 @@ export function OrdersPage() {
         subtitle="Chế độ trước cổng thanh toán: bấm «Xác nhận thu tiền» để test nhả tài khoản tự động."
         actions={
           <>
-            <button
+            <Button
               type="button"
               onClick={() => {
                 const qs = new URLSearchParams({ bot_id: botId });
@@ -237,18 +236,21 @@ export function OrdersPage() {
                   }),
                 );
               }}
-              className={BTN_SECONDARY}
+              size="toolbar"
+              variant="toolbarSecondary"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="size-3.5" />
               Xuất CSV
-            </button>
-            <button
+            </Button>
+            <Button
+              type="button"
               onClick={() => setShowTestModal((v) => !v)}
-              className={BTN_PRIMARY}
+              size="toolbar"
+              variant="toolbarPrimary"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="size-3.5" />
               Tạo đơn test giữ kho
-            </button>
+            </Button>
           </>
         }
       />
@@ -274,21 +276,19 @@ export function OrdersPage() {
               Tự nhả kho sau 15 phút nếu chưa xác nhận
             </span>
             <div className="flex items-center gap-2">
-              <button
+              <Button size="toolbar" variant="toolbarSecondary"
                 type="button"
                 onClick={() => setShowTestModal(false)}
-                className="inline-flex h-8.5 items-center rounded-lg border border-[#e3e1db] bg-white px-3.5 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
               >
                 Huỷ
-              </button>
-              <button
+              </Button>
+              <Button size="toolbar" variant="toolbarPrimary"
                 type="submit"
                 form="test-order-modal-form"
                 disabled={createTestMutation.isPending}
-                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white transition hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
               >
                 Khoá kho & Tạo đơn
-              </button>
+              </Button>
             </div>
           </>
         }
@@ -378,7 +378,7 @@ export function OrdersPage() {
       <SurfaceCard className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
-            <thead className="border-b border-[#eceae4] bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
+            <thead className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3">Mã đơn</th>
                 <th className="px-4 py-3">Khách hàng</th>
@@ -408,7 +408,7 @@ export function OrdersPage() {
                   return (
                     <tr
                       key={o.id}
-                      className="border-t border-[#f0eee9] transition hover:bg-[#faf9f6] dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
+                      className="border-t border-neutral-100 transition hover:bg-neutral-50 dark:border-white/[0.06] dark:hover:bg-white/[0.02]"
                     >
                       <td className="px-4 py-3 font-mono text-xs font-semibold text-[#1c2220] dark:text-white">
                         {o.orderCode}
@@ -439,30 +439,27 @@ export function OrdersPage() {
                         {new Date(o.createdAt).toLocaleString('vi-VN')}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
-                        <button
+                        <Button size="toolbar" variant="toolbarSecondary"
                           type="button"
                           onClick={() => setDetailOrderId(o.id)}
-                          className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
                         >
                           <Eye className="h-3 w-3" />
                           Chi tiết
-                        </button>
+                        </Button>
                         {o.status === 'PENDING_PAYMENT' && (
                           <>
-                            <button
+                            <Button size="toolbar" variant="toolbarPrimary"
                               onClick={() => confirmMutation.mutate(o.id)}
-                              className="inline-flex h-7 items-center gap-1 rounded-md bg-primary-500 px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
                             >
                               <CheckCircle2 className="h-3 w-3" />
                               Xác nhận thu tiền
-                            </button>
-                            <button
+                            </Button>
+                            <Button size="toolbar" variant="toolbarSecondary"
                               onClick={() => cancelMutation.mutate(o.id)}
-                              className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e3e1db] bg-white px-2.5 text-[11.5px] font-medium text-[#64706c] transition hover:bg-[#f4f3ee] hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
                             >
                               <XCircle className="h-3 w-3" />
                               Huỷ
-                            </button>
+                            </Button>
                           </>
                         )}
                       </td>
@@ -492,13 +489,12 @@ export function OrdersPage() {
             <span className="text-[11px] text-[#8b9490]">
               Xem rõ tài khoản gốc tại mục Kho acc của sản phẩm (có ghi Audit log)
             </span>
-            <button
+            <Button size="toolbar" variant="toolbarSecondary"
               type="button"
               onClick={() => setDetailOrderId(null)}
-              className={BTN_SECONDARY}
             >
               Đóng
-            </button>
+            </Button>
           </>
         }
       >
@@ -509,7 +505,7 @@ export function OrdersPage() {
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-lg border border-[#ebe9e3] bg-[#faf9f6] p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
+              <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
                 <div className="text-[10.5px] text-[#8b9490]">Trạng thái</div>
                 <div className="mt-1">
                   <span
@@ -519,13 +515,13 @@ export function OrdersPage() {
                   </span>
                 </div>
               </div>
-              <div className="rounded-lg border border-[#ebe9e3] bg-[#faf9f6] p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
+              <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
                 <div className="text-[10.5px] text-[#8b9490]">Tổng tiền</div>
                 <div className="mt-1 text-sm font-bold text-[#1c2220] dark:text-white">
                   {formatVnd(orderDetail.totalVnd)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#ebe9e3] bg-[#faf9f6] p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
+              <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
                 <div className="text-[10.5px] text-[#8b9490]">Khách hàng</div>
                 <div className="mt-1 truncate text-xs font-semibold text-[#1c2220] dark:text-white">
                   {orderDetail.botUser.username
@@ -533,7 +529,7 @@ export function OrdersPage() {
                     : orderDetail.botUser.firstName ?? 'Khách'}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#ebe9e3] bg-[#faf9f6] p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
+              <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
                 <div className="text-[10.5px] text-[#8b9490]">Phương thức</div>
                 <div className="mt-1 font-mono text-xs font-semibold text-[#1c2220] dark:text-white">
                   {orderDetail.paymentMethod}
@@ -541,7 +537,7 @@ export function OrdersPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#ebe9e3] bg-[#faf9f6] p-3.5 text-xs space-y-1 dark:border-white/[0.07] dark:bg-white/[0.02]">
+            <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 text-xs space-y-1 dark:border-white/[0.07] dark:bg-white/[0.02]">
               <div className="font-semibold text-[#1c2220] dark:text-white">
                 {orderDetail.productSnapshotJson?.name ?? orderDetail.product.name} ×{' '}
                 {orderDetail.quantity}
@@ -560,11 +556,11 @@ export function OrdersPage() {
                 Tài khoản gắn với đơn ({orderDetail.accounts.length})
               </div>
               {orderDetail.accounts.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[#e3e1db] p-4 text-center text-xs text-[#8b9490] dark:border-white/10">
+                <div className="rounded-lg border border-dashed border-neutral-200 p-4 text-center text-xs text-[#8b9490] dark:border-white/10">
                   Không có dòng tài khoản gắn với đơn này.
                 </div>
               ) : (
-                <div className="max-h-52 divide-y divide-[#efede8] overflow-y-auto rounded-xl border border-[#e7e5e0] dark:divide-white/[0.06] dark:border-white/10">
+                <div className="max-h-52 divide-y divide-neutral-100 overflow-y-auto rounded-xl border border-neutral-200 dark:divide-white/[0.06] dark:border-white/10">
                   {orderDetail.accounts.map((acc) => (
                     <div
                       key={acc.id}
@@ -573,7 +569,7 @@ export function OrdersPage() {
                       <span className="font-mono text-[#1c2220] dark:text-slate-200">
                         #{acc.id} · {acc.maskedCredential}
                       </span>
-                      <span className="rounded-full bg-[#f2f1ec] px-2 py-0.5 text-[10.5px] font-semibold text-[#55615d] dark:bg-white/[0.08] dark:text-slate-300">
+                      <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[10.5px] font-semibold text-[#55615d] dark:bg-white/[0.08] dark:text-slate-300">
                         {acc.status}
                       </span>
                     </div>

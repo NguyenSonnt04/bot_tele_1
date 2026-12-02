@@ -1,0 +1,82 @@
+import { QueryClient } from '@tanstack/react-query';
+
+const CACHE_KEY = 'botdesk_rq_snap_v1';
+const PERSISTED_ROOT_KEYS = new Set([
+  'auth-me',
+  'bots',
+  'account-subscription',
+  'account-profile',
+  'dashboard',
+  'categories',
+  'products',
+  'orders',
+  'users',
+  'tickets',
+]);
+
+interface CachedEntry {
+  queryKey: unknown[];
+  data: unknown;
+}
+
+export function clearQuerySessionCache() {
+  try {
+    sessionStorage.removeItem(CACHE_KEY);
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
+
+export function hydrateQueryClientFromSession(queryClient: QueryClient) {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY);
+    if (!raw) return;
+    const entries = JSON.parse(raw) as CachedEntry[];
+    if (!Array.isArray(entries)) return;
+
+    for (const entry of entries) {
+      if (!Array.isArray(entry.queryKey) || entry.data === undefined) continue;
+      // updatedAt: 1 keeps UI rendered immediately with zero flicker while triggering
+      // a silent background refresh to fetch the latest server data.
+      queryClient.setQueryData(entry.queryKey, entry.data, { updatedAt: 1 });
+    }
+  } catch {
+    clearQuerySessionCache();
+  }
+}
+
+export function attachQuerySessionPersistence(queryClient: QueryClient) {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const flush = () => {
+    timer = null;
+    try {
+      const queries = queryClient.getQueryCache().getAll();
+      const snapshot: CachedEntry[] = [];
+      for (const q of queries) {
+        const rootKey = q.queryKey[0];
+        if (
+          typeof rootKey === 'string' &&
+          PERSISTED_ROOT_KEYS.has(rootKey) &&
+          q.state.status === 'success' &&
+          q.state.data !== undefined
+        ) {
+          snapshot.push({
+            queryKey: q.queryKey as unknown[],
+            data: q.state.data,
+          });
+        }
+      }
+      sessionStorage.setItem(CACHE_KEY, JSON.stringify(snapshot.slice(0, 24)));
+    } catch {
+      // ignore serialization or quota errors
+    }
+  };
+
+  return queryClient.getQueryCache().subscribe((event) => {
+    if (event.type === 'updated' && event.action.type === 'success') {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(flush, 120);
+    }
+  });
+}

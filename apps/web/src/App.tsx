@@ -9,6 +9,11 @@ import {
   isTokenExpired,
   parseJwtExpMs,
 } from './lib/api';
+import {
+  attachQuerySessionPersistence,
+  clearQuerySessionCache,
+  hydrateQueryClientFromSession,
+} from './lib/queryCache';
 import { AdminLayout } from './components/AdminLayout';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -21,21 +26,37 @@ import { OrdersPage } from './pages/OrdersPage';
 import { UsersPage } from './pages/UsersPage';
 import { TicketsPage } from './pages/TicketsPage';
 import { StaffPage } from './pages/StaffPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { BroadcastPage } from './pages/BroadcastPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
+import { AccountSubscriptionPage } from './pages/AccountSubscriptionPage';
+import { AccountActivityPage } from './pages/AccountActivityPage';
+import { AccountProfilePage } from './pages/AccountProfilePage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { retry: 1, refetchOnWindowFocus: false },
+    queries: {
+      retry: 1,
+      refetchOnWindowFocus: false,
+      staleTime: 15_000,
+    },
   },
 });
+
+if (getAuthToken()) {
+  hydrateQueryClientFromSession(queryClient);
+}
+attachQuerySessionPersistence(queryClient);
 
 function ProtectedRoutes() {
   const hadRawToken = hasRawStoredToken();
   const token = getAuthToken();
 
   useEffect(() => {
-    const onLogout = () => queryClient.clear();
+    const onLogout = () => {
+      clearQuerySessionCache();
+      queryClient.clear();
+    };
     window.addEventListener(AUTH_LOGOUT_EVENT, onLogout);
     return () => window.removeEventListener(AUTH_LOGOUT_EVENT, onLogout);
   }, []);
@@ -106,7 +127,24 @@ function ProtectedRoutes() {
         <Route path="/admin/tickets" element={<TicketsPage />} />
         <Route path="/admin/broadcast" element={<BroadcastPage />} />
         <Route path="/admin/staff" element={<StaffPage />} />
+        <Route path="/admin/settings" element={<SettingsPage />} />
         <Route path="/admin/audit" element={<AuditLogsPage />} />
+        <Route
+          path="/admin/account/subscription"
+          element={<AccountSubscriptionPage />}
+        />
+        <Route
+          path="/admin/account/activity"
+          element={<AccountActivityPage />}
+        />
+        <Route
+          path="/admin/account/profile"
+          element={<AccountProfilePage />}
+        />
+        <Route
+          path="/admin/account"
+          element={<Navigate to="/admin/account/profile" replace />}
+        />
         <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
       </Routes>
     </AdminLayout>

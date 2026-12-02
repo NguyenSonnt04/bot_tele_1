@@ -1,97 +1,84 @@
 import { FormEvent, ReactNode, useEffect, useState } from 'react';
 import {
   Link,
+  matchPath,
   useLocation,
   useNavigate,
   useSearchParams,
 } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsFetching, useQuery } from '@tanstack/react-query';
 import {
-  Bell,
   ChevronDown,
-  CreditCard,
-  FolderTree,
-  History,
+  CircleUserRound,
   Layers,
   LayoutDashboard,
-  LifeBuoy,
   LogOut,
-  Megaphone,
   Menu,
-  Moon,
-  Package,
-  Palette,
   Search,
   Send,
+  Settings,
   ShoppingCart,
-  Sun,
   UserCog,
   Users,
   X,
 } from 'lucide-react';
-import { apiFetch, setAuthToken } from '../lib/api';
-import { useTheme } from '../lib/theme';
+import { apiFetch, forceLogout } from '../lib/api';
+import { Button } from './ui/button';
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from './ui/dialog';
+import { SettingsContent } from '../pages/SettingsPage';
+import { NotificationBell } from './NotificationBell';
+import { BotSwitcher } from './BotSwitcher';
 
 export interface BotItem {
   id: number;
   name: string;
   username: string | null;
   isActive: boolean;
+  pollingRunning?: boolean;
 }
 
-interface NavGroup {
-  label: string;
-  items: {
-    label: string;
-    to: string;
-    icon: typeof LayoutDashboard;
-    badge?: string;
-    disabled?: boolean;
-  }[];
-}
-
-const NAV_GROUPS: NavGroup[] = [
+const NAV_GROUPS = [
   {
-    label: 'Tổng quan',
+    label: 'Bán hàng',
+    icon: ShoppingCart,
     items: [
-      { label: 'Bảng điều khiển', to: '/admin/dashboard', icon: LayoutDashboard },
+      { label: 'Đơn hàng', to: '/admin/orders' },
+      { label: 'Sản phẩm & kho', to: '/admin/products' },
+      { label: 'Danh mục sản phẩm', to: '/admin/categories' },
     ],
   },
   {
-    label: 'Cửa hàng',
+    label: 'Khách hàng',
+    icon: Users,
     items: [
-      { label: 'Danh mục', to: '/admin/categories', icon: FolderTree },
-      { label: 'Sản phẩm & Kho', to: '/admin/products', icon: Package },
-      { label: 'Quản lý Bot', to: '/admin/bots', icon: Send },
-      { label: 'Giao diện Bot', to: '/admin/bot-ui', icon: Palette },
+      { label: 'Danh sách khách hàng', to: '/admin/users' },
+      { label: 'Yêu cầu bảo hành', to: '/admin/tickets' },
+      { label: 'Gửi tin hàng loạt', to: '/admin/broadcast' },
     ],
   },
   {
-    label: 'Vận hành',
+    label: 'Bot Telegram',
+    icon: Send,
     items: [
-      { label: 'Đơn hàng', to: '/admin/orders', icon: ShoppingCart },
-      { label: 'Khách hàng', to: '/admin/users', icon: Users },
-      { label: 'Bảo hành', to: '/admin/tickets', icon: LifeBuoy },
-      { label: 'Gửi tin Broadcast', to: '/admin/broadcast', icon: Megaphone },
+      { label: 'Quản lý bot', to: '/admin/bots' },
+      { label: 'Giao diện bot', to: '/admin/bot-ui' },
     ],
   },
   {
-    label: 'Hệ thống',
+    label: 'Quản trị hệ thống',
+    icon: UserCog,
     items: [
-      { label: 'Nhân sự & Phân quyền', to: '/admin/staff', icon: UserCog },
-      { label: 'Nhật ký Audit', to: '/admin/audit', icon: History },
+      { label: 'Nhân sự & phân quyền', to: '/admin/staff' },
+      { label: 'Nhật ký hệ thống', to: '/admin/audit' },
     ],
   },
   {
-    label: 'Thanh toán',
+    label: 'Tài khoản',
+    icon: CircleUserRound,
     items: [
-      {
-        label: 'VietQR & Đối soát',
-        to: '/admin/payments',
-        icon: CreditCard,
-        badge: 'Bước 4',
-        disabled: true,
-      },
+      { label: 'Hồ sơ cá nhân', to: '/admin/account/profile' },
+      { label: 'Gói đăng ký', to: '/admin/account/subscription' },
+      { label: 'Lịch sử hoạt động', to: '/admin/account/activity' },
     ],
   },
 ];
@@ -99,11 +86,22 @@ const NAV_GROUPS: NavGroup[] = [
 export function AdminLayout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const qc = useQueryClient();
-  const { theme, toggleTheme } = useTheme();
+  const [logoutError, setLogoutError] = useState(false);
+  const isFetching = useIsFetching();
   const [searchParams, setSearchParams] = useSearchParams();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState('');
+  const currentGroup = NAV_GROUPS.find((group) =>
+    group.items.some((item) => matchPath({ path: item.to, end: false }, location.pathname)),
+  )?.label;
+  const [openGroups, setOpenGroups] = useState<string[]>(() => currentGroup ? [currentGroup] : []);
+
+  useEffect(() => {
+    if (currentGroup) {
+      setOpenGroups(groups => groups.includes(currentGroup) ? groups : [...groups, currentGroup]);
+    }
+  }, [currentGroup, location.pathname]);
 
   const currentBotId = searchParams.get('bot_id') ?? '';
 
@@ -117,7 +115,12 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   const { data: me } = useQuery({
     queryKey: ['auth-me'],
     queryFn: () =>
-      apiFetch<{ username: string; isSuperAdmin: boolean }>('/auth/me'),
+      apiFetch<{
+        username: string;
+        fullName?: string | null;
+        planCode?: string;
+        isSuperAdmin: boolean;
+      }>('/auth/me'),
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
     retry: false,
@@ -136,6 +139,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   const handleBotChange = (botId: string) => {
     const next = new URLSearchParams(searchParams);
     next.set('bot_id', botId);
+    next.delete('ticket_id');
     setSearchParams(next);
   };
 
@@ -152,10 +156,13 @@ export function AdminLayout({ children }: { children: ReactNode }) {
     setQuickSearch('');
   };
 
-  const handleLogout = () => {
-    setAuthToken(null);
-    qc.clear();
-    navigate('/login', { replace: true });
+  const handleLogout = async () => {
+    try {
+      await apiFetch('/auth/logout', { method: 'POST' });
+      forceLogout('manual');
+    } catch {
+      setLogoutError(true);
+    }
   };
 
   const botQuery = currentBotId ? `?bot_id=${currentBotId}` : '';
@@ -166,6 +173,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
       <div className="flex h-16 items-center justify-between px-4">
         <Link
           to={`/admin/dashboard${botQuery}`}
+          onClick={() => setMobileOpen(false)}
           className="flex items-center gap-2.5"
         >
           <div className="flex h-8.5 w-8.5 items-center justify-center rounded-xl bg-primary-500 text-white shadow-xs">
@@ -182,116 +190,94 @@ export function AdminLayout({ children }: { children: ReactNode }) {
         </Link>
         <button
           onClick={() => setMobileOpen(false)}
+          aria-label="Đóng menu"
           className="rounded-lg p-1 text-[#64706c] lg:hidden"
         >
           <X className="h-4.5 w-4.5" />
         </button>
       </div>
 
-      {/* Bot Switcher Card inside Sidebar (distinct from top-left header switcher) */}
-      <div className="px-3 pb-3">
-        <div className="relative rounded-xl border border-[#e3e1db] bg-white px-3 py-2 dark:border-white/10 dark:bg-[#17201d]">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
-            Bot đang xem
-          </div>
-          <select
-            value={currentBotId}
-            onChange={(e) => handleBotChange(e.target.value)}
-            className="mt-0.5 w-full appearance-none bg-transparent pr-5 text-xs font-bold text-[#1c2220] focus:outline-none dark:text-white cursor-pointer"
+      <nav aria-label="Điều hướng chính" className="thin-scroll flex-1 space-y-1 overflow-y-auto px-3 py-2">
+        <Button asChild variant="ghost" className="w-full justify-start gap-2.5 rounded-xl aria-[current=page]:bg-primary-500/12 aria-[current=page]:text-primary-700 dark:aria-[current=page]:text-primary-300">
+          <Link
+            to={`/admin/dashboard${botQuery}`}
+            aria-current={matchPath('/admin/dashboard', location.pathname) ? 'page' : undefined}
+            onClick={() => setMobileOpen(false)}
           >
-            {bots.length === 0 ? (
-              <option value="">Chưa có Bot</option>
-            ) : (
-              bots.map((b) => (
-                <option
-                  key={b.id}
-                  value={b.id}
-                  className="bg-white text-[#1c2220] dark:bg-[#121816] dark:text-white"
-                >
-                  #{b.id} · {b.name}
-                </option>
-              ))
-            )}
-          </select>
-          <ChevronDown className="pointer-events-none absolute bottom-2.5 right-2.5 h-3.5 w-3.5 text-[#64706c]" />
-        </div>
-      </div>
-
-      {/* Grouped Navigation */}
-      <nav className="thin-scroll flex-1 space-y-5 overflow-y-auto px-3 py-2">
-        {NAV_GROUPS.map((group) => (
-          <div key={group.label}>
-            <div className="mb-1.5 px-2.5 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-[#8b9490] dark:text-slate-500">
-              {group.label}
+            <LayoutDashboard />
+            Tổng quan
+          </Link>
+        </Button>
+        {NAV_GROUPS.map(({ label, icon: Icon, items }) => {
+          const expanded = openGroups.includes(label);
+          return (
+            <div key={label}>
+              <Button
+                type="button"
+                variant="ghost"
+                aria-expanded={expanded}
+                onClick={() => setOpenGroups(groups =>
+                  groups.includes(label) ? groups.filter(group => group !== label) : [...groups, label]
+                )}
+                className={`w-full justify-start gap-2.5 rounded-xl ${currentGroup === label ? 'text-primary-700 dark:text-primary-300' : ''}`}
+              >
+                <Icon />
+                {label}
+                <ChevronDown className={`ml-auto size-3.5 text-muted-foreground motion-safe:transition-transform ${expanded ? '' : '-rotate-90'}`} />
+              </Button>
+              {expanded && (
+                <ul className="ml-5.5 mt-0.5 space-y-0.5 border-l border-neutral-200 pl-2 dark:border-white/10">
+                  {items.map((item) => {
+                    const active = matchPath({ path: item.to, end: false }, location.pathname);
+                    return (
+                      <li key={item.to}>
+                        <Button
+                          asChild
+                          variant="ghost"
+                          size="sm"
+                          className={`w-full justify-start rounded-lg px-3 text-[13px] ${active
+                            ? 'bg-primary-500/12 font-semibold text-primary-700 dark:text-primary-300'
+                            : 'font-normal text-muted-foreground'}`}
+                        >
+                          <Link
+                            to={`${item.to}${botQuery}`}
+                            aria-current={active ? (active.pathname === location.pathname ? 'page' : 'location') : undefined}
+                            onClick={() => setMobileOpen(false)}
+                          >
+                            {item.label}
+                          </Link>
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
-            <div className="space-y-0.5">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const active =
-                  !item.disabled && location.pathname.startsWith(item.to);
-
-                if (item.disabled) {
-                  return (
-                    <div
-                      key={item.to}
-                      className="flex items-center justify-between rounded-xl px-2.5 py-2 text-[13px] text-[#9aa39f] dark:text-slate-600 cursor-not-allowed"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Icon className="h-4 w-4" />
-                        {item.label}
-                      </span>
-                      {item.badge && (
-                        <span className="rounded-md bg-[#ecebe6] px-1.5 py-0.5 text-[10px] font-medium text-[#64706c] dark:bg-white/[0.06] dark:text-slate-400">
-                          {item.badge}
-                        </span>
-                      )}
-                    </div>
-                  );
-                }
-
-                return (
-                  <Link
-                    key={item.to}
-                    to={`${item.to}${botQuery}`}
-                    onClick={() => setMobileOpen(false)}
-                    className={`flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13.5px] transition-colors ${
-                      active
-                        ? 'bg-primary-500/12 font-semibold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300'
-                        : 'font-medium text-[#525e5a] hover:bg-black/[0.04] hover:text-[#1c2220] dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-white'
-                    }`}
-                  >
-                    <Icon
-                      className={`h-4 w-4 ${
-                        active
-                          ? 'text-primary-600 dark:text-primary-300'
-                          : 'text-[#8b9490] dark:text-slate-500'
-                      }`}
-                    />
-                    <span>{item.label}</span>
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </nav>
 
+      {logoutError && <p role="alert" className="px-3 text-xs text-destructive">Chưa đăng xuất được. Vui lòng thử lại.</p>}
       {/* Account Footer */}
-      <div className="border-t border-[#e7e5e0] p-3 dark:border-white/[0.07]">
+      <div className="border-t border-neutral-200 p-3 dark:border-white/[0.07]">
         <div className="flex items-center justify-between rounded-xl bg-white/80 px-2.5 py-2 dark:bg-white/[0.04]">
-          <div className="flex items-center gap-2 min-w-0">
+          <Link
+            to={`/admin/account/profile${botQuery}`}
+            onClick={() => setMobileOpen(false)}
+            className="flex items-center gap-2 min-w-0 flex-1 group"
+          >
             <div className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg bg-[#1c2220] text-xs font-bold uppercase text-white dark:bg-primary-500">
-              {(me?.username ?? 'A').slice(0, 1)}
+              {(me?.fullName || me?.username || 'A').slice(0, 1)}
             </div>
             <div className="min-w-0">
-              <div className="truncate text-xs font-semibold text-[#1c2220] dark:text-white">
-                {me?.username ?? 'admin'}
+              <div className="truncate text-xs font-semibold text-[#1c2220] group-hover:text-primary-700 dark:text-white dark:group-hover:text-primary-300 transition-colors">
+                {me?.fullName || me?.username || 'admin'}
               </div>
               <div className="text-[10.5px] text-[#64706c] dark:text-slate-400">
-                Quản trị viên
+                {me?.isSuperAdmin ? 'Quản trị viên' : 'Nhân sự vận hành'}
               </div>
             </div>
-          </div>
+          </Link>
           <button
             onClick={handleLogout}
             title="Đăng xuất"
@@ -305,7 +291,16 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-[#f2f1ec] text-[#1c2220] dark:bg-[#0b0f0e] dark:text-slate-100">
+    <div className="animate-app-shell-in flex min-h-screen bg-neutral-50 text-[#1c2220] dark:bg-[#0b0f0e] dark:text-slate-100">
+      {/* Subtle Top Progress Hairline during background / reload fetch */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none fixed inset-x-0 top-0 z-50 h-[2px] overflow-hidden transition-opacity duration-300 ${
+          isFetching > 0 ? 'opacity-100' : 'opacity-0'
+        }`}
+      >
+        <div className="animate-top-progress h-full w-1/2 rounded-full bg-primary-500/80" />
+      </div>
       {/* Warm Stone Inset Sidebar */}
       <aside className="hidden w-60 shrink-0 lg:block">
         <div className="sticky top-0 h-screen">{SidebarContent}</div>
@@ -318,7 +313,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             className="fixed inset-0 bg-black/30 backdrop-blur-xs"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative z-10 w-64 bg-[#f2f1ec] shadow-2xl dark:bg-[#121816]">
+          <aside className="relative z-10 w-64 bg-white shadow-2xl dark:bg-[#121816]">
             {SidebarContent}
           </aside>
         </div>
@@ -326,13 +321,13 @@ export function AdminLayout({ children }: { children: ReactNode }) {
 
       {/* Floating White Workspace Sheet */}
       <div className="flex min-w-0 flex-1 flex-col lg:p-2.5 lg:pl-0">
-        <div className="flex min-h-[calc(100vh-1.25rem)] flex-1 flex-col overflow-hidden bg-[#fafaf8] lg:rounded-3xl lg:border lg:border-[#e5e3dd] lg:shadow-[0_2px_16px_rgba(28,34,32,0.04)] dark:bg-[#0f1412] dark:lg:border-white/[0.08]">
+        <div className="flex min-h-[calc(100vh-1.25rem)] flex-1 flex-col overflow-hidden bg-white lg:rounded-3xl lg:border lg:border-neutral-200 lg:shadow-[0_2px_16px_rgba(28,34,32,0.04)] dark:bg-[#0f1412] dark:lg:border-white/[0.08]">
           {/* Compact Workspace Topbar */}
-          <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-[#eceae4] bg-[#fafaf8]/90 px-4 backdrop-blur-md sm:px-6 dark:border-white/[0.07] dark:bg-[#0f1412]/90">
-            <div className="flex items-center gap-3 flex-1">
+          <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-neutral-200 bg-white/90 px-4 backdrop-blur-md sm:px-6 dark:border-white/[0.07] dark:bg-[#0f1412]/90">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <button
                 onClick={() => setMobileOpen(true)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#e3e1db] bg-white text-[#64706c] lg:hidden dark:border-white/10 dark:bg-white/[0.04]"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-white text-[#64706c] lg:hidden dark:border-white/10 dark:bg-white/[0.04]"
                 aria-label="Mở menu"
               >
                 <Menu className="h-4 w-4" />
@@ -340,47 +335,50 @@ export function AdminLayout({ children }: { children: ReactNode }) {
 
               <form
                 onSubmit={handleQuickSearch}
-                className="flex w-full max-w-sm items-center rounded-xl border border-[#e5e3dd] bg-white px-3 py-1.5 transition focus-within:border-primary-500 dark:border-white/10 dark:bg-white/[0.04]"
+                className="flex min-w-0 w-full max-w-sm items-center rounded-xl border border-neutral-200 bg-white px-3 py-1.5 transition focus-within:border-primary-500 dark:border-white/10 dark:bg-white/[0.04]"
               >
                 <Search className="h-3.5 w-3.5 shrink-0 text-[#8b9490]" />
                 <input
                   value={quickSearch}
                   onChange={(e) => setQuickSearch(e.target.value)}
                   placeholder="Tìm mã đơn NT..., sản phẩm..."
-                  className="w-full bg-transparent px-2 text-xs text-[#1c2220] placeholder:text-[#96a09c] focus:outline-none dark:text-white"
+                  className="min-w-0 w-full bg-transparent px-2 text-xs text-[#1c2220] placeholder:text-[#96a09c] focus:outline-none dark:text-white"
                 />
-                <kbd className="hidden sm:inline rounded border border-[#e5e3dd] bg-[#f7f7f4] px-1.5 py-0.5 font-mono text-[10px] text-[#64706c] dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-400">
+                <kbd className="hidden sm:inline rounded border border-neutral-200 bg-neutral-50 px-1.5 py-0.5 font-mono text-[10px] text-[#64706c] dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-400">
                   ⌘K
                 </kbd>
               </form>
             </div>
 
-            <div className="flex items-center gap-2">
-              <Link
-                to={`/admin/tickets${botQuery ? `${botQuery}&unread=true` : '?unread=true'}`}
-                title="Ticket chưa đọc"
-                className="inline-flex h-8.5 w-8.5 items-center justify-center rounded-xl border border-[#e5e3dd] bg-white text-[#64706c] transition hover:text-primary-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400"
-              >
-                <Bell className="h-4 w-4" />
-              </Link>
+            <div className="flex shrink-0 items-center gap-2">
+              <BotSwitcher
+                bots={bots}
+                currentBotId={currentBotId}
+                onSelect={handleBotChange}
+                manageHref={`/admin/bots${botQuery}`}
+              />
+              <NotificationBell key={currentBotId} botId={currentBotId} />
 
-              <button
-                type="button"
-                onClick={toggleTheme}
-                title="Đổi giao diện sáng / tối"
-                className="inline-flex h-8.5 w-8.5 items-center justify-center rounded-xl border border-[#e5e3dd] bg-white text-[#64706c] transition hover:text-primary-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400 cursor-pointer"
-              >
-                {theme === 'dark' ? (
-                  <Sun className="h-4 w-4" />
-                ) : (
-                  <Moon className="h-4 w-4" />
-                )}
-              </button>
+              <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
+                <DialogTrigger asChild>
+                  <Button variant="ghost" size="icon-lg" className="rounded-xl text-muted-foreground" title="Cài đặt dự án" aria-label="Cài đặt dự án">
+                    <Settings aria-hidden="true" />
+                  </Button>
+                </DialogTrigger>
+                <DialogContent aria-describedby={undefined} className="flex h-[88dvh] w-[calc(100%-1.25rem)] max-w-none flex-col gap-0 rounded-2xl p-0 sm:h-[84dvh] sm:max-h-[53rem] sm:w-[80vw] sm:max-w-[98rem]">
+                  <DialogTitle className="shrink-0 border-b border-border px-5 py-4 pr-12 sm:px-8 sm:py-5">Cài đặt dự án</DialogTitle>
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-b-2xl">
+                    <SettingsContent onNavigate={() => setSettingsOpen(false)} />
+                  </div>
+                </DialogContent>
+              </Dialog>
             </div>
           </header>
 
           <main className="w-full flex-1 p-5 sm:p-6">
-            {children}
+            <div key={location.pathname} className="animate-page-enter">
+              {children}
+            </div>
           </main>
         </div>
       </div>

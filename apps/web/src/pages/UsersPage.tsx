@@ -1,9 +1,12 @@
-import { FormEvent, useState } from 'react';
+import { Button } from '../components/ui/button';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Check,
   Download,
   Filter,
+  Loader2,
   RotateCcw,
   Search,
   Trash2,
@@ -14,7 +17,6 @@ import {
 import { formatVnd } from '@bot/shared';
 import { apiDownloadCsv, apiFetch } from '../lib/api';
 import {
-  BTN_PRIMARY,
   INPUT_CLS,
   Modal,
   NoticeBanner,
@@ -71,10 +73,33 @@ interface UserDetail {
 }
 
 const COMPACT_INPUT =
-  'h-8.5 w-full rounded-lg border border-[#e3e1db] bg-[#faf9f6] px-2.5 text-xs text-[#1c2220] placeholder:text-[#96a09c] transition focus:border-primary-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white';
+  'h-8.5 w-full rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 text-xs text-[#1c2220] placeholder:text-[#96a09c] transition focus:border-primary-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white';
 
 const COMPACT_SELECT =
-  'h-8.5 w-full rounded-lg border border-[#e3e1db] bg-white px-2.5 text-xs text-[#1c2220] transition focus:border-primary-500 focus:outline-none dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100';
+  'h-8.5 w-full rounded-lg border border-neutral-200 bg-white px-2.5 text-xs text-[#1c2220] transition focus:border-primary-500 focus:outline-none dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100';
+
+const TOTAL_USERS_CACHE_PREFIX = 'users_total_bot_';
+
+function readCachedBotUsersTotal(botId: string): number | null {
+  if (!botId) return null;
+  try {
+    const raw = sessionStorage.getItem(`${TOTAL_USERS_CACHE_PREFIX}${botId}`);
+    if (raw === null) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedBotUsersTotal(botId: string, total: number): void {
+  if (!botId || !Number.isFinite(total) || total < 0) return;
+  try {
+    sessionStorage.setItem(`${TOTAL_USERS_CACHE_PREFIX}${botId}`, String(total));
+  } catch {
+    // Ignore storage errors in restricted browsing modes
+  }
+}
 
 export function UsersPage() {
   const [searchParams] = useSearchParams();
@@ -105,8 +130,14 @@ export function UsersPage() {
     msg: string;
     tone: 'info' | 'success' | 'error';
   } | null>(null);
+  const [filterFeedback, setFilterFeedback] = useState<
+    'idle' | 'applying' | 'done'
+  >('idle');
+  const filterFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching, isPlaceholderData, refetch } = useQuery({
     queryKey: ['users', botId, filters, page],
     queryFn: () => {
       const qs = new URLSearchParams({
@@ -122,7 +153,42 @@ export function UsersPage() {
       return apiFetch<UsersListResponse>(`/admin/users?${qs.toString()}`);
     },
     enabled: Boolean(botId),
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[1] === botId ? previousData : undefined,
   });
+
+  const cachedTotal = useMemo(() => readCachedBotUsersTotal(botId), [botId]);
+  const displayedTotal = data?.totalAllForBot ?? cachedTotal;
+
+  useEffect(() => {
+    if (!isPlaceholderData && typeof data?.totalAllForBot === 'number') {
+      writeCachedBotUsersTotal(botId, data.totalAllForBot);
+    }
+  }, [botId, data?.totalAllForBot, isPlaceholderData]);
+
+  useEffect(() => {
+    if (filterFeedback !== 'applying' || isFetching) return;
+
+    const doneDelay = setTimeout(() => {
+      setFilterFeedback('done');
+      if (filterFeedbackTimerRef.current) {
+        clearTimeout(filterFeedbackTimerRef.current);
+      }
+      filterFeedbackTimerRef.current = setTimeout(() => {
+        setFilterFeedback('idle');
+      }, 900);
+    }, 120);
+
+    return () => clearTimeout(doneDelay);
+  }, [filterFeedback, isFetching]);
+
+  useEffect(() => {
+    return () => {
+      if (filterFeedbackTimerRef.current) {
+        clearTimeout(filterFeedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   const { data: detail, isLoading: detailLoading } = useQuery({
     queryKey: ['user-detail', selectedUserId],
@@ -257,20 +323,57 @@ export function UsersPage() {
       }),
   });
 
+  const activeFilterCount = useMemo(
+    () => Object.values(filters).filter(Boolean).length,
+    [filters],
+  );
+
+  const hasPendingFilterChanges =
+    telegramIdInput.trim() !== filters.telegramId ||
+    nameInput.trim() !== filters.name ||
+    usernameInput.trim() !== filters.username ||
+    statusInput !== filters.isBlocked ||
+    sortInput !== filters.sortBalance;
+
   const applyFilter = (e: FormEvent) => {
     e.preventDefault();
-    setPage(1);
-    setSelectedIds([]);
-    setFilters({
+    const nextFilters = {
       telegramId: telegramIdInput.trim(),
       name: nameInput.trim(),
       username: usernameInput.trim(),
       isBlocked: statusInput,
       sortBalance: sortInput,
-    });
+    };
+    const isUnchanged =
+      page === 1 &&
+      nextFilters.telegramId === filters.telegramId &&
+      nextFilters.name === filters.name &&
+      nextFilters.username === filters.username &&
+      nextFilters.isBlocked === filters.isBlocked &&
+      nextFilters.sortBalance === filters.sortBalance;
+
+    if (filterFeedbackTimerRef.current) {
+      clearTimeout(filterFeedbackTimerRef.current);
+      filterFeedbackTimerRef.current = null;
+    }
+    setFilterFeedback('applying');
+    setSelectedIds([]);
+
+    if (isUnchanged) {
+      void refetch();
+      return;
+    }
+
+    setPage(1);
+    setFilters(nextFilters);
   };
 
   const resetFilters = () => {
+    if (filterFeedbackTimerRef.current) {
+      clearTimeout(filterFeedbackTimerRef.current);
+      filterFeedbackTimerRef.current = null;
+    }
+    setFilterFeedback('idle');
     setTelegramIdInput('');
     setNameInput('');
     setUsernameInput('');
@@ -302,13 +405,24 @@ export function UsersPage() {
         subtitle="Danh sách thành viên tương tác với bot, hỗ trợ lọc nhanh, nhập từ JSON và xoá hàng loạt."
         actions={
           <>
-            <span className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e3e1db] bg-white px-2.5 text-xs text-[#64706c] dark:border-white/10 dark:bg-[#121816] dark:text-slate-300">
-              Tổng:{' '}
-              <strong className="font-bold text-primary-600 dark:text-primary-400">
-                {(data?.totalAllForBot ?? 0).toLocaleString('en-US')}
-              </strong>
+            <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2.5 text-xs text-[#64706c] dark:border-white/10 dark:bg-[#121816] dark:text-slate-300">
+              <span>Tổng:</span>
+              {displayedTotal !== null ? (
+                <strong className="font-bold tabular-nums text-primary-600 dark:text-primary-400">
+                  {displayedTotal.toLocaleString('en-US')}
+                </strong>
+              ) : isLoading ? (
+                <span
+                  aria-label="Đang tải tổng thành viên"
+                  className="inline-block h-3.5 w-6 animate-pulse rounded bg-[#e8e6e0] dark:bg-white/10"
+                />
+              ) : (
+                <strong className="font-bold text-[#96a09c] dark:text-slate-500">
+                  —
+                </strong>
+              )}
             </span>
-            <button
+            <Button size="toolbar" variant="toolbarSecondary"
               type="button"
               onClick={() =>
                 apiDownloadCsv(
@@ -321,28 +435,25 @@ export function UsersPage() {
                   }),
                 )
               }
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#e3e1db] bg-white px-2.5 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               Xuất CSV
-            </button>
-            <button
+            </Button>
+            <Button size="toolbar" variant="toolbarSecondary"
               type="button"
               onClick={() => demoMutation.mutate()}
               disabled={demoMutation.isPending}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#e3e1db] bg-white px-2.5 text-xs font-medium text-[#1c2220] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
             >
               <UserPlus className="h-3.5 w-3.5" />
               Demo
-            </button>
-            <button
+            </Button>
+            <Button size="toolbar" variant="toolbarPrimary"
               type="button"
               onClick={() => setShowImport((v) => !v)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary-500 px-3 text-xs font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" />
               Nhập JSON
-            </button>
+            </Button>
           </>
         }
       />
@@ -367,21 +478,19 @@ export function UsersPage() {
           <>
             <span className="text-[11px] text-[#8b9490]">Tối đa 20.000 dòng / lần</span>
             <div className="flex items-center gap-2">
-              <button
+              <Button size="toolbar" variant="toolbarSecondary"
                 type="button"
                 onClick={() => setShowImport(false)}
-                className="h-8.5 rounded-lg border border-[#e3e1db] bg-white px-3.5 text-xs font-medium text-[#64706c] hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-transparent dark:text-slate-300 cursor-pointer"
               >
                 Huỷ
-              </button>
-              <button
+              </Button>
+              <Button size="toolbar" variant="toolbarPrimary"
                 type="button"
                 disabled={!jsonText.trim() || importMutation.isPending}
                 onClick={() => importMutation.mutate()}
-                className="h-8.5 rounded-lg bg-primary-500 px-4 text-xs font-semibold text-white hover:bg-primary-600 disabled:opacity-50 cursor-pointer"
               >
                 {importMutation.isPending ? 'Đang nhập...' : 'Xác nhận nhập'}
-              </button>
+              </Button>
             </div>
           </>
         }
@@ -481,19 +590,47 @@ export function UsersPage() {
           <div className="flex items-center gap-1.5 lg:col-span-1">
             <button
               type="submit"
-              className="inline-flex h-8.5 flex-1 items-center justify-center gap-1 rounded-lg bg-primary-500 px-2.5 text-xs font-semibold text-white transition hover:bg-primary-600 cursor-pointer"
-              title="Lọc"
+              disabled={filterFeedback === 'applying' && isFetching}
+              className={`relative inline-flex h-8.5 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold text-white transition-all duration-150 active:scale-[0.95] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-[#121816] cursor-pointer disabled:opacity-80 ${
+                filterFeedback === 'done'
+                  ? 'bg-emerald-600 hover:bg-emerald-600'
+                  : 'bg-primary-500 hover:bg-primary-600'
+              } ${
+                hasPendingFilterChanges
+                  ? 'ring-2 ring-primary-500/35 ring-offset-1 dark:ring-offset-[#121816]'
+                  : ''
+              }`}
+              title={
+                hasPendingFilterChanges
+                  ? 'Nhấn để áp dụng bộ lọc mới'
+                  : 'Lọc danh sách'
+              }
             >
-              <Filter className="h-3 w-3" />
-              Lọc
+              {filterFeedback === 'applying' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : filterFeedback === 'done' ? (
+                <Check className="animate-check-pop h-3.5 w-3.5" />
+              ) : (
+                <Filter className="h-3 w-3" />
+              )}
+              <span>Lọc</span>
+              {activeFilterCount > 0 && (
+                <span className="pointer-events-none absolute -top-1.5 -right-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#1c2220] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white dark:bg-primary-300 dark:text-[#0b1311] dark:ring-[#121816]">
+                  {activeFilterCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
               onClick={resetFilters}
-              className="inline-flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-lg border border-[#e3e1db] bg-white text-[#64706c] transition hover:bg-[#f4f3ee] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
-              title="Reset"
+              className={`group inline-flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-lg border transition-all duration-150 active:scale-[0.94] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/35 cursor-pointer ${
+                activeFilterCount > 0 || hasPendingFilterChanges
+                  ? 'border-primary-300 bg-primary-50/70 text-primary-700 hover:bg-primary-100/70 dark:border-primary-500/30 dark:bg-primary-500/10 dark:text-primary-300'
+                  : 'border-neutral-200 bg-white text-[#64706c] hover:bg-neutral-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+              }`}
+              title="Đặt lại bộ lọc"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-3.5 w-3.5 transition-transform duration-200 group-active:-rotate-90" />
             </button>
           </div>
         </form>
@@ -538,7 +675,7 @@ export function UsersPage() {
       <SurfaceCard className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
-            <thead className="bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:bg-white/[0.03] dark:text-slate-400">
+            <thead className="bg-neutral-50 text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
                 <th className="w-10 px-3.5 py-2.5 text-center">
                   <input
@@ -559,7 +696,11 @@ export function UsersPage() {
                 <th className="px-4 py-2.5 text-right">Thao tác</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody
+              className={
+                isPlaceholderData ? 'opacity-60 transition-opacity' : undefined
+              }
+            >
               {isLoading ? (
                 <tr>
                   <td colSpan={9} className="px-4 py-8 text-center text-sm text-[#64706c]">
@@ -580,10 +721,10 @@ export function UsersPage() {
                   return (
                     <tr
                       key={u.id}
-                      className={`border-t border-[#f0eee9] text-sm transition dark:border-white/[0.05] ${
+                      className={`border-t border-neutral-100 text-sm transition dark:border-white/[0.05] ${
                         checked
                           ? 'bg-primary-50/50 dark:bg-primary-500/10'
-                          : 'hover:bg-[#faf9f6] dark:hover:bg-white/[0.02]'
+                          : 'hover:bg-neutral-50 dark:hover:bg-white/[0.02]'
                       }`}
                     >
                       <td className="px-3.5 py-2.5 text-center">
@@ -670,32 +811,30 @@ export function UsersPage() {
         </div>
 
         {(data?.pagination.totalPages ?? 1) > 1 && (
-          <div className="flex items-center justify-between border-t border-[#f0eee9] px-4 py-2.5 text-xs text-[#64706c] dark:border-white/[0.07]">
+          <div className="flex items-center justify-between border-t border-neutral-100 px-4 py-2.5 text-xs text-[#64706c] dark:border-white/[0.07]">
             <span>
               Trang {data?.pagination.page} / {data?.pagination.totalPages} ({items.length} /{' '}
               {data?.pagination.total})
             </span>
             <div className="space-x-1.5">
-              <button
+              <Button size="toolbar" variant="toolbarSecondary"
                 disabled={page <= 1}
                 onClick={() => {
                   setPage((p) => p - 1);
                   setSelectedIds([]);
                 }}
-                className="rounded-md border border-[#e3e1db] px-2.5 py-1 disabled:opacity-40 cursor-pointer"
               >
                 Trước
-              </button>
-              <button
+              </Button>
+              <Button size="toolbar" variant="toolbarSecondary"
                 disabled={page >= (data?.pagination.totalPages ?? 1)}
                 onClick={() => {
                   setPage((p) => p + 1);
                   setSelectedIds([]);
                 }}
-                className="rounded-md border border-[#e3e1db] px-2.5 py-1 disabled:opacity-40 cursor-pointer"
               >
                 Sau
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -709,7 +848,7 @@ export function UsersPage() {
             onClick={() => setSelectedUserId(null)}
           />
           <div className="animate-drawer-in relative z-10 flex h-full w-full max-w-lg flex-col bg-white shadow-2xl dark:bg-[#121816]">
-            <div className="flex items-center justify-between border-b border-[#eceae4] px-5 py-4 dark:border-white/[0.08]">
+            <div className="flex items-center justify-between border-b border-neutral-200 px-5 py-4 dark:border-white/[0.08]">
               <div>
                 <h2 className="text-base font-bold text-[#1c2220] dark:text-white">
                   Chi tiết thành viên #{selectedUserId}
@@ -722,7 +861,7 @@ export function UsersPage() {
               <button
                 type="button"
                 onClick={() => setSelectedUserId(null)}
-                className="rounded-lg p-1.5 text-[#64706c] hover:bg-[#f4f3ee] dark:hover:bg-white/10 cursor-pointer"
+                className="rounded-lg p-1.5 text-[#64706c] hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -733,7 +872,7 @@ export function UsersPage() {
                 <div className="text-sm text-[#64706c]">Đang tải chi tiết...</div>
               ) : (
                 <>
-                  <div className="grid grid-cols-2 gap-3 rounded-xl border border-[#eceae4] bg-[#faf9f6] p-4 text-xs dark:border-white/[0.07] dark:bg-white/[0.03]">
+                  <div className="grid grid-cols-2 gap-3 rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-xs dark:border-white/[0.07] dark:bg-white/[0.03]">
                     <div>
                       <div className="text-[#64706c]">Họ tên</div>
                       <div className="mt-0.5 font-semibold text-[#1c2220] dark:text-white">
@@ -746,7 +885,7 @@ export function UsersPage() {
                         {new Date(detail.firstSeenAt).toLocaleString('vi-VN')}
                       </div>
                     </div>
-                    <div className="col-span-2 flex items-center justify-between border-t border-[#e6e4de] pt-3 dark:border-white/[0.07]">
+                    <div className="col-span-2 flex items-center justify-between border-t border-neutral-200 pt-3 dark:border-white/[0.07]">
                       <span className="font-medium text-[#1c2220] dark:text-slate-200">
                         Trạng thái hoạt động (không bị chặn bot)
                       </span>
@@ -762,7 +901,7 @@ export function UsersPage() {
                     </div>
                   </div>
 
-                  <div className="space-y-2 rounded-xl border border-[#eceae4] p-4 dark:border-white/[0.08]">
+                  <div className="space-y-2 rounded-xl border border-neutral-200 p-4 dark:border-white/[0.08]">
                     <div className="text-xs font-semibold text-[#1c2220] dark:text-white">
                       Số dư tài khoản (VND / Điểm thưởng)
                     </div>
@@ -774,7 +913,7 @@ export function UsersPage() {
                         onChange={(e) => setBalanceDraft(e.target.value)}
                         className={INPUT_CLS}
                       />
-                      <button
+                      <Button size="toolbar" variant="toolbarPrimary"
                         type="button"
                         disabled={updateUserMutation.isPending}
                         onClick={() =>
@@ -783,10 +922,9 @@ export function UsersPage() {
                             body: { pointsBalance: Number(balanceDraft) || 0 },
                           })
                         }
-                        className={BTN_PRIMARY}
                       >
                         Lưu
-                      </button>
+                      </Button>
                     </div>
                   </div>
 
@@ -795,11 +933,11 @@ export function UsersPage() {
                       Đơn hàng gần đây ({detail.orders.length})
                     </div>
                     {detail.orders.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-[#e3e1db] p-4 text-center text-xs text-[#64706c]">
+                      <div className="rounded-xl border border-dashed border-neutral-200 p-4 text-center text-xs text-[#64706c]">
                         Chưa phát sinh đơn hàng nào.
                       </div>
                     ) : (
-                      <div className="divide-y divide-[#f0eee9] rounded-xl border border-[#eceae4] dark:divide-white/[0.06] dark:border-white/[0.08]">
+                      <div className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 dark:divide-white/[0.06] dark:border-white/[0.08]">
                         {detail.orders.map((o) => (
                           <div
                             key={o.id}
