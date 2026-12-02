@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { Prisma } from '@prisma/client';
@@ -9,6 +10,7 @@ import { DEFAULT_BOT_UI_CONFIG } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { PlanService } from '../../common/plan/plan.service';
 import { TelegramManagerService } from '../telegram/telegram-manager.service';
 
 @Injectable()
@@ -18,6 +20,7 @@ export class BotsService {
     private readonly crypto: CryptoService,
     private readonly audit: AuditService,
     private readonly telegramManager: TelegramManagerService,
+    @Optional() private readonly planService?: PlanService,
   ) {}
 
   async list(admin: { id: bigint; isSuperAdmin: boolean }) {
@@ -80,6 +83,10 @@ export class BotsService {
     },
     actorId: bigint,
   ) {
+    if (this.planService) {
+      await this.planService.assertCanCreateBot(actorId);
+    }
+
     const webhookSecret = randomBytes(24).toString('hex');
     const bot = await this.prisma.bot.create({
       data: {
@@ -87,7 +94,7 @@ export class BotsService {
         username: dto.username?.trim() || null,
         tokenEncrypted: this.crypto.encrypt(dto.token.trim()),
         webhookSecret,
-        isActive: dto.isActive ?? true,
+        isActive: dto.isActive ?? false,
         uiConfigJson: {
           ...DEFAULT_BOT_UI_CONFIG,
           ...(dto.uiConfigJson ?? {}),
@@ -130,14 +137,21 @@ export class BotsService {
     const existing = await this.prisma.bot.findUnique({ where: { id: botId } });
     if (!existing) throw new NotFoundException('Không tìm thấy Bot');
 
+    const wasPolling = this.telegramManager.isPolling(botId);
+    const tokenRotated = Boolean(dto.token && dto.token.trim().length > 0);
+
     const data: Prisma.BotUpdateInput = {};
     if (dto.name !== undefined) data.name = dto.name.trim();
     if (dto.username !== undefined) data.username = dto.username.trim() || null;
-    if (dto.isActive !== undefined) data.isActive = dto.isActive;
-    if (dto.token && dto.token.trim().length > 0) {
-      data.tokenEncrypted = this.crypto.encrypt(dto.token.trim());
+    if (dto.isActive === false) data.isActive = false;
+    if (dto.isActive === true && wasPolling) data.isActive = true;
+    if (tokenRotated) {
+      data.tokenEncrypted = this.crypto.encrypt(dto.token!.trim());
     }
     if (dto.uiConfigJson !== undefined) {
+      if (this.planService) {
+        await this.planService.assertFeature(actorId, 'botUiCustomization');
+      }
       data.uiConfigJson = {
         ...(typeof existing.uiConfigJson === 'object' && existing.uiConfigJson
           ? (existing.uiConfigJson as Record<string, unknown>)
@@ -160,8 +174,16 @@ export class BotsService {
       },
     });
 
-    if (dto.token && dto.token.trim().length > 0) {
+    if (tokenRotated) {
       this.telegramManager.invalidateCache(botId);
+      if (wasPolling && dto.isActive !== false) {
+        await this.telegramManager.startPolling(botId).catch(() => undefined);
+      }
+    } else if (dto.isActive === true && !wasPolling) {
+      await this.telegramManager.startPolling(botId);
+      updated.isActive = true;
+    } else if (dto.isActive === false && wasPolling) {
+      await this.telegramManager.stopPolling(botId);
     }
 
     await this.audit.log({

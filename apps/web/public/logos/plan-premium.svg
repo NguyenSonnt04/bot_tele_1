@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <defs>
+    <linearGradient id="premBg" x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0A4641"/>
+      <stop offset="0.52" stop-color="#0F766E"/>
+      <stop offset="1" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="premFacetTop" x1="24" y1="10" x2="24" y2="38" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#CCFBF1"/>
+    </linearGradient>
+    <linearGradient id="premGold" x1="20" y1="9" x2="28" y2="17" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FEF08A"/>
+      <stop offset="1" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="46" height="46" rx="13" fill="url(#premBg)" stroke="#5EEAD4" stroke-opacity="0.4" stroke-width="1.2"/>
+  <!-- Subtle orbital ring -->
+  <ellipse cx="24" cy="25.5" rx="14.5" ry="5.5" transform="rotate(-14 24 25.5)" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.2"/>
+  <!-- Left & right sculptural wings -->
+  <path d="M12.5 20.5L24 15.5V35.5L12.5 29.5V20.5Z" fill="#FFFFFF" fill-opacity="0.22" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M35.5 20.5L24 15.5V35.5L35.5 29.5V20.5Z" fill="#FFFFFF" fill-opacity="0.1" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.2" stroke-linejoin="round"/>
+  <!-- Central sovereign faceted diamond core -->
+  <path d="M24 14.5L31.5 24.5L24 36.5L16.5 24.5L24 14.5Z" fill="url(#premFacetTop)"/>
+  <path d="M24 14.5L31.5 24.5L24 26.2V14.5Z" fill="#0F766E" fill-opacity="0.22"/>
+  <path d="M24 26.2L31.5 24.5L24 36.5V26.2Z" fill="#0A4F4A" fill-opacity="0.32"/>
+  <!-- Floating apex star diamond -->
+  <path d="M24 8.5L26.8 11.3L24 14.1L21.2 11.3L24 8.5Z" fill="url(#premGold)"/>
+</svg>

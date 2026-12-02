@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <rect x="1" y="1" width="46" height="46" rx="13" fill="#F5F4EF" stroke="#E2DFD7" stroke-width="1.5"/>
+  <!-- Outer precision diamond prism -->
+  <path d="M24 10.5L36.5 24L24 37.5L11.5 24L24 10.5Z" fill="#FFFFFF" stroke="#1C2220" stroke-width="1.75" stroke-linejoin="round"/>
+  <!-- Subtle top-right architectural facet -->
+  <path d="M24 10.5L36.5 24L24 24V10.5Z" fill="#0F766E" fill-opacity="0.14"/>
+  <!-- Inner vertical axis & wing fold -->
+  <path d="M24 10.5V19M24 29V37.5M11.5 24H19M29 24H36.5" stroke="#1C2220" stroke-width="1.4" stroke-linecap="round" stroke-opacity="0.35"/>
+  <!-- Central live bot core node -->
+  <path d="M24 18.8L29.2 24L24 29.2L18.8 24L24 18.8Z" fill="#0F766E"/>
+  <circle cx="24" cy="24" r="1.75" fill="#FFFFFF"/>
+</svg>

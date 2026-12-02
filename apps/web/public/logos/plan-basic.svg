@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <defs>
+    <linearGradient id="basicBg" x1="6" y1="4" x2="42" y2="44" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#232A27"/>
+      <stop offset="1" stop-color="#131816"/>
+    </linearGradient>
+    <linearGradient id="basicAccent" x1="14" y1="14" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5EEAD4"/>
+      <stop offset="1" stop-color="#0F766E"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="46" height="46" rx="13" fill="url(#basicBg)" stroke="#2E3834" stroke-width="1.2"/>
+  <!-- Rear interlocked hexagonal module (Bot 2) -->
+  <path d="M28.5 11.5L37.5 16.7V27.1L28.5 32.3L19.5 27.1V16.7L28.5 11.5Z" fill="#FFFFFF" fill-opacity="0.1" stroke="#5EEAD4" stroke-width="1.5" stroke-linejoin="round"/>
+  <!-- Front primary hexagonal module (Bot 1) -->
+  <path d="M19.5 15.7L28.5 20.9V31.3L19.5 36.5L10.5 31.3V20.9L19.5 15.7Z" fill="#181E1C" stroke="#FFFFFF" stroke-width="1.7" stroke-linejoin="round"/>
+  <!-- Highlighted sync bridge between twin bots -->
+  <path d="M19.5 20.9L28.5 15.7V26.1L19.5 31.3V20.9Z" fill="url(#basicAccent)" fill-opacity="0.9"/>
+  <!-- Dual core anchor dots -->
+  <circle cx="19.5" cy="26.1" r="2.1" fill="#FFFFFF"/>
+  <circle cx="28.5" cy="21.9" r="1.8" fill="#131816"/>
+</svg>

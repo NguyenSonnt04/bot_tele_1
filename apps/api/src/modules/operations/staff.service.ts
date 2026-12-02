@@ -4,11 +4,13 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AdminRole } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { PlanService } from '../../common/plan/plan.service';
 
 export interface BotPermissionInput {
   botId: number;
@@ -20,6 +22,7 @@ export class StaffService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    @Optional() private readonly planService?: PlanService,
   ) {}
 
   private ensureSuperAdmin(admin: { isSuperAdmin: boolean }) {
@@ -63,6 +66,9 @@ export class StaffService {
     },
   ) {
     this.ensureSuperAdmin(actor);
+    if (this.planService) {
+      await this.planService.assertCanCreateStaff(actor.id);
+    }
 
     const username = dto.username.trim();
     if (!username || username.length < 3) {

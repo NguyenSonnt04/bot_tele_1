@@ -14,6 +14,7 @@ import { UsersModule } from './modules/users/users.module';
 import { TicketsModule } from './modules/tickets/tickets.module';
 import { TelegramModule } from './modules/telegram/telegram.module';
 import { OperationsModule } from './modules/operations/operations.module';
+import { AccountModule } from './modules/account/account.module';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { OperationsModule } from './modules/operations/operations.module';
     ScheduleModule.forRoot(),
     CoreModule,
     AuthModule,
+    AccountModule,
     BotsModule,
     CategoriesModule,
     ProductsModule,
