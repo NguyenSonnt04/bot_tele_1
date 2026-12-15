@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, ImagePlus, Folder } from 'lucide-react';
+import { Eye, EyeOff, ImagePlus, ShoppingCart } from 'lucide-react';
 import { CategoryTelegramPreview } from './CategoryTelegramPreview';
 import { useMutation } from '@tanstack/react-query';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
@@ -28,7 +28,7 @@ const field = 'mt-1.5 h-8 w-full bg-background text-xs font-normal md:text-xs fo
 const hint = 'mt-1.5 text-xs font-normal leading-relaxed text-neutral-500 dark:text-neutral-400';
 const customId = /^\{\{(\d{1,20})\}\}$/;
 function emojiMode(value: string) {
-  if (!value || /^[📁📂]\uFE0F?$/u.test(value)) return 'default';
+  if (!value || /^[📁📂🛒]\uFE0F?$/u.test(value)) return 'default';
   return customId.test(value) ? 'custom' : 'emoji';
 }
 
@@ -61,7 +61,7 @@ export function CategoryEditor({ botId, category, categories, onOpenCategory, on
   const [emoji, setEmoji] = useState(customId.test(currentEmoji) ? '' : currentEmoji);
   const [emojiId, setEmojiId] = useState(currentEmoji.match(customId)?.[1] ?? '');
   const [previewOpen, setPreviewOpen] = useState(false);
-  const icon = mode === 'default' ? '📁' : mode === 'emoji' ? emoji.trim() : '{{' + emojiId.trim() + '}}';
+  const icon = mode === 'default' ? '🛒' : mode === 'emoji' ? emoji.trim() : '{{' + emojiId.trim() + '}}';
   const normalized = normalizeName(name);
   const duplicate = normalized && categories.find(item =>
     String(item.botId) === botId && item.id !== category?.id && normalizeName(item.name) === normalized
@@ -91,7 +91,7 @@ export function CategoryEditor({ botId, category, categories, onOpenCategory, on
       if (file) {
         const upload = new FormData();
         upload.set('image', file);
-        imageUrl = (await apiFetch<{ url: string }>('/admin/categories/banner', { method: 'POST', body: upload })).url;
+        imageUrl = (await apiFetch<{ url: string }>(`/admin/categories/banner?bot_id=${botId}`, { method: 'POST', body: upload })).url;
       }
       const text = (key: string) => String(data.get(key) ?? '').trim();
       const payload = {
@@ -210,7 +210,7 @@ export function CategoryEditor({ botId, category, categories, onOpenCategory, on
                 <Select value={mode} onValueChange={setMode} disabled={save.isPending}>
                   <SelectTrigger size="sm" id="category-emoji" className={field}><SelectValue /></SelectTrigger>
                   <SelectContent position="popper">
-                    <SelectItem className="text-xs" value="default"><Folder /> Icon mặc định</SelectItem>
+                    <SelectItem className="text-xs" value="default"><ShoppingCart /> Icon mặc định (🛒)</SelectItem>
                     <SelectItem className="text-xs" value="emoji">Emoji tùy chọn</SelectItem>
                     <SelectItem className="text-xs" value="custom">Custom Emoji Telegram</SelectItem>
                   </SelectContent>

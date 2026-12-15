@@ -13,7 +13,6 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { storeBanner } from './category-banner';
 import {
   IsArray,
   IsBoolean,
@@ -111,14 +110,19 @@ export class CategoriesController {
 
   @Post('banner')
   @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 5 * 1024 * 1024, files: 1 } }))
-  uploadBanner(@UploadedFile() file?: { buffer: Buffer }) {
-    return storeBanner(file?.buffer);
+  uploadBanner(
+    @CurrentAdmin() admin: { id: bigint },
+    @Query('bot_id') botIdRaw?: string,
+    @UploadedFile() file?: { buffer: Buffer },
+  ) {
+    if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
+    return this.categoriesService.uploadBanner(BigInt(botIdRaw), admin.id, file?.buffer);
   }
 
   @Get()
-  list(@Query('bot_id') botIdRaw?: string) {
+  list(@CurrentAdmin() admin: { id: bigint }, @Query('bot_id') botIdRaw?: string) {
     if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
-    return this.categoriesService.list(BigInt(botIdRaw));
+    return this.categoriesService.list(BigInt(botIdRaw), admin.id);
   }
 
   @Post()
@@ -130,8 +134,8 @@ export class CategoriesController {
   }
 
   @Post('reorder')
-  reorder(@Body() dto: ReorderCategoriesDto) {
-    return this.categoriesService.reorder(BigInt(dto.botId), dto.orderedIds);
+  reorder(@Body() dto: ReorderCategoriesDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.categoriesService.reorder(BigInt(dto.botId), dto.orderedIds, admin.id);
   }
 
   @Patch(':id')

@@ -1,11 +1,13 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { OrderStatus, Prisma } from '@prisma/client';
+import { AdminRole, OrderStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { accountingRoles, assertBotAccess, customerReadRoles, supportRoles } from '../../common/guards/bot-access';
 
 export interface ImportUserEntry {
   id?: string | number;
@@ -27,7 +29,7 @@ export class UsersService {
     private readonly audit: AuditService,
   ) {}
 
-  async list(params: {
+  async list(actorId: bigint, params: {
     botId: bigint;
     search?: string;
     telegramId?: string;
@@ -38,6 +40,7 @@ export class UsersService {
     page?: number;
     pageSize?: number;
   }) {
+    await assertBotAccess(this.prisma, actorId, params.botId, customerReadRoles);
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 30));
 
@@ -112,7 +115,10 @@ export class UsersService {
         skip: (page - 1) * pageSize,
         take: pageSize,
         include: {
-          _count: { select: { orders: true, tickets: true } },
+          _count: { select: {
+            orders: { where: { botId: params.botId } },
+            tickets: { where: { botId: params.botId } },
+          } },
         },
       }),
     ]);
@@ -123,6 +129,7 @@ export class UsersService {
         ? await this.prisma.order.groupBy({
             by: ['botUserId'],
             where: {
+              botId: params.botId,
               botUserId: { in: userIds },
               status: { in: [OrderStatus.PAID, OrderStatus.DELIVERED] },
             },
@@ -162,16 +169,23 @@ export class UsersService {
     };
   }
 
-  async getById(id: bigint) {
+  async getById(id: bigint, actorId: bigint) {
+    const record = await this.prisma.botUser.findUnique({ where: { id }, select: { botId: true } });
+    if (!record) throw new NotFoundException('Không tìm thấy người dùng');
+    const { botId } = record;
+    await assertBotAccess(this.prisma, actorId, botId, customerReadRoles);
+
     const user = await this.prisma.botUser.findUnique({
-      where: { id },
+      where: { id, botId },
       include: {
         orders: {
+          where: { botId, product: { botId } },
           orderBy: { id: 'desc' },
           take: 20,
           include: { product: { select: { id: true, name: true } } },
         },
         tickets: {
+          where: { botId },
           orderBy: { id: 'desc' },
           take: 10,
         },
@@ -192,6 +206,12 @@ export class UsersService {
   ) {
     const existing = await this.prisma.botUser.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
+
+    const changesBalance = dto.pointsBalance !== undefined;
+    const changesBlock = dto.isBlocked !== undefined;
+    const roles: AdminRole[] = changesBalance && changesBlock ? ['OWNER']
+      : changesBalance ? accountingRoles : supportRoles;
+    await assertBotAccess(this.prisma, actorId, existing.botId, roles);
 
     if (dto.pointsBalance !== undefined && dto.pointsBalance < 0) {
       throw new BadRequestException('Số dư không được âm');
@@ -229,6 +249,7 @@ export class UsersService {
       include: { _count: { select: { orders: true, tickets: true } } },
     });
     if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
+    await assertBotAccess(this.prisma, actorId, existing.botId, ['OWNER']);
 
     if (existing._count.orders > 0 || existing._count.tickets > 0) {
       throw new BadRequestException(
@@ -252,6 +273,7 @@ export class UsersService {
   }
 
   async bulkRemove(botId: bigint, ids: number[], actorId: bigint) {
+    await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
     if (!Array.isArray(ids) || ids.length === 0) {
       throw new BadRequestException('Chưa chọn thành viên nào để xoá');
     }
@@ -261,6 +283,9 @@ export class UsersService {
       where: { botId, id: { in: bigIds } },
       include: { _count: { select: { orders: true, tickets: true } } },
     });
+    if (candidates.length !== new Set(bigIds).size) {
+      throw new ForbiddenException('Danh sách chứa thành viên ngoài phạm vi bot.');
+    }
 
     const deletableIds: bigint[] = [];
     let skipped = 0;
@@ -304,6 +329,7 @@ export class UsersService {
     entries: ImportUserEntry[],
     actorId: bigint,
   ) {
+    await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
     if (!Array.isArray(entries) || entries.length === 0) {
       throw new BadRequestException('Danh sách JSON trống hoặc không phải mảng');
     }
@@ -370,7 +396,8 @@ export class UsersService {
     };
   }
 
-  async createDemoUser(botId: bigint, username?: string, firstName?: string) {
+  async createDemoUser(botId: bigint, actorId: bigint, username?: string, firstName?: string) {
+    await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
     const randomTgId = BigInt(
       Math.floor(100_000_000 + Math.random() * 899_999_999),
     );

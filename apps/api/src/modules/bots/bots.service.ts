@@ -5,6 +5,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { randomBytes } from 'crypto';
+import { assertBotAccess } from '../../common/guards/bot-access';
 import { Prisma } from '@prisma/client';
 import { DEFAULT_BOT_UI_CONFIG } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -15,6 +16,8 @@ import { TelegramManagerService } from '../telegram/telegram-manager.service';
 
 @Injectable()
 export class BotsService {
+  private customEmojiCache: { expiresAt: number; items: { emoji: string; customEmojiId: string }[] } | null = null;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly crypto: CryptoService,
@@ -38,6 +41,8 @@ export class BotsService {
         uiConfigJson: true,
         createdAt: true,
         updatedAt: true,
+        enableReferrals: true,
+        channelUrl: true,
         _count: {
           select: {
             categories: true,
@@ -55,7 +60,8 @@ export class BotsService {
     }));
   }
 
-  async getById(botId: bigint) {
+  async getById(botId: bigint, actorId: bigint) {
+    await assertBotAccess(this.prisma, actorId, botId);
     const bot = await this.prisma.bot.findUnique({
       where: { id: botId },
       select: {
@@ -71,6 +77,44 @@ export class BotsService {
     });
     if (!bot) throw new NotFoundException('Không tìm thấy Bot');
     return bot;
+  }
+
+  async listCustomEmojis(botId: bigint, actorId: bigint) {
+    await assertBotAccess(this.prisma, actorId, botId);
+    if (this.customEmojiCache && this.customEmojiCache.expiresAt > Date.now()) {
+      return this.customEmojiCache.items;
+    }
+    const bot = await this.prisma.bot.findUnique({
+      where: { id: botId },
+      select: { tokenEncrypted: true },
+    });
+    if (!bot) throw new NotFoundException('Không tìm thấy Bot');
+
+    try {
+      const token = this.crypto.decrypt(bot.tokenEncrypted);
+      const res = await fetch(`https://api.telegram.org/bot${token}/getForumTopicIconStickers`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) return [];
+      const payload = (await res.json()) as {
+        ok?: boolean;
+        result?: Array<{ emoji?: string; custom_emoji_id?: string }>;
+      };
+      if (!payload.ok || !Array.isArray(payload.result)) return [];
+      const seen = new Set<string>();
+      const items: { emoji: string; customEmojiId: string }[] = [];
+      for (const s of payload.result) {
+        if (!s.custom_emoji_id || !s.emoji || seen.has(s.custom_emoji_id)) continue;
+        seen.add(s.custom_emoji_id);
+        items.push({ emoji: s.emoji, customEmojiId: s.custom_emoji_id });
+      }
+      if (items.length > 0) {
+        this.customEmojiCache = { expiresAt: Date.now() + 60 * 60 * 1000, items };
+      }
+      return items;
+    } catch {
+      return [];
+    }
   }
 
   async create(
@@ -93,6 +137,7 @@ export class BotsService {
         name: dto.name.trim(),
         username: dto.username?.trim() || null,
         tokenEncrypted: this.crypto.encrypt(dto.token.trim()),
+        permissions: { create: { adminUserId: actorId, role: 'OWNER' } },
         webhookSecret,
         isActive: dto.isActive ?? false,
         uiConfigJson: {
@@ -134,6 +179,7 @@ export class BotsService {
     },
     actorId: bigint,
   ) {
+    await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
     const existing = await this.prisma.bot.findUnique({ where: { id: botId } });
     if (!existing) throw new NotFoundException('Không tìm thấy Bot');
 
@@ -152,26 +198,27 @@ export class BotsService {
       if (this.planService) {
         await this.planService.assertFeature(actorId, 'botUiCustomization');
       }
-      data.uiConfigJson = {
-        ...(typeof existing.uiConfigJson === 'object' && existing.uiConfigJson
-          ? (existing.uiConfigJson as Record<string, unknown>)
-          : DEFAULT_BOT_UI_CONFIG),
-        ...dto.uiConfigJson,
-      } as Prisma.InputJsonValue;
+      const ui = dto.uiConfigJson;
+      for (const [key, max] of Object.entries({ shopName: 120, welcomeMessageEn: 3500, welcomeMessage: 4096, shopCatalogMessage: 3500, channelNotice: 1500, supportContact: 3500, guideMessage: 3500, apiMessage: 3500 })) {
+        if (ui[key] === undefined) continue;
+        const value = ui[key];
+        if (typeof value !== 'string' || value.length > max || (['welcomeMessage', 'supportContact'].includes(key) && !value.trim()))
+          throw new BadRequestException('Nội dung cài đặt shop không hợp lệ.');
+      }
+      if (ui.currencyLabel !== undefined && !['đ', 'VNĐ', 'VND'].includes(String(ui.currencyLabel)))
+        throw new BadRequestException('Đơn vị hiển thị giá không hợp lệ.');
     }
 
-    const updated = await this.prisma.bot.update({
-      where: { id: botId },
-      data,
-      select: {
-        id: true,
-        name: true,
-        telegramBotId: true,
-        username: true,
-        isActive: true,
-        uiConfigJson: true,
-        updatedAt: true,
-      },
+    const updated = await this.prisma.$transaction(async tx => {
+      if (dto.uiConfigJson !== undefined) {
+        // Merge only edited keys under the database row lock, including saves from other editors.
+        await tx.$executeRaw`UPDATE bots SET ui_config_json =
+          (CASE WHEN jsonb_typeof(ui_config_json) = 'object' THEN ui_config_json ELSE '{}'::jsonb END)
+          || ${JSON.stringify(dto.uiConfigJson)}::jsonb, updated_at = NOW() WHERE id = ${botId}`;
+      }
+      return tx.bot.update({ where: { id: botId }, data, select: {
+        id: true, name: true, telegramBotId: true, username: true, isActive: true, uiConfigJson: true, updatedAt: true,
+      } });
     });
 
     if (tokenRotated) {
@@ -202,6 +249,7 @@ export class BotsService {
   }
 
   async remove(botId: bigint, actorId: bigint) {
+    await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
     const existing = await this.prisma.bot.findUnique({
       where: { id: botId },
       include: { _count: { select: { orders: true } } },
@@ -218,11 +266,18 @@ export class BotsService {
     this.telegramManager.invalidateCache(botId);
 
     await this.prisma.$transaction(async (tx) => {
+      // Keep owner accounts eligible to create a replacement after their last bot is deleted.
+      await tx.adminUser.updateMany({
+        where: { permissions: { some: { botId, role: 'OWNER' } } },
+        data: { canOwnBots: true },
+      });
       await tx.ticketMessage.deleteMany({ where: { ticket: { botId } } });
       await tx.ticket.deleteMany({ where: { botId } });
       await tx.jobOutbox.deleteMany({ where: { botId } });
       await tx.restockSubscription.deleteMany({ where: { botId } });
       await tx.productAccount.deleteMany({ where: { botId } });
+      await tx.referral.deleteMany({ where: { botId } });
+      await tx.bot.update({ where: { id: botId }, data: { inviterProductId: null, newcomerProductId: null } });
       await tx.product.deleteMany({ where: { botId } });
       await tx.category.deleteMany({ where: { botId } });
       await tx.botUser.deleteMany({ where: { botId } });

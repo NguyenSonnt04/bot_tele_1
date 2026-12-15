@@ -6,16 +6,37 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { AdminRole } from '@prisma/client';
+import { AdminRole, Prisma } from '@prisma/client';
+import { normalizeBillingCycle, PlanCode } from '@bot/shared';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { PlanService } from '../../common/plan/plan.service';
+import { assertBotAccess } from '../../common/guards/bot-access';
 
 export interface BotPermissionInput {
   botId: number;
   role: AdminRole;
 }
+
+function staffPermission(botId: bigint): Prisma.BotPermissionWhereInput {
+  return { botId, role: { not: 'OWNER' }, adminUser: { isSuperAdmin: false } };
+}
+
+const staffSelect = (botId?: bigint) => ({
+  id: true,
+  username: true,
+  isSuperAdmin: true,
+  isActive: true,
+  createdAt: true,
+  updatedAt: true,
+  ...(botId === undefined ? { canOwnBots: true, planCode: true } : {}),
+  permissions: {
+    where: botId === undefined ? undefined : staffPermission(botId),
+    include: { bot: { select: { id: true, name: true, username: true } } },
+    orderBy: { botId: 'asc' as const },
+  },
+}) satisfies Prisma.AdminUserSelect;
 
 @Injectable()
 export class StaffService {
@@ -28,31 +49,56 @@ export class StaffService {
   private ensureSuperAdmin(admin: { isSuperAdmin: boolean }) {
     if (!admin.isSuperAdmin) {
       throw new ForbiddenException(
-        'Chỉ SuperAdmin mới có quyền quản lý tài khoản nhân sự & phân quyền.',
+        'Chỉ Super Admin mới có quyền quản lý tài khoản toàn hệ thống.',
       );
     }
   }
 
-  async list(actor: { isSuperAdmin: boolean }) {
-    this.ensureSuperAdmin(actor);
-    const items = await this.prisma.adminUser.findMany({
+  private async authorize(actor: { id: bigint; isSuperAdmin: boolean }, botId?: bigint) {
+    if (botId === undefined) return this.ensureSuperAdmin(actor);
+    await assertBotAccess(this.prisma, actor.id, botId, ['OWNER']);
+  }
+
+  private scopedRole(botId: bigint, permissions?: BotPermissionInput[]) {
+    const permission = permissions?.[0];
+    if (permissions?.length !== 1 || !permission ||
+        BigInt(permission.botId) !== botId || permission.role === 'OWNER') {
+      throw new ForbiddenException('Chỉ được cấp một vai trò nhân viên trên bot đang quản lý.');
+    }
+    return permission.role;
+  }
+
+  async list(actor: { id: bigint; isSuperAdmin: boolean }, botId?: bigint) {
+    await this.authorize(actor, botId);
+    return this.prisma.adminUser.findMany({
+      where: botId === undefined ? undefined : { permissions: { some: staffPermission(botId) } },
       orderBy: { id: 'asc' },
-      select: {
-        id: true,
-        username: true,
-        isSuperAdmin: true,
-        isActive: true,
-        createdAt: true,
-        updatedAt: true,
-        permissions: {
-          include: {
-            bot: { select: { id: true, name: true, username: true } },
-          },
-          orderBy: { botId: 'asc' },
-        },
-      },
+      select: staffSelect(botId),
     });
-    return items;
+  }
+
+  async grant(actor: { id: bigint; isSuperAdmin: boolean }, botId: bigint, username: string, role: AdminRole) {
+    await this.authorize(actor, botId);
+    if (role === 'OWNER') throw new ForbiddenException('Chỉ được cấp vai trò nhân viên.');
+    const staff = await this.prisma.adminUser.findFirst({
+      where: {
+        username: username.trim(), isActive: true, isSuperAdmin: false, canOwnBots: false,
+        permissions: { none: { role: 'OWNER' } },
+      },
+      select: { id: true },
+    });
+    if (!staff) throw new NotFoundException('Không tìm thấy tài khoản nhân viên đang hoạt động.');
+    if (!actor.isSuperAdmin) await this.planService?.assertCanCreateStaff(actor.id, staff.id);
+    const result = await this.prisma.botPermission.createMany({
+      data: { botId, adminUserId: staff.id, role },
+      skipDuplicates: true,
+    });
+    if (!result.count) throw new ConflictException('Nhân viên đã có quyền trên bot này.');
+    await this.audit.log({
+      actorId: actor.id, botId, action: 'STAFF_GRANT', targetType: 'admin_users',
+      targetId: staff.id, metadataRedacted: { role },
+    });
+    return { id: staff.id, botId, role };
   }
 
   async create(
@@ -62,13 +108,21 @@ export class StaffService {
       password: string;
       isSuperAdmin?: boolean;
       isActive?: boolean;
+      canOwnBots?: boolean;
+      planCode?: PlanCode;
       permissions?: BotPermissionInput[];
     },
+    botId?: bigint,
   ) {
-    this.ensureSuperAdmin(actor);
-    if (this.planService) {
-      await this.planService.assertCanCreateStaff(actor.id);
+    await this.authorize(actor, botId);
+    if (botId !== undefined) {
+      if (dto.isSuperAdmin !== undefined || dto.isActive !== undefined ||
+          dto.canOwnBots !== undefined || dto.planCode !== undefined) {
+        throw new ForbiddenException('Cài đặt tài khoản toàn hệ thống cần quyền Super Admin.');
+      }
+      this.scopedRole(botId, dto.permissions);
     }
+    if (!actor.isSuperAdmin) await this.planService?.assertCanCreateStaff(actor.id);
 
     const username = dto.username.trim();
     if (!username || username.length < 3) {
@@ -97,6 +151,8 @@ export class StaffService {
         passwordHash,
         isSuperAdmin: Boolean(dto.isSuperAdmin),
         isActive: dto.isActive ?? true,
+        canOwnBots: dto.canOwnBots ?? false,
+        planCode: dto.planCode ?? undefined,
         permissions: {
           create: Array.from(dedupedPerms.entries()).map(([botId, role]) => ({
             botId: BigInt(botId),
@@ -104,20 +160,12 @@ export class StaffService {
           })),
         },
       },
-      select: {
-        id: true,
-        username: true,
-        isSuperAdmin: true,
-        isActive: true,
-        createdAt: true,
-        permissions: {
-          include: { bot: { select: { id: true, name: true, username: true } } },
-        },
-      },
+      select: staffSelect(botId),
     });
 
     await this.audit.log({
       actorId: actor.id,
+      botId,
       action: 'STAFF_CREATE',
       targetType: 'admin_users',
       targetId: created.id,
@@ -138,10 +186,30 @@ export class StaffService {
       password?: string;
       isSuperAdmin?: boolean;
       isActive?: boolean;
+      canOwnBots?: boolean;
+      planCode?: PlanCode;
       permissions?: BotPermissionInput[];
     },
+    botId?: bigint,
   ) {
-    this.ensureSuperAdmin(actor);
+    await this.authorize(actor, botId);
+    if (botId !== undefined) {
+      if (dto.password !== undefined || dto.isSuperAdmin !== undefined ||
+          dto.isActive !== undefined || dto.canOwnBots !== undefined || dto.planCode !== undefined) {
+        throw new ForbiddenException('Chủ bot chỉ được đổi vai trò nhân viên trên bot đang quản lý.');
+      }
+      const role = this.scopedRole(botId, dto.permissions);
+      const result = await this.prisma.botPermission.updateMany({
+        where: { ...staffPermission(botId), adminUserId: staffId },
+        data: { role },
+      });
+      if (!result.count) throw new ForbiddenException('Nhân viên nằm ngoài phạm vi bot.');
+      await this.audit.log({
+        actorId: actor.id, botId, action: 'STAFF_UPDATE', targetType: 'admin_users',
+        targetId: staffId, metadataRedacted: { role },
+      });
+      return { id: staffId, botId, role };
+    }
 
     const existing = await this.prisma.adminUser.findUnique({
       where: { id: staffId },
@@ -170,7 +238,7 @@ export class StaffService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (dto.permissions !== undefined) {
+      if (dto.permissions != null) {
         await tx.botPermission.deleteMany({ where: { adminUserId: staffId } });
         const deduped = new Map<number, AdminRole>();
         for (const p of dto.permissions) {
@@ -190,24 +258,18 @@ export class StaffService {
       return tx.adminUser.update({
         where: { id: staffId },
         data: {
-          ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
-          ...(dto.isSuperAdmin !== undefined
+          ...(dto.isActive != null ? { isActive: dto.isActive } : {}),
+          ...(dto.isSuperAdmin != null
             ? { isSuperAdmin: dto.isSuperAdmin }
             : {}),
+          ...(dto.canOwnBots != null ? { canOwnBots: dto.canOwnBots } : {}),
+          ...(dto.planCode ? {
+            planCode: dto.planCode,
+            planBillingCycle: normalizeBillingCycle(existing.planBillingCycle, dto.planCode),
+          } : {}),
           ...(passwordHash ? { passwordHash } : {}),
         },
-        select: {
-          id: true,
-          username: true,
-          isSuperAdmin: true,
-          isActive: true,
-          updatedAt: true,
-          permissions: {
-            include: {
-              bot: { select: { id: true, name: true, username: true } },
-            },
-          },
-        },
+        select: staffSelect(),
       });
     });
 
@@ -220,6 +282,7 @@ export class StaffService {
         username: updated.username,
         isSuperAdmin: updated.isSuperAdmin,
         isActive: updated.isActive,
+        ...(dto.planCode ? { fromPlan: existing.planCode, toPlan: dto.planCode } : {}),
         passwordChanged: Boolean(passwordHash),
         botCount: updated.permissions.length,
       },
@@ -228,8 +291,18 @@ export class StaffService {
     return updated;
   }
 
-  async remove(actor: { id: bigint; isSuperAdmin: boolean }, staffId: bigint) {
-    this.ensureSuperAdmin(actor);
+  async remove(actor: { id: bigint; isSuperAdmin: boolean }, staffId: bigint, botId?: bigint) {
+    await this.authorize(actor, botId);
+    if (botId !== undefined) {
+      const result = await this.prisma.botPermission.deleteMany({
+        where: { ...staffPermission(botId), adminUserId: staffId },
+      });
+      if (!result.count) throw new ForbiddenException('Nhân viên nằm ngoài phạm vi bot.');
+      await this.audit.log({
+        actorId: actor.id, botId, action: 'STAFF_REVOKE', targetType: 'admin_users', targetId: staffId,
+      });
+      return { deleted: true, id: staffId };
+    }
     if (actor.id === staffId) {
       throw new BadRequestException('Không thể tự xoá tài khoản đang đăng nhập');
     }

@@ -1,6 +1,6 @@
 import { config as loadEnv } from 'dotenv';
 import { resolve } from 'path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ConfigService } from '@nestjs/config';
 import { AccountStatus, OrderStatus, StockMode } from '@prisma/client';
 import { PrismaService } from '../common/prisma/prisma.service';
@@ -10,6 +10,8 @@ import { ProductsService } from '../modules/products/products.service';
 import { AccountsService } from '../modules/accounts/accounts.service';
 import { OrdersService } from '../modules/orders/orders.service';
 import { TicketsService } from '../modules/tickets/tickets.service';
+import { OutboxWorker } from '../modules/telegram/outbox.worker';
+import { TelegramManagerService } from '../modules/telegram/telegram-manager.service';
 
 loadEnv({ path: resolve(__dirname, '../../../../.env') });
 loadEnv();
@@ -39,7 +41,7 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
   beforeAll(async () => {
     await prisma.$connect();
 
-    const admin = await prisma.adminUser.findFirstOrThrow();
+    const admin = await prisma.adminUser.findFirstOrThrow({ where: { isSuperAdmin: true, isActive: true } });
     adminId = admin.id;
 
     const bot = await prisma.bot.create({
@@ -182,9 +184,9 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
       botUserId: testUserId,
       productId: k02ProductId,
       quantity: 1,
-      idempotencyKey: 'race-req-0',
+      idempotencyKey: firstOrder.idempotencyKey!,
     });
-    expect(retried.orderCode).toBeTruthy();
+    expect(retried.id).toBe(firstOrder.id);
 
     // Cancel 1 order -> releases 1 account back to AVAILABLE
     const cancelRes = await ordersService.cancelOrder(firstOrder.id, adminId);
@@ -212,13 +214,35 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
       adminId,
       'E2E manual confirm',
     );
-    expect(confirmRes.order.status).toBe(OrderStatus.DELIVERED);
+    expect(confirmRes.order).toMatchObject({ status: OrderStatus.PAID, deliveredAt: null, warrantyExpiresAt: null });
     expect(confirmRes.deliveredCount).toBe(1);
 
-    const outboxJob = await prisma.jobOutbox.findFirst({
+    const outboxJob = await prisma.jobOutbox.findFirstOrThrow({
       where: { botId: testBotId, jobType: 'DELIVER_ORDER' },
     });
-    expect(outboxJob).not.toBeNull();
+    const sendMessage = vi.fn(async () => {
+      expect(await prisma.order.findUniqueOrThrow({ where: { id: thirdOrder.id } }))
+        .toMatchObject({ status: OrderStatus.PAID, deliveredAt: null });
+    });
+    const manager = { getOrCreateBot: async () => ({ api: { sendMessage } }) } as unknown as TelegramManagerService;
+    const worker = new OutboxWorker(prisma, crypto, manager);
+    const restartedWorker = new OutboxWorker(prisma, crypto, manager);
+    const activeClaim = await prisma.jobOutbox.update({
+      where: { id: outboxJob.id }, data: { status: 'PROCESSING', attempts: 1, nextRunAt: new Date(Date.now() + 60_000) },
+    });
+    await restartedWorker['processOne'](activeClaim);
+    expect(sendMessage).not.toHaveBeenCalled();
+    const expiredClaim = await prisma.jobOutbox.update({
+      where: { id: outboxJob.id }, data: { nextRunAt: new Date(0) },
+    });
+    await Promise.all([worker['processOne'](expiredClaim), restartedWorker['processOne'](expiredClaim)]);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const delivered = await prisma.order.findUniqueOrThrow({ where: { id: thirdOrder.id } });
+    expect(delivered.status).toBe(OrderStatus.DELIVERED);
+    expect(delivered.deliveredAt).toBeInstanceOf(Date);
+    expect(delivered.warrantyExpiresAt?.getTime()).toBe(delivered.deliveredAt!.getTime() + 48 * 3600_000);
+    expect(await prisma.jobOutbox.findUniqueOrThrow({ where: { id: outboxJob.id } }))
+      .toMatchObject({ status: 'DONE', attempts: 2 });
 
     // Immutability guard: editing or deleting SOLD account must fail
     const soldAcc = await prisma.productAccount.findFirstOrThrow({
@@ -237,6 +261,36 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
       subject: 'Account checkpoint',
       message: 'Khong dang nhap duoc',
     });
+
+    const { items: newNotices } = await ticketsService.listNotifications(adminId, testBotId, true);
+    expect(newNotices).toEqual([
+      expect.objectContaining({
+        ticketId: ticket.id.toString(),
+        orderCode: thirdOrder.orderCode,
+        customerName: 'E2E',
+        kind: 'NEW_REQUEST',
+        preview: 'Khong dang nhap duoc',
+        unread: true,
+      }),
+    ]);
+
+    await ticketsService.getById(ticket.id, adminId);
+    expect((await ticketsService.listNotifications(adminId, testBotId, true)).items).toEqual([]);
+    const { items: readNotices } = await ticketsService.listNotifications(adminId, testBotId, false);
+    expect(readNotices).toEqual([{ ...newNotices[0], unread: false }]);
+
+    const followUp = await prisma.ticketMessage.create({
+      data: { ticketId: ticket.id, senderType: 'CUSTOMER', content: 'Toi da gui them anh' },
+    });
+    await prisma.ticket.update({ where: { id: ticket.id }, data: { hasUnreadCustomerMsg: true } });
+    expect((await ticketsService.listNotifications(adminId, testBotId, true)).items).toEqual([
+      {
+        ...newNotices[0],
+        kind: 'CUSTOMER_MESSAGE',
+        preview: followUp.content,
+        sentAt: followUp.createdAt,
+      },
+    ]);
 
     const swapRes = await ticketsService.swapWarrantyAccount(
       ticket.id,

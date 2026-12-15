@@ -68,9 +68,14 @@ export class BotsController {
     return this.botsService.list(admin);
   }
 
+  @Get(':id/custom-emojis')
+  listCustomEmojis(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.botsService.listCustomEmojis(BigInt(id), admin.id);
+  }
+
   @Get(':id')
-  getById(@Param('id') id: string) {
-    return this.botsService.getById(BigInt(id));
+  getById(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.botsService.getById(BigInt(id), admin.id);
   }
 
   @Post()

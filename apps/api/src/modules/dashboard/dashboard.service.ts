@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { OrderSource, OrderStatus, PaymentMethod, Prisma, TicketStatus } from '@prisma/client';
 import type { DashboardPeriod, DashboardPoint } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { accountingRoles, assertBotAccess } from '../../common/guards/bot-access';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -78,7 +79,8 @@ function summarize(series: DashboardPoint[]) {
 export class DashboardService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getSummary(botId: bigint, now = new Date()) {
+  async getSummary(botId: bigint, actorId: bigint, now = new Date()) {
+    await assertBotAccess(this.prisma, actorId, botId, accountingRoles);
     const { startOfToday, startOfWeek, startOfMonth, startOfYear } = getVietnamBoundaries(now);
     const legacyStart = startOfToday - 13 * DAY_MS;
     const dailyStart = new Date(Math.min(startOfWeek, startOfMonth, legacyStart));
@@ -154,7 +156,7 @@ export class DashboardService {
         select: { id: true, name: true, username: true, isActive: true },
       }),
       this.prisma.order.findMany({
-        where: { botId },
+        where: { botId, botUser: { botId } },
         orderBy: { id: 'desc' },
         take: 6,
         select: {

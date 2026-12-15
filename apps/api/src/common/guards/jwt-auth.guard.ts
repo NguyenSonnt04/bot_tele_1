@@ -8,6 +8,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { internalAdminUsername } from '../internal-mode';
 
 export interface JwtAdminPayload {
   sid?: string;
@@ -46,9 +47,11 @@ export class JwtAuthGuard implements CanActivate {
     }
     const adminUserId = BigInt(payload.sub);
     const sessionId = payload.sid ?? createHash('sha256').update(token).digest('hex');
+    const internalUsername = internalAdminUsername();
+    const adminWhere = { isActive: true, ...(internalUsername ? { username: internalUsername } : {}) };
     const sessionWhere = {
       id: sessionId, adminUserId, revokedAt: null, expiresAt: { gt: new Date() },
-      admin: { isActive: true, ...(payload.sid ? {} : { legacySessionsDisabled: false }) },
+      admin: { ...adminWhere, ...(payload.sid ? {} : { legacySessionsDisabled: false }) },
     };
     const readSession = () => this.prisma.adminSession.findFirst({
       where: sessionWhere,
@@ -58,9 +61,10 @@ export class JwtAuthGuard implements CanActivate {
     if (!session && !payload.sid) {
       // Register a pre-session JWT on first use. Its digest is never a bearer credential.
       const admin = await this.prisma.adminUser.findUnique({
-        where: { id: adminUserId }, select: { legacySessionsDisabled: true, isActive: true },
+        where: { id: adminUserId, ...adminWhere, legacySessionsDisabled: false },
+        select: { id: true },
       });
-      if (!admin?.isActive || admin.legacySessionsDisabled) throw new UnauthorizedException();
+      if (!admin) throw new UnauthorizedException();
       await this.prisma.adminSession.upsert({
         where: { id: sessionId }, update: { id: sessionId },
         create: {

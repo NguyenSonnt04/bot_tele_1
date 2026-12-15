@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import {
   AUTH_LOGOUT_EVENT,
+  apiFetch,
   forceLogout,
   getAuthToken,
   hasRawStoredToken,
@@ -14,15 +15,21 @@ import {
   clearQuerySessionCache,
   hydrateQueryClientFromSession,
 } from './lib/queryCache';
-import { AdminLayout } from './components/AdminLayout';
+import { AdminLayout, type AdminIdentity } from './components/AdminLayout';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { BotsPage } from './pages/BotsPage';
+import { BotSettingsPage } from './pages/BotSettingsPage';
 import { BotUiPage } from './pages/BotUiPage';
+import { CommunityPage } from './pages/CommunityPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { ProductsPage } from './pages/ProductsPage';
+import { SuppliersPage } from './pages/SuppliersPage';
 import { ProductAccountsPage } from './pages/ProductAccountsPage';
 import { OrdersPage } from './pages/OrdersPage';
+import { PaymentsPage } from './pages/PaymentsPage';
+import { PaymentSettingsPage } from './pages/PaymentSettingsPage';
+import { ShopPage } from './pages/ShopPage';
 import { UsersPage } from './pages/UsersPage';
 import { TicketsPage } from './pages/TicketsPage';
 import { StaffPage } from './pages/StaffPage';
@@ -49,8 +56,17 @@ if (getAuthToken()) {
 attachQuerySessionPersistence(queryClient);
 
 function ProtectedRoutes() {
+  const { search } = useLocation();
   const hadRawToken = hasRawStoredToken();
   const token = getAuthToken();
+  const { data: admin } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: () => apiFetch<AdminIdentity>('/auth/me'),
+    enabled: Boolean(token),
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+    retry: false,
+  });
 
   useEffect(() => {
     const onLogout = () => {
@@ -111,27 +127,43 @@ function ProtectedRoutes() {
     );
   }
   return (
-    <AdminLayout>
+    <AdminLayout admin={admin}>
       <Routes>
-        <Route path="/admin/dashboard" element={<DashboardPage />} />
+        <Route path="/admin/dashboard" element={<DashboardPage showStaff={admin?.internalMode === false} />} />
         <Route path="/admin/bots" element={<BotsPage />} />
+        <Route path="/admin/bot-settings" element={<BotSettingsPage />} />
         <Route path="/admin/bot-ui" element={<BotUiPage />} />
+        <Route path="/admin/channel" element={<CommunityPage section="channel" />} />
+        <Route path="/admin/referrals" element={<CommunityPage section="referrals" />} />
         <Route path="/admin/categories" element={<CategoriesPage />} />
         <Route path="/admin/products" element={<ProductsPage />} />
+        <Route path="/admin/suppliers" element={<SuppliersPage />} />
         <Route
           path="/admin/products/:productId/accounts"
           element={<ProductAccountsPage />}
         />
         <Route path="/admin/orders" element={<OrdersPage />} />
+        <Route path="/admin/bank_accounts" element={<Navigate to={{ pathname: '/admin/payments/domestic', search }} replace />} />
+        <Route path="/admin/payments/settings" element={<PaymentSettingsPage section="general" />} />
+        <Route path="/admin/payments/qr" element={<PaymentSettingsPage section="qr" />} />
+        <Route path="/admin/payments/domestic" element={<PaymentsPage />} />
+        <Route path="/admin/payments/international" element={<PaymentSettingsPage section="international" />} />
         <Route path="/admin/users" element={<UsersPage />} />
         <Route path="/admin/tickets" element={<TicketsPage />} />
         <Route path="/admin/broadcast" element={<BroadcastPage />} />
-        <Route path="/admin/staff" element={<StaffPage />} />
+        <Route
+          path="/admin/staff"
+          element={admin?.internalMode
+            ? <Navigate to={{ pathname: '/admin/audit', search }} replace />
+            : admin?.internalMode === false ? <StaffPage /> : null}
+        />
         <Route path="/admin/settings" element={<SettingsPage />} />
         <Route path="/admin/audit" element={<AuditLogsPage />} />
         <Route
           path="/admin/account/subscription"
-          element={<AccountSubscriptionPage />}
+          element={admin?.internalMode
+            ? <Navigate to={{ pathname: '/admin/account/profile', search }} replace />
+            : admin?.internalMode === false ? <AccountSubscriptionPage /> : null}
         />
         <Route
           path="/admin/account/activity"
@@ -139,7 +171,7 @@ function ProtectedRoutes() {
         />
         <Route
           path="/admin/account/profile"
-          element={<AccountProfilePage />}
+          element={<AccountProfilePage showSubscription={admin?.internalMode === false} />}
         />
         <Route
           path="/admin/account"
@@ -157,6 +189,7 @@ export function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/shop/:botId" element={<ShopPage />} />
           <Route path="/*" element={<ProtectedRoutes />} />
         </Routes>
       </BrowserRouter>

@@ -23,7 +23,7 @@ const COLORS = {
 const URLS = {
   web: 'http://localhost:5173',
   api: 'http://localhost:3001/api',
-  health: 'http://localhost:3001/api/health',
+  health: 'http://127.0.0.1:3001/api/health',
 };
 
 const services = {
@@ -173,6 +173,25 @@ function startService(svc) {
   return child;
 }
 
+async function startWebWhenApiReady() {
+  logDev('Dang cho API san sang truoc khi khoi dong WEB...', COLORS.yellow);
+  const deadline = Date.now() + 60_000;
+
+  while (!shuttingDown && services.api.child && Date.now() < deadline) {
+    const response = await fetch(URLS.health, { signal: AbortSignal.timeout(1500) }).catch(() => null);
+    if (response?.ok && !shuttingDown && services.api.child) {
+      startService(services.web);
+      return true;
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
+  }
+
+  if (!shuttingDown) {
+    logDev('API chua san sang. Xem log [API], bam [R] de thu lai hoac [W] de chay WEB rieng.', COLORS.red);
+  }
+  return false;
+}
+
 function killProcessTree(child) {
   return new Promise((resolveKill) => {
     if (!child || !child.pid || child.exitCode !== null) {
@@ -289,7 +308,12 @@ async function restartTargets(keys) {
     if (shuttingDown) return;
     for (const k of keys) {
       services[k].restartCount += 1;
-      startService(services[k]);
+    }
+    if (keys.includes('api')) {
+      startService(services.api);
+      if (keys.includes('web') && !(await startWebWhenApiReady())) return;
+    } else {
+      startService(services.web);
     }
     logDev(`Da khoi dong lai ${names}.`, COLORS.green);
   });
@@ -315,8 +339,9 @@ async function rebuildSharedAndRestart() {
     services.api.restartCount += 1;
     services.web.restartCount += 1;
     startService(services.api);
-    startService(services.web);
-    logDev('Da restart API + WEB sau khi build @bot/shared.', COLORS.green);
+    if (await startWebWhenApiReady()) {
+      logDev('Da restart API + WEB sau khi build @bot/shared.', COLORS.green);
+    }
   });
 }
 
@@ -564,8 +589,8 @@ function bootstrap() {
 
   printBanner();
   startService(services.api);
-  startService(services.web);
   setupKeyboardShortcuts();
+  void withActionLock('start WEB', startWebWhenApiReady);
 }
 
 process.on('SIGINT', () => void shutdown(0));

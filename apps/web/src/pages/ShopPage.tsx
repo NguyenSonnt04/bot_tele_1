@@ -1,0 +1,305 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Check, Copy, Package, QrCode, Send } from 'lucide-react';
+import { formatVnd } from '@bot/shared';
+import { Button } from '../components/ui/button';
+import { Input } from '../components/ui/input';
+import { Textarea } from '../components/ui/textarea';
+
+type Product = { id: number | string; name: string; description?: string; category?: string; priceVnd: number | string; maxQuantity: number };
+type Catalog = { name: string; vietQrEnabled: boolean; products: Product[] };
+type Session = { token: string; telegramUrl: string; expiresAt: string; productId?: string; quantity?: number };
+type Order = {
+  orderCode: string; status: string; name?: string; quantity: number; totalVnd: number | string;
+  paidVnd: number | string; dueVnd: number | string; reservedUntil: string | null; qrUrl: string | null;
+  transferContent: string;
+  payment: { bankCode: string; accountNumber: string; accountHolder: string } | null;
+  deliveryPrompt?: string | null;
+};
+type Checkout = { buyer: { name: string } | null; order: Order | null };
+
+async function request<T>(path: string, method = 'GET', token?: string, body?: unknown): Promise<T> {
+  const res = await fetch('/api/shop/' + path, {
+    method,
+    headers: {
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw Object.assign(new Error(Array.isArray(data.message) ? data.message.join(', ') : data.message || 'Không thể kết nối cửa hàng.'), {
+      status: res.status,
+    });
+  }
+  return data as T;
+}
+
+function CopyButton({ value, label }: { value: string; label: string }) {
+  const [result, setResult] = useState<'copied' | 'failed' | null>(null);
+  useEffect(() => {
+    if (!result) return;
+    const timer = window.setTimeout(() => setResult(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [result]);
+  return <Button type="button" variant="ghost" size="sm" aria-label={'Sao chép ' + label}
+    onClick={async () => {
+      try {
+        await navigator.clipboard.writeText(value);
+        setResult('copied');
+      } catch {
+        setResult('failed');
+      }
+    }}>
+    {result === 'copied' ? <Check className="size-4" /> : <Copy className="size-4" />}
+    <span aria-live="polite">{result === 'copied' ? 'Đã chép' : result === 'failed' ? 'Hãy sao chép thủ công' : 'Sao chép'}</span>
+  </Button>;
+}
+
+function OrderPayment({ order, onNew }: { order: Order; onNew: () => void }) {
+  const { payment, qrUrl, status, orderCode } = order;
+  const [now, setNow] = useState(Date.now());
+  const [failedQr, setFailedQr] = useState('');
+  useEffect(() => {
+    if (!order.reservedUntil || status !== 'PENDING_PAYMENT') return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [order.reservedUntil, status]);
+  const seconds = order.reservedUntil ? Math.max(0, Math.ceil((Date.parse(order.reservedUntil) - now) / 1000)) : 0;
+  const payable = payment && seconds > 0;
+  const expired = status === 'EXPIRED' || (status === 'PENDING_PAYMENT' && seconds === 0);
+  const deliveryText: Record<string, string> = {
+    PAID: 'Đã nhận đủ tiền. Shop đang chuẩn bị gửi hàng qua Telegram.',
+    DELIVERED: 'Đã gửi hàng vào cuộc trò chuyện Telegram của bạn.',
+    EXCEPTION: 'Đơn cần shop kiểm tra. Hãy gửi mã đơn qua Telegram nếu cần hỗ trợ.',
+    CANCELLED: 'Đơn đã hủy.',
+    REFUNDED: 'Đơn đã được hoàn tiền.',
+  };
+  return <>
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-lg font-semibold">Đơn {orderCode}</h2>
+      {payable && <span className="rounded-md bg-muted px-2.5 py-1 text-sm tabular-nums">
+        Hạn thanh toán {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
+      </span>}
+    </div>
+    <p className="text-sm text-muted-foreground">{order.name} × {order.quantity}</p>
+    <p className="mb-4 mt-1 text-3xl font-semibold tracking-tight tabular-nums">{formatVnd(order.totalVnd)}</p>
+    {BigInt(order.paidVnd) > 0n && <p className="mb-4 text-sm">Đã ghi nhận {formatVnd(order.paidVnd)}</p>}
+    {payable ? <>
+      <div className="border-y border-border py-5 text-center">
+        {qrUrl && failedQr !== qrUrl && <img src={qrUrl} onError={() => setFailedQr(qrUrl)}
+          referrerPolicy="no-referrer" width={208} height={208}
+          alt={'Mã VietQR cho đơn ' + orderCode} className="mx-auto block rounded-md bg-white p-2" />}
+        <p className="mt-2 text-sm text-muted-foreground">
+          {failedQr === qrUrl ? 'Ảnh QR chưa tải được. Bạn có thể chuyển khoản theo thông tin bên dưới.'
+            : 'Quét bằng ứng dụng ngân hàng hoặc sao chép thông tin chuyển khoản.'}
+        </p>
+      </div>
+      <dl className="mt-4 divide-y divide-border text-sm">
+        {[
+          ['Ngân hàng', payment.bankCode, ''],
+          ['Chủ tài khoản', payment.accountHolder, ''],
+          ['Số tài khoản', payment.accountNumber, payment.accountNumber],
+          ['Còn phải trả', formatVnd(order.dueVnd), String(order.dueVnd)],
+          ['Nội dung chuyển khoản', order.transferContent, order.transferContent],
+        ].map(([label, value, copy]) => <div key={label} className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 py-1.5">
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="flex flex-wrap items-center gap-1 font-medium"><span className="break-all tabular-nums">{value}</span>
+            {copy && <CopyButton key={copy} value={copy} label={label.toLowerCase()} />}
+          </dd>
+        </div>)}
+      </dl>
+      <p className="mt-4 text-sm text-muted-foreground" role="status">
+        {BigInt(order.paidVnd) > 0n ? 'Đang chờ khoản chuyển bổ sung.' : 'Đang chờ ngân hàng xác nhận.'}
+      </p>
+    </> : <>
+      <p className="rounded-md bg-muted p-3 text-sm leading-relaxed" role="status">{expired
+        ? 'Hóa đơn đã hết hạn. Nếu tiền đã chuyển, hãy theo dõi tại đây hoặc gửi mã đơn cho shop qua Telegram.'
+        : deliveryText[status] ?? 'Đang kiểm tra trạng thái đơn hàng.'}</p>
+      {(expired || ['DELIVERED', 'CANCELLED', 'REFUNDED'].includes(status)) &&
+        <Button type="button" variant="outline" onClick={onNew} className="mt-4">Mua đơn mới</Button>}
+    </>}
+  </>;
+}
+
+function Shop({ botId }: { botId: string }) {
+  const storageKey = 'botdesk-shop:' + botId;
+  const [session, setSession] = useState<Session | null>(() => {
+    try { return JSON.parse(sessionStorage.getItem(storageKey) || 'null'); }
+    catch { return null; }
+  });
+  const [selectedId, setSelectedId] = useState(session?.productId ?? '');
+  const [quantity, setQuantity] = useState(String(session?.quantity ?? 1));
+  const qc = useQueryClient();
+  function saveSession(next: Session | null) {
+    setSession(next);
+    try {
+      if (next) sessionStorage.setItem(storageKey, JSON.stringify(next));
+      else sessionStorage.removeItem(storageKey);
+    } catch { /* Checkout can continue in this tab. */ }
+  }
+  const catalog = useQuery({
+    queryKey: ['shop-catalog', botId],
+    queryFn: () => request<Catalog>(botId),
+    retry: false,
+    refetchOnWindowFocus: true,
+  });
+  const checkoutKey = ['shop-checkout', botId, session?.token];
+  const checkout = useQuery({
+    queryKey: checkoutKey,
+    queryFn: () => request<Checkout>(botId + '/checkout', 'GET', session?.token),
+    enabled: !!session,
+    retry: false,
+    refetchOnWindowFocus: 'always',
+    refetchInterval: query => {
+      if ((query.state.error as { status?: number } | null)?.status === 404) return false;
+      const result = query.state.data;
+      if (!result?.buyer) return 2000;
+      if (!result.order || ['DELIVERED', 'REFUNDED', 'CANCELLED'].includes(result.order.status)) return false;
+      return result.order.status === 'EXPIRED' ? 10_000 : 3000;
+    },
+  });
+  const order = checkout.data?.order;
+  const buyer = checkout.data?.buyer;
+  const vietQrPaused = catalog.data?.vietQrEnabled === false;
+  const selected = catalog.data?.products.find(item => String(item.id) === selectedId);
+  const expiredSession = (checkout.error as { status?: number } | null)?.status === 404;
+  const n = Number(quantity);
+  const validQuantity = !!selected && Number.isInteger(n) && n >= 1 && n <= selected.maxQuantity;
+
+  const start = useMutation({
+    mutationFn: () => request<Session>(botId + '/session', 'POST'),
+    onSuccess: next => saveSession({ ...next, productId: selectedId, quantity: n }),
+  });
+  const buy = useMutation({
+    mutationFn: () => request<Order | null>(botId + '/checkout', 'POST', session?.token, { productId: selectedId, quantity: n }),
+    onSuccess: result => {
+      qc.setQueryData<Checkout>(checkoutKey, current => ({ buyer: current?.buyer ?? null, order: result }));
+      qc.invalidateQueries({ queryKey: checkoutKey });
+      qc.invalidateQueries({ queryKey: ['shop-catalog', botId] });
+    },
+    onError: () => {
+      qc.invalidateQueries({ queryKey: checkoutKey });
+      qc.invalidateQueries({ queryKey: ['shop-catalog', botId] });
+    },
+  });
+  const answer = useMutation({
+    mutationFn: (value: string) => request(botId + '/checkout/delivery-answer', 'POST', session?.token, { answer: value }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: checkoutKey }),
+  });
+
+  function newOrder() {
+    buy.reset();
+    answer.reset();
+    start.reset();
+    saveSession(null);
+  }
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!validQuantity || vietQrPaused) return;
+    if (buyer) buy.mutate();
+    else if (!session || expiredSession) start.mutate();
+  }
+
+  return <div className="min-h-svh bg-muted/40 text-foreground">
+    <header className="border-b border-border bg-background">
+      <div className="mx-auto flex min-h-16 max-w-6xl items-center gap-3 px-4 sm:px-8">
+        <Package className="size-5 text-primary" aria-hidden="true" />
+        <span className="text-lg font-semibold tracking-tight">{catalog.data?.name ?? 'Cửa hàng'}</span>
+      </div>
+    </header>
+    <main className="mx-auto max-w-6xl px-4 py-8 sm:px-8 sm:py-12">
+      <div className="grid items-start gap-8 lg:grid-cols-[1.1fr_1fr] lg:gap-12">
+        <section aria-labelledby="shop-catalog">
+          <h1 id="shop-catalog" className="mb-5 text-2xl font-semibold tracking-tight">Sản phẩm</h1>
+          {catalog.isPending && <div className="h-24 animate-pulse rounded-md bg-muted motion-reduce:animate-none" aria-label="Đang tải sản phẩm" />}
+          {catalog.isError && <p className="text-sm text-muted-foreground" role="status">{catalog.error.message}</p>}
+          {catalog.data?.products.length === 0 && <p className="text-sm text-muted-foreground">Chưa có sản phẩm mở bán.</p>}
+          <ul className="divide-y divide-border border-y border-border">
+            {catalog.data?.products.map(product => {
+              const id = String(product.id);
+              return <li key={id}>
+                <button type="button" disabled={!!order || buy.isPending || product.maxQuantity === 0} aria-pressed={selectedId === id}
+                  onClick={() => {
+                    setSelectedId(id);
+                    setQuantity('1');
+                    if (session) saveSession({ ...session, productId: id, quantity: 1 });
+                  }}
+                  className="flex w-full items-start justify-between gap-4 rounded-sm px-3 py-4 text-left transition-colors hover:bg-background focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-background disabled:cursor-default">
+                  <span className="min-w-0">
+                    {product.category && <span className="mb-1 block text-sm text-muted-foreground">{product.category}</span>}
+                    <span className={'block break-words font-semibold ' + (selectedId === id ? 'text-primary' : '')}>{product.name}</span>
+                    {product.description && <span className="mt-1 block break-words text-sm text-muted-foreground">{product.description}</span>}
+                  </span>
+                  <span className="shrink-0 text-right text-sm font-medium tabular-nums">
+                    {formatVnd(product.priceVnd)}
+                    {product.maxQuantity === 0 && <span className="mt-1 block font-normal text-muted-foreground">Hết hàng</span>}
+                  </span>
+                </button>
+              </li>;
+            })}
+          </ul>
+        </section>
+
+        <section aria-label="Thanh toán" className="min-w-0 rounded-lg border border-border bg-background p-5 sm:p-7 lg:sticky lg:top-6">
+          {checkout.isError && !expiredSession && <p className="mb-4 text-sm text-destructive" role="alert">{checkout.error.message}</p>}
+          {order ? <>
+            <OrderPayment order={order} onNew={newOrder} />
+            {order.deliveryPrompt && ['PENDING_PAYMENT', 'PAID', 'DELIVERED'].includes(order.status) && !answer.isSuccess &&
+              <form className="mt-6 space-y-3 border-t border-border pt-4" onSubmit={event => {
+                event.preventDefault();
+                answer.mutate(String(new FormData(event.currentTarget).get('answer') ?? '').trim());
+              }}>
+                <label className="block space-y-2 text-sm font-medium">
+                  <span>{order.deliveryPrompt}</span>
+                  <Textarea name="answer" required maxLength={1000} />
+                </label>
+                {answer.isError && <p className="text-sm text-destructive" role="alert">{answer.error.message}</p>}
+                <Button variant="outline" disabled={answer.isPending}>Gửi thông tin nhận hàng</Button>
+              </form>}
+            {answer.isSuccess && <p className="mt-4 text-sm text-muted-foreground" role="status">Đã gửi thông tin nhận hàng.</p>}
+          </> : <form onSubmit={submit} className="space-y-5">
+            <div className="flex items-center gap-2">
+              <QrCode className="size-5 text-primary" aria-hidden="true" />
+              <h2 className="text-lg font-semibold">Thanh toán VietQR</h2>
+            </div>
+            {selected ? <>
+              <div className="flex items-end justify-between gap-3 border-b border-border pb-4">
+                <div>
+                  <p className="mb-2 font-medium">{selected.name}</p>
+                  <label className="grid gap-1 text-sm text-muted-foreground">Số lượng
+                    <Input value={quantity} type="number" inputMode="numeric" min={1} max={selected.maxQuantity} required
+                      className="w-24" onChange={event => {
+                        setQuantity(event.target.value);
+                        if (session) saveSession({ ...session, productId: selectedId, quantity: Number(event.target.value) });
+                      }} />
+                  </label>
+                </div>
+                <p className="text-lg font-semibold tabular-nums">{validQuantity ? formatVnd(BigInt(selected.priceVnd) * BigInt(n)) : '—'}</p>
+              </div>
+              {buyer ? <p className="text-sm" role="status">Nhận hàng qua <strong>{buyer.name}</strong>.</p>
+                : <p className="text-sm text-muted-foreground">Xác nhận Telegram để shop gửi hàng vào đúng cuộc trò chuyện.</p>}
+              {expiredSession && <p className="text-sm text-muted-foreground" role="status">Liên kết đã hết hạn. Hãy tạo liên kết mới.</p>}
+              {(start.isError || buy.isError) && <p className="text-sm text-destructive" role="alert">{start.error?.message ?? buy.error?.message}</p>}
+              {vietQrPaused ? <p className="text-sm text-muted-foreground" role="status">Cửa hàng đang tạm dừng tạo hóa đơn VietQR.</p>
+              : session && !buyer && !expiredSession ? <div className="space-y-2">
+                <Button asChild className="w-full"><a href={session.telegramUrl} target="_blank" rel="noreferrer">
+                  <Send className="size-4" /> Mở Telegram để xác nhận</a></Button>
+                <p className="text-center text-sm text-muted-foreground" role="status">Đang chờ bạn xác nhận trong bot.</p>
+              </div> : <Button className="w-full" disabled={!validQuantity || start.isPending || buy.isPending}>
+                {buy.isPending ? 'Đang tạo đơn…' : start.isPending ? 'Đang tạo liên kết…' : buyer ? 'Tạo đơn và lấy mã VietQR' : 'Kết nối Telegram'}
+              </Button>}
+            </> : <p className="text-sm text-muted-foreground">Chọn một sản phẩm để tiếp tục.</p>}
+          </form>}
+        </section>
+      </div>
+    </main>
+  </div>;
+}
+
+export function ShopPage() {
+  const { botId = '' } = useParams();
+  return <Shop key={botId} botId={botId} />;
+}

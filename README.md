@@ -57,3 +57,23 @@ Hệ thống gồm **Bot Telegram bán hàng tự động** và **Web Admin đa 
 1. **Chốt D01–D05** (đặc biệt là chọn `SePay` hay `payOS` ở D01 và quy tắc bảo hành ở D05).
 2. **Dựng khung dữ liệu & kiểm chứng kỹ thuật P0** ([K01–K05](docs/03-kien-truc.md#kiểm-chứng-kỹ-thuật-trước-khi-mở-bán)): giữ kho `SKIP LOCKED`, nạp lô 10.000 tài khoản lọc trùng, nhận webhook VietQR và giao tự động trên bot thử.
 3. **Hoàn thiện Web Admin & Bot**, chạy đủ [30 ca nghiệm thu](docs/04-nghiem-thu.md) và kiểm chéo bằng [bộ số đối soát mẫu](docs/02-thanh-toan-doi-soat.md#bộ-số-mẫu-kiểm-tra-chéo-tiền-và-kho) trước khi nạp kho thật.
+
+## Nguồn hàng API dùng ví trả trước
+
+**Bán hàng → Nguồn hàng API** dùng để kết nối shop và theo dõi số dư. Chủ bot nạp tiền trực tiếp bên shop nguồn. Trong **Sản phẩm & kho**, chọn loại **Nguồn hàng API**, gắn mã hàng và đặt giới hạn giá vốn, hạn sử dụng. Worker đặt hàng sau khi admin xác nhận thu tiền và kiểm tra hạn trước khi giao. Đơn cần đối soát có trạng thái xử lý riêng trong **Đơn hàng**.
+
+### Kết nối shop đầu tiên
+
+Nastele có sẵn trong **Thêm kết nối**. Chọn Nastele và nhập API key. Khi tạo sản phẩm dùng nguồn Nastele, chọn mặt hàng theo tên trong danh sách API để hệ thống lưu ID. Chỉ bật giao tự động cho hàng đã xác nhận tính hạn từ lúc kích hoạt bằng cách đặt hạn còn lại tối thiểu bằng 0. Nếu mất phản hồi lúc mua, đối soát trong lịch sử Nastele. Nếu cần đổi key, tạo kết nối mới và cập nhật sản phẩm. Nastele hỗ trợ kiểm tra giá trước khi mua. Trần giá vốn không được gửi kèm lệnh mua, nên cần đối soát nếu giá thực tế vượt trần.
+
+Để tự thêm shop tương thích, chọn **Shop khác · Nhập URL API**, nhập URL gốc HTTPS công khai và API key. Adapter dùng chung yêu cầu định dạng dưới đây và xác thực `Authorization: Bearer <key>`. Máy chủ cũng có thể khai báo sẵn địa chỉ qua `SUPPLIER_API_ENDPOINTS`.
+
+| API | Yêu cầu |
+| --- | --- |
+| `GET /balance` | Trả `{ walletId, balanceVnd }`. Mã ví cố định theo tài khoản. API key mới phải trỏ về cùng mã ví khi xoay key. |
+| `GET /stock?sku=...` | Trả `{ available, unitCostVnd, earliestExpiresAt? }`. Tồn là số nguyên. Trường hạn sớm nhất là mốc có múi giờ nếu có thông tin. |
+| `POST /orders` | Nhận `{ sku, quantity, walletId, customerReference, idempotencyKey, maxTotalCostVnd, minRemainingMinutes }`. Trả `{ orderId, costVnd, items: [{ content, expiresAt? }] }`. Phản hồi thành công chứa đủ số lượng ngay. |
+
+Tiền tính theo VND nguyên và có thể trả dưới dạng chuỗi chữ số. Hạn dùng có định dạng ISO 8601 kèm múi giờ. Với hàng có hạn cố định, cấu hình số phút còn lại tối thiểu lớn hơn 0 để bắt buộc mỗi món có hạn dùng hợp lệ.
+
+Shop hoặc adapter phải kiểm tra mã ví, số dư và trần giá trước khi trừ tiền. Mỗi `idempotencyKey` chỉ được tạo một đơn cho cùng ví, kể cả khi có yêu cầu đồng thời hoặc lần đầu bị mất phản hồi. Gửi lại cùng khóa phải trả đúng hàng của đơn gốc. Có thể tra cứu thủ công theo `customerReference` là mã đơn Web Admin.

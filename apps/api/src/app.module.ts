@@ -15,6 +15,7 @@ import { TicketsModule } from './modules/tickets/tickets.module';
 import { TelegramModule } from './modules/telegram/telegram.module';
 import { OperationsModule } from './modules/operations/operations.module';
 import { AccountModule } from './modules/account/account.module';
+import { PaymentsModule } from './modules/payments/payments.module';
 
 @Module({
   imports: [
@@ -36,6 +37,7 @@ import { AccountModule } from './modules/account/account.module';
     TicketsModule,
     TelegramModule,
     OperationsModule,
+    PaymentsModule,
   ],
   controllers: [HealthController],
 })

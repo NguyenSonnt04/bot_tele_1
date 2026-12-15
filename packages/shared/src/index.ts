@@ -1,6 +1,6 @@
 export type AdminRole = 'OWNER' | 'INVENTORY' | 'SUPPORT' | 'ACCOUNTANT';
 
-export type StockMode = 'ACCOUNT_POOL' | 'INFINITE';
+export type StockMode = 'ACCOUNT_POOL' | 'INFINITE' | 'SUPPLIER_API';
 
 export type AccountStatus =
   | 'AVAILABLE'
@@ -37,16 +37,85 @@ export interface DashboardPoint {
 export interface BotQuickUrlButton {
   label: string;
   url: string;
+  iconEmojiId?: string;
+}
+
+export type BotUiButtonIconKey =
+  | 'shop'
+  | 'orders'
+  | 'deposit'
+  | 'language'
+  | 'guide'
+  | 'support'
+  | 'warranty'
+  | 'api'
+  | 'referral'
+  | 'channel'
+  | 'refresh'
+  | 'home';
+
+export const PREMIUM_ICON_MATCHERS: Record<BotUiButtonIconKey, string[]> = {
+  shop: ['🛍', '🛒', '🏪', '💼', '🎁'],
+  orders: ['📦', '🧾', '📋', '🗂', '📁'],
+  deposit: ['💰', '💵', '💳', '💎', '🏦'],
+  language: ['🌐', '🌍', '🌎', '🌏', '🗣'],
+  guide: ['❓', '⁉', '📖', '💡', 'ℹ'],
+  support: ['💬', '🙋', '🎧', '🤝', '💁', '📞'],
+  warranty: ['📝', '🛠', '🔧', '🛡', '⚠'],
+  api: ['🔑', '⚙', '🔌', '💻', '🤖'],
+  referral: ['🎁', '🎉', '⭐', '🏆', '🤝'],
+  channel: ['📢', '📣', '📡', '🔔'],
+  refresh: ['🔄', '♻', '⚡'],
+  home: ['🏠', '🏡', '📌'],
+};
+
+export const DEFAULT_PREMIUM_BUTTON_ICONS: Partial<Record<BotUiButtonIconKey, string>> = {};
+
+export function matchDefaultPremiumIcons(
+  stickers: ReadonlyArray<{ emoji?: string; customEmojiId?: string; custom_emoji_id?: string }>,
+): Partial<Record<BotUiButtonIconKey, string>> {
+  const result: Partial<Record<BotUiButtonIconKey, string>> = {};
+  (Object.keys(PREMIUM_ICON_MATCHERS) as BotUiButtonIconKey[]).forEach((key) => {
+    const candidates = PREMIUM_ICON_MATCHERS[key];
+    for (const candidate of candidates) {
+      const found = stickers.find((s) => s.emoji?.startsWith(candidate));
+      const id = found?.customEmojiId ?? found?.custom_emoji_id;
+      if (id && /^\d{1,20}$/.test(id)) {
+        result[key] = id;
+        return;
+      }
+    }
+  });
+  return { ...result, ...DEFAULT_PREMIUM_BUTTON_ICONS };
 }
 
 export interface BotUiConfig {
   // 1. Menu chính
   welcomeMessage: string;
+  welcomeMessageEn: string;
+  shopCatalogMessage: string;
+  channelNotice: string;
+  shopName: string;
+  currencyLabel: 'đ' | 'VNĐ' | 'VND';
+  showBalanceOnMain: boolean;
   mainMenuColumns: 1 | 2 | 3;
   showFeaturedOnMain: boolean;
   featuredPrefix: string;
 
   // 2. Quick actions
+  shopBtnLabel: string;
+  showDepositBtn: boolean;
+  depositBtnLabel: string;
+  showLanguageBtn: boolean;
+  languageBtnLabel: string;
+  showGuideBtn: boolean;
+  guideBtnLabel: string;
+  guideMessage: string;
+  showSupportBtn: boolean;
+  supportBtnLabel: string;
+  showApiBtn: boolean;
+  apiBtnLabel: string;
+  apiMessage: string;
   showChannelBtn: boolean;
   channelBtnLabel: string;
   showReferralBtn: boolean;
@@ -60,6 +129,7 @@ export interface BotUiConfig {
   showHomeBtn: boolean;
   homeBtnLabel: string;
   customQuickButtons: BotQuickUrlButton[];
+  buttonIcons: Partial<Record<BotUiButtonIconKey, string>>;
   supportContact: string;
 
   // 3. Danh mục
@@ -84,27 +154,51 @@ export interface BotUiConfig {
 }
 
 export const DEFAULT_BOT_UI_CONFIG: BotUiConfig = {
+  welcomeMessageEn: '',
+  shopName: '',
+  currencyLabel: 'đ',
+  showBalanceOnMain: true,
   // 1. Menu chính
   welcomeMessage:
-    'Dưới đây là danh sách các danh mục sản phẩm của chúng tôi.\nVui lòng chọn danh mục bạn muốn xem:',
+    'Chào mừng bạn đến với cửa hàng của chúng tôi!\n\nChúng tôi mang đến trải nghiệm mua sắm trực tuyến nhanh chóng, tiện lợi và đáng tin cậy.\n\nCảm ơn bạn đã tin tưởng và lựa chọn chúng tôi!',
+  shopCatalogMessage:
+    '🛒 Dưới đây là danh sách các danh mục sản phẩm của chúng tôi:\nVui lòng chọn danh mục bạn muốn xem 👇',
+  channelNotice:
+    '📢 Theo dõi kênh Telegram để cập nhật thông tin và ưu đãi mới nhất:\n{{channelUrl}}',
   mainMenuColumns: 2,
   showFeaturedOnMain: true,
   featuredPrefix: '',
 
   // 2. Quick actions
+  shopBtnLabel: '🛍️ Mua Hàng',
+  showDepositBtn: true,
+  depositBtnLabel: '💰 Nạp tiền',
+  showLanguageBtn: true,
+  languageBtnLabel: '🌐 Chọn ngôn ngữ/Language',
+  showGuideBtn: true,
+  guideBtnLabel: '⁉️ Hướng dẫn',
+  guideMessage:
+    'Hướng dẫn mua hàng nhanh:\n\n1. Bấm «🛒 Mua Hàng» để chọn danh mục và sản phẩm cần mua.\n2. Nhập số lượng và chọn phương thức thanh toán (Số dư, VietQR hoặc Binance).\n3. Sau khi thanh toán thành công, hệ thống tự động giao tài khoản ngay lập tức.\n4. Kiểm tra lại đơn hàng bất cứ lúc nào tại mục «📦 Đơn hàng của tôi».\n5. Nếu gặp lỗi sản phẩm, chọn «📝 Báo lỗi & Bảo hành» để được hỗ trợ.',
+  showSupportBtn: true,
+  supportBtnLabel: '💁 Hỗ trợ',
+  showApiBtn: true,
+  apiBtnLabel: '🔑 API',
+  apiMessage:
+    'Tính năng kết nối API giúp đại lý và khách hàng mua hàng tự động.\n\nVui lòng liên hệ bộ phận hỗ trợ để được cấp quyền và nhận tài liệu API.',
   showChannelBtn: true,
   channelBtnLabel: '📣 Kênh thông báo',
   showReferralBtn: true,
-  referralBtnLabel: '🎁 Mời bạn nhận quà',
+  referralBtnLabel: '🎁 Giới thiệu - Đổi thưởng',
   showOrdersBtn: true,
-  ordersBtnLabel: 'Đơn của tôi',
+  ordersBtnLabel: '📦 Đơn hàng của tôi',
   showWarrantyBtn: true,
-  warrantyBtnLabel: 'Bảo hành',
+  warrantyBtnLabel: '📝 Báo lỗi & Bảo hành',
   showRefreshBtn: true,
   refreshBtnLabel: 'Làm mới',
   showHomeBtn: true,
   homeBtnLabel: 'Menu chính',
   customQuickButtons: [],
+  buttonIcons: {},
   supportContact: 'Liên hệ hỗ trợ qua mục Bảo hành ngay trên menu.',
 
   // 3. Danh mục
@@ -131,11 +225,34 @@ export const DEFAULT_BOT_UI_CONFIG: BotUiConfig = {
     'Đơn hàng {{orderCode}} đã hoàn tất.\nSản phẩm: {{productName}}\nHạn bảo hành: {{warrantyInfo}}\n\nThông tin tài khoản:\n{{credentials}}',
 };
 
+const LEGACY_WELCOME_MESSAGE =
+  'Dưới đây là danh sách các danh mục sản phẩm của chúng tôi.\nVui lòng chọn danh mục bạn muốn xem:';
+
 export function mergeBotUiConfig(raw?: Partial<BotUiConfig> | null): BotUiConfig {
   const src = raw && typeof raw === 'object' ? raw : {};
   return {
     ...DEFAULT_BOT_UI_CONFIG,
     ...src,
+    welcomeMessage:
+      !src.welcomeMessage || src.welcomeMessage === LEGACY_WELCOME_MESSAGE
+        ? DEFAULT_BOT_UI_CONFIG.welcomeMessage
+        : src.welcomeMessage,
+    ordersBtnLabel:
+      !src.ordersBtnLabel || src.ordersBtnLabel === 'Đơn của tôi'
+        ? DEFAULT_BOT_UI_CONFIG.ordersBtnLabel
+        : src.ordersBtnLabel,
+    depositBtnLabel:
+      !src.depositBtnLabel || src.depositBtnLabel === '💳 Nạp tiền'
+        ? DEFAULT_BOT_UI_CONFIG.depositBtnLabel
+        : src.depositBtnLabel,
+    warrantyBtnLabel:
+      !src.warrantyBtnLabel || src.warrantyBtnLabel === 'Bảo hành'
+        ? DEFAULT_BOT_UI_CONFIG.warrantyBtnLabel
+        : src.warrantyBtnLabel,
+    referralBtnLabel:
+      !src.referralBtnLabel || src.referralBtnLabel === '🎁 Mời bạn nhận quà'
+        ? DEFAULT_BOT_UI_CONFIG.referralBtnLabel
+        : src.referralBtnLabel,
     categoryHeaderTemplate: src.categoryHeaderTemplate === '{{name}}\nChọn sản phẩm bạn muốn mua:'
       ? DEFAULT_BOT_UI_CONFIG.categoryHeaderTemplate
       : src.categoryHeaderTemplate ?? DEFAULT_BOT_UI_CONFIG.categoryHeaderTemplate,
@@ -157,14 +274,33 @@ export function mergeBotUiConfig(raw?: Partial<BotUiConfig> | null): BotUiConfig
       ? src.customQuickButtons
           .filter((b) => b && typeof b.label === 'string' && typeof b.url === 'string')
           .slice(0, 6)
+          .map((b) => ({
+            label: b.label,
+            url: b.url,
+            ...(typeof b.iconEmojiId === 'string' && /^\d{1,20}$/.test(b.iconEmojiId.trim())
+              ? { iconEmojiId: b.iconEmojiId.trim() }
+              : {}),
+          }))
       : DEFAULT_BOT_UI_CONFIG.customQuickButtons,
+    buttonIcons:
+      src.buttonIcons && typeof src.buttonIcons === 'object'
+        ? Object.fromEntries(
+            Object.entries(src.buttonIcons)
+              .filter(
+                ([, value]) =>
+                  typeof value === 'string' && /^\d{1,20}$/.test(value.trim()),
+              )
+              .map(([key, value]) => [key, (value as string).trim()]),
+          )
+        : {},
   };
 }
 
 export function categoryHeaderParts(template: string, name: string, icon?: string | null) {
+  const effectiveIcon = !icon || /^[📁📂]\uFE0F?$/u.test(icon.trim()) ? '🛒' : icon;
   return template.split(/((?:Danh mục: )?\{\{name\}\}|\{\{icon\}\})/g).map(part => {
     if (part.endsWith('{{name}}')) return { text: part.replace('{{name}}', () => name), bold: true };
-    return { text: part === '{{icon}}' ? (icon || '📁') + ' ' : part, bold: false };
+    return { text: part === '{{icon}}' ? effectiveIcon + ' ' : part, bold: false };
   });
 }
 
@@ -183,10 +319,10 @@ export function productDetailParts(template: string, values: {
   });
 }
 
-export function formatVnd(amount: number | bigint | string): string {
+export function formatVnd(amount: number | bigint | string, label: BotUiConfig['currencyLabel'] = 'đ'): string {
   const numeric = typeof amount === 'bigint' ? Number(amount) : Number(amount);
-  if (!Number.isFinite(numeric)) return '0đ';
-  return `${Math.trunc(numeric).toLocaleString('en-US')}đ`;
+  const value = Number.isFinite(numeric) ? Math.trunc(numeric) : 0;
+  return value.toLocaleString('en-US') + (label === 'VND' || label === 'VNĐ' ? ' ' + label : 'đ');
 }
 
 // ---------------------------------------------------------------------------
@@ -569,3 +705,4 @@ export function getPlanCyclePricing(
   );
 }
 export * from './product-settings';
+export * from './vietqr';

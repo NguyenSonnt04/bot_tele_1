@@ -1,6 +1,7 @@
 import { Button } from '../components/ui/button';
 import { FormEvent, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import {
   Eye,
   EyeOff,
@@ -10,7 +11,8 @@ import {
   Trash2,
   UserCog,
 } from 'lucide-react';
-import { AdminRole } from '@bot/shared';
+import { AdminRole, normalizePlanCode, PlanCode } from '@bot/shared';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { apiFetch } from '../lib/api';
 import {
   INPUT_CLS,
@@ -33,6 +35,8 @@ interface StaffItem {
   username: string;
   isSuperAdmin: boolean;
   isActive: boolean;
+  canOwnBots?: boolean;
+  planCode?: string;
   createdAt: string;
   permissions: {
     botId: number;
@@ -61,6 +65,25 @@ const ROLE_META: Record<AdminRole, { label: string; cls: string }> = {
 };
 
 export function StaffPage() {
+  const [params] = useSearchParams();
+  const { data: me, isLoading } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: () => apiFetch<{ isSuperAdmin: boolean; permissions: { botId: number; role: AdminRole }[] }>('/auth/me'),
+  });
+  if (isLoading) return null;
+  if (me?.isSuperAdmin) return <StaffDirectory />;
+
+  const botId = params.get('bot_id') ?? '';
+  const canManage = me?.permissions.some(permission => String(permission.botId) === botId && permission.role === 'OWNER');
+  return canManage ? <StaffDirectory key={botId} botId={botId} /> : (
+    <SurfaceCard className="p-8 text-sm">Chọn bot bạn sở hữu để quản lý nhân viên.</SurfaceCard>
+  );
+}
+
+function StaffDirectory({ botId }: { botId?: string }) {
+  const botScope = botId ? `?bot_id=${botId}` : '';
+  const listPath = `/admin/staff${botScope}`;
+  const staffPath = (id: number) => `/admin/staff/${id}${botScope}`;
   const qc = useQueryClient();
   const [notice, setNotice] = useState<{
     msg: string;
@@ -69,11 +92,14 @@ export function StaffPage() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<StaffItem | null>(null);
+  const [grantExisting, setGrantExisting] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPwd, setShowPwd] = useState(false);
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [isActive, setIsActive] = useState(true);
+  const [canOwnBots, setCanOwnBots] = useState(false);
+  const [planCode, setPlanCode] = useState<PlanCode>('BASIC');
   const [permMap, setPermMap] = useState<Record<number, AdminRole | ''>>({});
 
   const { data: bots = [] } = useQuery({
@@ -86,28 +112,35 @@ export function StaffPage() {
     isLoading,
     error,
   } = useQuery({
-    queryKey: ['staff'],
-    queryFn: () => apiFetch<StaffItem[]>('/admin/staff'),
+    queryKey: ['staff', botId],
+    queryFn: () => apiFetch<StaffItem[]>(listPath),
   });
+  const availableBots = botId ? bots.filter(bot => String(bot.id) === botId) : bots;
 
-  const openCreate = () => {
+  const openCreate = (existing = false) => {
     setEditing(null);
+    setGrantExisting(existing);
     setUsername('');
     setPassword('');
     setShowPwd(false);
     setIsSuperAdmin(false);
     setIsActive(true);
-    setPermMap({});
+    setCanOwnBots(false);
+    setPlanCode('BASIC');
+    setPermMap(botId ? { [Number(botId)]: 'SUPPORT' } : {});
     setModalOpen(true);
   };
 
   const openEdit = (item: StaffItem) => {
     setEditing(item);
+    setGrantExisting(false);
     setUsername(item.username);
     setPassword('');
     setShowPwd(false);
     setIsSuperAdmin(item.isSuperAdmin);
     setIsActive(item.isActive);
+    setCanOwnBots(item.canOwnBots ?? false);
+    setPlanCode(normalizePlanCode(item.planCode));
     const map: Record<number, AdminRole | ''> = {};
     for (const p of item.permissions) {
       map[p.botId] = p.role;
@@ -124,25 +157,30 @@ export function StaffPage() {
           botId: Number(botId),
           role: role as AdminRole,
         }));
+      const managedFields = botId ? {} : { isSuperAdmin, isActive, canOwnBots, planCode };
 
+      if (grantExisting && botId) {
+        return apiFetch(`/admin/staff/grants${botScope}`, {
+          method: 'POST',
+          body: JSON.stringify({ username: username.trim(), role: permMap[Number(botId)] }),
+        });
+      }
       if (editing) {
-        return apiFetch(`/admin/staff/${editing.id}`, {
+        return apiFetch(staffPath(editing.id), {
           method: 'PATCH',
           body: JSON.stringify({
-            isSuperAdmin,
-            isActive,
+            ...managedFields,
             permissions,
-            ...(password.trim() ? { password: password.trim() } : {}),
+            ...(!botId && password.trim() ? { password: password.trim() } : {}),
           }),
         });
       }
-      return apiFetch('/admin/staff', {
+      return apiFetch(listPath, {
         method: 'POST',
         body: JSON.stringify({
           username: username.trim(),
           password: password.trim(),
-          isSuperAdmin,
-          isActive,
+          ...managedFields,
           permissions,
         }),
       });
@@ -153,7 +191,7 @@ export function StaffPage() {
       setNotice({
         msg: editing
           ? `Đã cập nhật phân quyền cho "${editing.username}".`
-          : `Đã tạo tài khoản "${username.trim()}".`,
+          : grantExisting ? `Đã cấp quyền cho "${username.trim()}".` : `Đã tạo tài khoản "${username.trim()}".`,
         tone: 'success',
       });
     },
@@ -166,7 +204,7 @@ export function StaffPage() {
 
   const toggleActiveMutation = useMutation({
     mutationFn: (item: StaffItem) =>
-      apiFetch(`/admin/staff/${item.id}`, {
+      apiFetch(staffPath(item.id), {
         method: 'PATCH',
         body: JSON.stringify({ isActive: !item.isActive }),
       }),
@@ -180,10 +218,10 @@ export function StaffPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: number) =>
-      apiFetch(`/admin/staff/${id}`, { method: 'DELETE' }),
+      apiFetch(staffPath(id), { method: 'DELETE' }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['staff'] });
-      setNotice({ msg: 'Đã xoá tài khoản nhân sự.', tone: 'success' });
+      setNotice({ msg: botId ? 'Đã thu hồi quyền trên bot.' : 'Đã xoá tài khoản nhân sự.', tone: 'success' });
     },
     onError: (err) =>
       setNotice({
@@ -206,7 +244,7 @@ export function StaffPage() {
         <p className="text-xs text-[#64706c]">
           {error instanceof Error
             ? error.message
-            : 'Chỉ SuperAdmin mới có quyền quản lý nhân sự & phân quyền.'}
+            : 'Không thể tải danh sách nhân sự.'}
         </p>
       </SurfaceCard>
     );
@@ -216,12 +254,17 @@ export function StaffPage() {
     <div className="space-y-5">
       <PageHeader
         title="Nhân sự & Phân quyền"
-        subtitle="Tạo tài khoản nhân viên hoặc đối tác thuê bot, giới hạn quyền truy cập độc lập theo từng bot_id."
+        subtitle={botId ? 'Tạo tài khoản và cấp quyền nhân viên trên bot đang xem.' : 'Quản lý chủ bot, gói dịch vụ và tài khoản nhân sự.'}
         actions={
-          <Button size="toolbar" variant="toolbarPrimary" type="button" onClick={openCreate}>
-            <Plus className="h-3.5 w-3.5" />
-            Thêm tài khoản
-          </Button>
+          <>
+            {botId && <Button size="toolbar" variant="toolbarSecondary" onClick={() => openCreate(true)}>
+              Cấp quyền tài khoản có sẵn
+            </Button>}
+            <Button size="toolbar" variant="toolbarPrimary" type="button" onClick={() => openCreate()}>
+              <Plus className="h-3.5 w-3.5" />
+              Thêm tài khoản
+            </Button>
+          </>
         }
       />
 
@@ -322,9 +365,10 @@ export function StaffPage() {
                         </span>
                       ) : (
                         <span className="inline-flex rounded-full bg-neutral-100 px-2.5 py-0.5 text-[11px] font-medium text-[#64706c] dark:bg-white/[0.07] dark:text-slate-300">
-                          Theo từng Bot
+                          {item.canOwnBots || item.permissions.some(p => p.role === 'OWNER') ? 'Chủ bot' : 'Theo từng bot'}
                         </span>
                       )}
+                      {!botId && item.planCode && <span className="ml-2 text-xs">{item.planCode}</span>}
                     </td>
                     <td className="px-4 py-3">
                       {item.isSuperAdmin ? (
@@ -349,11 +393,11 @@ export function StaffPage() {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      <ToggleSwitch
+                      {botId ? <span className="text-xs">{item.isActive ? 'Hoạt động' : 'Đã khoá'}</span> : <ToggleSwitch
                         checked={item.isActive}
                         label={`Bật/tắt ${item.username}`}
                         onChange={() => toggleActiveMutation.mutate(item)}
-                      />
+                      />}
                     </td>
                     <td className="px-4 py-3 text-xs text-[#64706c] whitespace-nowrap">
                       {new Date(item.createdAt).toLocaleDateString('vi-VN')}
@@ -372,14 +416,14 @@ export function StaffPage() {
                           onClick={() => {
                             if (
                               window.confirm(
-                                `Xoá tài khoản "${item.username}" khỏi hệ thống?`,
+                                botId ? `Thu hồi quyền của "${item.username}" trên bot này?` : `Xoá tài khoản "${item.username}" khỏi hệ thống?`,
                               )
                             ) {
                               deleteMutation.mutate(item.id);
                             }
                           }}
                           className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8b9490] transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400 cursor-pointer"
-                          title="Xoá tài khoản"
+                          title={botId ? 'Thu hồi quyền' : 'Xoá tài khoản'}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -400,16 +444,16 @@ export function StaffPage() {
         title={
           editing
             ? `Chỉnh sửa tài khoản · ${editing.username}`
-            : 'Thêm tài khoản nhân sự / thuê bot'
+            : grantExisting ? 'Cấp quyền tài khoản có sẵn' : 'Thêm tài khoản'
         }
         subtitle="Thiết lập thông tin đăng nhập và quyền quản trị chi tiết trên từng Bot."
         icon={<UserCog className="h-4.5 w-4.5" />}
         maxWidthClass="max-w-2xl"
         footer={
           <>
-            <span className="text-[11px] text-[#8b9490]">
+            {(!botId || (!editing && !grantExisting)) && <span className="text-[11px] text-[#8b9490]">
               Mật khẩu được băm an toàn bằng bcrypt
-            </span>
+            </span>}
             <div className="flex items-center gap-2">
               <Button size="toolbar" variant="toolbarSecondary"
                 type="button"
@@ -426,7 +470,7 @@ export function StaffPage() {
                   ? 'Đang lưu...'
                   : editing
                     ? 'Lưu thay đổi'
-                    : 'Tạo tài khoản'}
+                    : grantExisting ? 'Cấp quyền' : 'Tạo tài khoản'}
               </Button>
             </div>
           </>
@@ -438,7 +482,7 @@ export function StaffPage() {
           onSubmit={handleSubmit}
           className="space-y-4"
         >
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+          {(!botId || !editing) && <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 Tên đăng nhập <span className="text-red-500">*</span>
@@ -455,7 +499,7 @@ export function StaffPage() {
               />
             </div>
 
-            <div>
+            {!grantExisting && <div>
               <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 {editing ? 'Đổi mật khẩu (để trống nếu giữ)' : 'Mật khẩu *'}
               </label>
@@ -482,10 +526,10 @@ export function StaffPage() {
                   )}
                 </button>
               </div>
-            </div>
-          </div>
+            </div>}
+          </div>}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {!botId && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
               <div>
                 <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
@@ -515,7 +559,22 @@ export function StaffPage() {
                 onChange={() => setIsActive((v) => !v)}
               />
             </div>
-          </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold">Cho phép tạo bot</span>
+              <ToggleSwitch checked={canOwnBots} onChange={() => setCanOwnBots(value => !value)} />
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold">Gói dịch vụ</span>
+              <Select value={planCode} onValueChange={value => setPlanCode(value as PlanCode)}>
+                <SelectTrigger aria-label="Gói dịch vụ"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="LITE">LITE</SelectItem>
+                  <SelectItem value="BASIC">BASIC</SelectItem>
+                  <SelectItem value="PREMIUM">PREMIUM</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>}
 
           {!isSuperAdmin && (
             <div className="space-y-2">
@@ -523,12 +582,12 @@ export function StaffPage() {
                 Phân quyền theo từng Bot
               </div>
               <div className="max-h-56 divide-y divide-neutral-100 overflow-y-auto rounded-xl border border-neutral-200 dark:divide-white/[0.06] dark:border-white/10">
-                {bots.length === 0 ? (
+                {availableBots.length === 0 ? (
                   <div className="p-4 text-center text-xs text-[#8b9490]">
                     Chưa có Bot nào để gán quyền.
                   </div>
                 ) : (
-                  bots.map((b) => (
+                  availableBots.map((b) => (
                     <div
                       key={b.id}
                       className="flex items-center justify-between gap-3 bg-white px-3.5 py-2.5 dark:bg-[#121816]"
@@ -551,8 +610,8 @@ export function StaffPage() {
                         }
                         className={`${SELECT_CLS} w-48`}
                       >
-                        <option value="">— Không cấp quyền —</option>
-                        <option value="OWNER">Chủ shop (OWNER)</option>
+                        {!botId && <option value="">— Không cấp quyền —</option>}
+                        {!botId && <option value="OWNER">Chủ shop (OWNER)</option>}
                         <option value="INVENTORY">Kho hàng (INVENTORY)</option>
                         <option value="SUPPORT">CSKH / Bảo hành (SUPPORT)</option>
                         <option value="ACCOUNTANT">Kế toán (ACCOUNTANT)</option>

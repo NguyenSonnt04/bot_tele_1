@@ -50,8 +50,12 @@ export function AuditLogsPage() {
   const [actionFilter, setActionFilter] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
+  const { data: me } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: () => apiFetch<{ isSuperAdmin: boolean }>('/auth/me'),
+  });
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['audit-logs', scope === 'current' ? botId : 'all', actionFilter, search, page],
     queryFn: () => {
       const qs = new URLSearchParams({
@@ -75,7 +79,7 @@ export function AuditLogsPage() {
       <SurfaceCard className="p-3.5 flex flex-wrap items-center gap-2.5">
         <div className="inline-flex items-center gap-0.5 rounded-lg bg-neutral-200 p-0.5 dark:bg-white/[0.06]">
           {[
-            { id: 'all' as const, label: 'Toàn hệ thống' },
+            { id: 'all' as const, label: me?.isSuperAdmin ? 'Toàn hệ thống' : 'Các bot tôi sở hữu' },
             { id: 'current' as const, label: 'Chỉ Bot đang xem' },
           ].map((opt) => (
             <button
@@ -147,6 +151,12 @@ export function AuditLogsPage() {
                 <tr>
                   <td colSpan={5} className="px-4 py-8 text-center text-xs text-[#8b9490]">
                     Đang tải nhật ký...
+                  </td>
+                </tr>
+              ) : error ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-8 text-center text-xs">
+                    {error instanceof Error ? error.message : 'Không thể tải nhật ký.'}
                   </td>
                 </tr>
               ) : (data?.items.length ?? 0) === 0 ? (

@@ -9,10 +9,13 @@ Tài liệu này quy định luồng nghiệp vụ cho hệ thống **bán tài 
 | Vai trò | Phạm vi thao tác | Ràng buộc kiểm soát |
 |---|---|---|
 | **Khách mua (Telegram)** | Duyệt danh mục/sản phẩm, mua hàng, nhận tài khoản tự động, đăng ký nhận báo hàng về, xem lịch sử đơn, gửi yêu cầu bảo hành | Định danh theo `(bot_id, telegram_user_id)`. Chỉ truy cập được đơn hàng, tài khoản đã mua và ticket của chính mình |
-| **Vận hành kho** | Quản lý danh mục, sản phẩm, nạp tài khoản đơn/hàng loạt, kiểm trùng, sắp xếp thứ tự, bật `🔔 Báo hàng về` | Phân quyền theo từng `bot_id`. Giá trị tài khoản trong kho mặc định che bớt ký tự; thao tác xem rõ/sửa/xoá đều ghi nhật ký |
-| **Hỗ trợ & Bảo hành** | Phản hồi ticket `Báo lỗi & Bảo hành`, kiểm tra đơn, thực hiện cấp đổi tài khoản bảo hành theo hạn gói (`BH2D`, `BHF`...) | Không được tự xoá lịch sử giao dịch; khi đổi bảo hành phải gắn với `order_id` và lý do lỗi |
-| **Kế toán / Đối soát** | Xem lịch sử giao dịch ngân hàng/cổng, xử lý giao dịch lệch/chưa khớp, duyệt hoàn tiền, chốt kỳ đối soát, xuất CSV | Người duyệt hoàn hoặc ghép tiền thủ công phải đính kèm mã tham chiếu/chứng từ và lý do |
-| **Chủ hệ thống (Admin)** | Quản lý danh sách Bots, cấu hình cổng thanh toán, phân quyền nhân sự, xem toàn bộ Dashboard và nhật ký kiểm toán | Bắt buộc bật xác thực 2 lớp (2FA/MFA) trên Web Admin |
+| **Vận hành kho (`INVENTORY`)** | Quản lý danh mục, sản phẩm, nạp tài khoản đơn/hàng loạt, kiểm trùng, sắp xếp thứ tự, bật `🔔 Báo hàng về` | Quyền gắn với từng bot. Giá trị tài khoản trong kho mặc định được che bớt ký tự. |
+| **Hỗ trợ & Bảo hành (`SUPPORT`)** | Xử lý ticket, kiểm tra đơn, đổi tài khoản bảo hành, xem khách và chặn hoặc bỏ chặn khách | Khi đổi bảo hành, gắn `order_id` và lý do lỗi. |
+| **Kế toán (`ACCOUNTANT`)** | Xử lý đơn hàng, xem dashboard và khách, chỉnh số dư, xuất CSV đơn hoặc khách | Quyền áp dụng trên bot được giao. |
+| **Chủ bot (`OWNER`)** | Vận hành bot mình sở hữu, bật/tắt, broadcast, nhập/xoá khách, xem audit log và cấp, đổi hoặc thu hồi vai trò nhân viên | Mỗi quyền nhân viên chỉ áp dụng trên bot được chọn. Nhật ký tổng hợp chỉ chứa bản ghi của các bot đang sở hữu. |
+| **Super Admin** | Quản lý tài khoản chủ bot, quyền tạo bot, gói dịch vụ và cấu hình hệ thống. Có quyền vận hành và xem nhật ký toàn hệ thống | Quyền cấp vai trò `OWNER`, cấp quyền Super Admin và thay đổi gói thuộc cấp hệ thống. |
+
+Tài khoản đã có quyền `OWNER` tiếp tục quản lý bot hiện tại. Khi tạo chủ bot chưa có bot, Super Admin bật **Cho phép tạo bot** ở trang Nhân sự & Phân quyền. Đợt cập nhật này cần đồng bộ schema Prisma để thêm cột `admin_users.can_own_bots`.
 
 ## Danh mục yêu cầu
 

@@ -71,6 +71,7 @@ export class UsersController {
 
   @Get()
   list(
+    @CurrentAdmin() admin: { id: bigint },
     @Query('bot_id') botIdRaw?: string,
     @Query('search') search?: string,
     @Query('telegram_id') telegramId?: string,
@@ -82,7 +83,7 @@ export class UsersController {
     @Query('pageSize') pageSize?: string,
   ) {
     if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
-    return this.usersService.list({
+    return this.usersService.list(admin.id, {
       botId: BigInt(botIdRaw),
       search,
       telegramId,
@@ -104,8 +105,8 @@ export class UsersController {
   }
 
   @Get(':id')
-  getById(@Param('id') id: string) {
-    return this.usersService.getById(BigInt(id));
+  getById(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.usersService.getById(BigInt(id), admin.id);
   }
 
   @Patch(':id')
@@ -143,9 +144,10 @@ export class UsersController {
   }
 
   @Post('demo')
-  createDemo(@Body() dto: CreateDemoUserDto) {
+  createDemo(@Body() dto: CreateDemoUserDto, @CurrentAdmin() admin: { id: bigint }) {
     return this.usersService.createDemoUser(
       BigInt(dto.botId),
+      admin.id,
       dto.username,
       dto.firstName,
     );

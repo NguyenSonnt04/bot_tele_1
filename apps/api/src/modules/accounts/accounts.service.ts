@@ -1,3 +1,4 @@
+import { assertBotAccess, inventoryRoles } from '../../common/guards/bot-access';
 import {
   BadRequestException,
   Injectable,
@@ -11,6 +12,8 @@ import { AuditService } from '../../common/audit/audit.service';
 import { PlanService } from '../../common/plan/plan.service';
 import { ProductsService } from '../products/products.service';
 
+import { queueRestock } from '../telegram/community';
+
 const BULK_CHUNK_SIZE = 1000;
 
 @Injectable()
@@ -23,7 +26,13 @@ export class AccountsService {
     @Optional() private readonly planService?: PlanService,
   ) {}
 
-  async listForProduct(params: {
+  private async assertLocalImport(tx: Prisma.TransactionClient, productId: bigint) {
+    const [product] = await tx.$queryRaw<{ stockMode: string }[]>`SELECT stock_mode AS "stockMode" FROM products WHERE id = ${productId} FOR UPDATE`;
+    if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
+    if (product.stockMode === 'SUPPLIER_API') throw new BadRequestException('Sản phẩm API lấy hàng khi có đơn thanh toán.');
+  }
+
+  async listForProduct(actorId: bigint, params: {
     productId: bigint;
     status?: AccountStatus;
     search?: string;
@@ -45,6 +54,7 @@ export class AccountsService {
       },
     });
     if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
+    await assertBotAccess(this.prisma, actorId, product.botId, inventoryRoles);
 
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 50));
@@ -145,6 +155,7 @@ export class AccountsService {
       where: { id: productId },
     });
     if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
+    await assertBotAccess(this.prisma, actorId, product.botId, inventoryRoles);
 
     const normalized = this.crypto.normalizeCredential(dto.credential);
     if (!normalized) {
@@ -169,16 +180,21 @@ export class AccountsService {
       }
     }
 
-    const created = await this.prisma.productAccount.create({
-      data: {
-        botId: product.botId,
-        productId,
-        credentialEncrypted: this.crypto.encrypt(normalized),
-        credentialHash: hash,
-        searchHint: this.crypto.extractSearchHint(normalized),
-        status: AccountStatus.AVAILABLE,
-      },
-      select: { id: true, status: true, searchHint: true, createdAt: true },
+    const created = await this.prisma.$transaction(async tx => {
+      await this.assertLocalImport(tx, productId);
+      const account = await tx.productAccount.create({
+        data: {
+          botId: product.botId,
+          productId,
+          credentialEncrypted: this.crypto.encrypt(normalized),
+          credentialHash: hash,
+          searchHint: this.crypto.extractSearchHint(normalized),
+          status: AccountStatus.AVAILABLE,
+        },
+        select: { id: true, status: true, searchHint: true, createdAt: true },
+      });
+      await queueRestock(tx, productId, 1);
+      return account;
     });
 
     await this.audit.log({
@@ -223,6 +239,7 @@ export class AccountsService {
       where: { id: productId },
     });
     if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
+    await assertBotAccess(this.prisma, actorId, product.botId, inventoryRoles);
 
     const canCheckDuplicate = this.planService
       ? await this.planService.hasFeature(actorId, 'duplicateCheck')
@@ -245,48 +262,52 @@ export class AccountsService {
     let dbDuplicateCount = 0;
     let totalAdded = 0;
 
-    for (let i = 0; i < parsed.uniqueLines.length; i += BULK_CHUNK_SIZE) {
-      const chunk = parsed.uniqueLines.slice(i, i + BULK_CHUNK_SIZE);
-      const hashedChunk = chunk.map((line) => ({
-        line,
-        hash: this.crypto.hashCredential(line),
-      }));
+    await this.prisma.$transaction(async tx => {
+      await this.assertLocalImport(tx, productId);
+      for (let i = 0; i < parsed.uniqueLines.length; i += BULK_CHUNK_SIZE) {
+        const chunk = parsed.uniqueLines.slice(i, i + BULK_CHUNK_SIZE);
+        const hashedChunk = chunk.map((line) => ({
+          line,
+          hash: this.crypto.hashCredential(line),
+        }));
 
-      let existingHashes = new Set<string>();
-      if (checkDuplicate) {
-        const found = await this.prisma.productAccount.findMany({
-          where: {
-            productId,
-            credentialHash: { in: hashedChunk.map((x) => x.hash) },
-          },
-          select: { credentialHash: true },
-        });
-        existingHashes = new Set(found.map((f) => f.credentialHash));
-      }
-
-      const toInsert: Prisma.ProductAccountCreateManyInput[] = [];
-      for (const item of hashedChunk) {
-        if (checkDuplicate && existingHashes.has(item.hash)) {
-          dbDuplicateCount++;
-          continue;
+        let existingHashes = new Set<string>();
+        if (checkDuplicate) {
+          const found = await tx.productAccount.findMany({
+            where: {
+              productId,
+              credentialHash: { in: hashedChunk.map((x) => x.hash) },
+            },
+            select: { credentialHash: true },
+          });
+          existingHashes = new Set(found.map((f) => f.credentialHash));
         }
-        toInsert.push({
-          botId: product.botId,
-          productId,
-          credentialEncrypted: this.crypto.encrypt(item.line),
-          credentialHash: item.hash,
-          searchHint: this.crypto.extractSearchHint(item.line),
-          status: AccountStatus.AVAILABLE,
-        });
-      }
 
-      if (toInsert.length > 0) {
-        const res = await this.prisma.productAccount.createMany({
-          data: toInsert,
-        });
-        totalAdded += res.count;
+        const toInsert: Prisma.ProductAccountCreateManyInput[] = [];
+        for (const item of hashedChunk) {
+          if (checkDuplicate && existingHashes.has(item.hash)) {
+            dbDuplicateCount++;
+            continue;
+          }
+          toInsert.push({
+            botId: product.botId,
+            productId,
+            credentialEncrypted: this.crypto.encrypt(item.line),
+            credentialHash: item.hash,
+            searchHint: this.crypto.extractSearchHint(item.line),
+            status: AccountStatus.AVAILABLE,
+          });
+        }
+
+        if (toInsert.length > 0) {
+          const res = await tx.productAccount.createMany({
+            data: toInsert,
+          });
+          totalAdded += res.count;
+        }
       }
-    }
+      await queueRestock(tx, productId, totalAdded);
+    }, { timeout: 120_000 });
 
     const totalDuplicates = parsed.intraBatchDuplicateCount + dbDuplicateCount;
 
@@ -328,6 +349,7 @@ export class AccountsService {
       where: { id: accountId },
     });
     if (!account) throw new NotFoundException('Không tìm thấy tài khoản');
+    await assertBotAccess(this.prisma, actorId, account.botId, inventoryRoles);
 
     await this.audit.log({
       actorId,
@@ -358,6 +380,7 @@ export class AccountsService {
       where: { id: accountId },
     });
     if (!account) throw new NotFoundException('Không tìm thấy tài khoản');
+    await assertBotAccess(this.prisma, actorId, account.botId, inventoryRoles);
 
     if (account.status !== AccountStatus.AVAILABLE) {
       throw new BadRequestException(
@@ -384,7 +407,7 @@ export class AccountsService {
     }
 
     const updated = await this.prisma.productAccount.update({
-      where: { id: accountId },
+      where: { id: accountId, status: AccountStatus.AVAILABLE },
       data: {
         credentialEncrypted: this.crypto.encrypt(normalized),
         credentialHash: hash,
@@ -409,6 +432,7 @@ export class AccountsService {
       where: { id: accountId },
     });
     if (!account) throw new NotFoundException('Không tìm thấy tài khoản');
+    await assertBotAccess(this.prisma, actorId, account.botId, inventoryRoles);
 
     if (account.status !== AccountStatus.AVAILABLE) {
       throw new BadRequestException(
@@ -416,7 +440,7 @@ export class AccountsService {
       );
     }
 
-    await this.prisma.productAccount.delete({ where: { id: accountId } });
+    await this.prisma.productAccount.delete({ where: { id: accountId, status: AccountStatus.AVAILABLE } });
     await this.audit.log({
       actorId,
       botId: account.botId,

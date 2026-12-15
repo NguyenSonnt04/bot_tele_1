@@ -22,6 +22,8 @@ import {
 } from '../components/ui';
 import { Button } from '../components/ui/button';
 
+type SupplierPurchase = { status: 'QUEUED' | 'ACQUIRED' | 'REVIEW'; issue: string | null };
+
 interface OrderListItem {
   id: number;
   orderCode: string;
@@ -30,6 +32,7 @@ interface OrderListItem {
   totalVnd: number;
   status: OrderStatus;
   paymentMethod: string;
+  paymentChannelId: number | string | null;
   source: string;
   reservedUntil: string | null;
   paidAt: string | null;
@@ -37,10 +40,24 @@ interface OrderListItem {
   productSnapshotJson: { name?: string };
   botUser: { id: number; telegramUserId: string; username: string | null; firstName: string | null };
   product: { id: number; name: string };
+  supplierPurchase: SupplierPurchase | null;
+  deliveryFailed?: boolean;
 }
 
 interface OrderDetail extends OrderListItem {
+  deliveryAnswer: string | null;
   warrantyExpiresAt: string | null;
+  deliveryJob?: {
+    status: 'PENDING' | 'PROCESSING' | 'DONE' | 'FAILED';
+    attempts: number;
+    lastError: string | null;
+    updatedAt: string;
+  } | null;
+  canRetryDelivery?: boolean;
+  supplierPurchase: (SupplierPurchase & {
+    supplier: { name: string }; sku: string; upstreamOrderId: string | null; requestedAt: string | null;
+    costVnd: number | string | null; expiresAt: string | null; needsReconciliation: boolean;
+  }) | null;
   accounts: {
     id: number;
     status: string;
@@ -92,6 +109,15 @@ const ORDER_PILL: Record<OrderStatus, { label: string; cls: string }> = {
   },
 };
 
+function supplierStatus(order: OrderListItem) {
+  if (!order.supplierPurchase || order.status !== 'PAID') return null;
+  switch (order.supplierPurchase.status) {
+    case 'QUEUED': return 'Đang lấy hàng API';
+    case 'ACQUIRED': return 'Đang gửi hàng qua Telegram';
+    case 'REVIEW': return 'Hàng API cần xử lý';
+  }
+}
+
 export function OrdersPage() {
   const [searchParams] = useSearchParams();
   const botId = searchParams.get('bot_id') ?? '';
@@ -111,6 +137,14 @@ export function OrdersPage() {
     queryKey: ['order-detail', detailOrderId],
     queryFn: () => apiFetch<OrderDetail>(`/admin/orders/${detailOrderId}`),
     enabled: Boolean(detailOrderId),
+    refetchInterval: query => {
+      const order = query.state.data;
+      return order?.status === 'PAID'
+        && order.supplierPurchase?.status !== 'REVIEW'
+        && order.deliveryJob?.status !== 'FAILED'
+        ? 3000
+        : false;
+    },
   });
 
   const { data, isLoading } = useQuery({
@@ -122,14 +156,16 @@ export function OrdersPage() {
       return apiFetch<OrdersResponse>(`/admin/orders?${qs.toString()}`);
     },
     enabled: Boolean(botId),
+    refetchInterval: query => query.state.data?.items.some(order =>
+      order.status === 'PAID' && order.supplierPurchase?.status !== 'REVIEW' && !order.deliveryFailed
+    ) ? 5000 : false,
   });
 
   const { data: products = [] } = useQuery({
     queryKey: ['products-select', botId],
-    queryFn: () =>
-      apiFetch<{ id: number; name: string; availableCount: number; stockMode: string }[]>(
-        `/admin/products?bot_id=${botId}`,
-      ),
+    queryFn: async () => (await apiFetch<{ id: number; name: string; availableCount: number; stockMode: string }[]>(
+      `/admin/products?bot_id=${botId}`,
+    )).filter(product => product.stockMode !== 'SUPPLIER_API'),
     enabled: Boolean(botId) && showTestModal,
   });
 
@@ -166,21 +202,52 @@ export function OrdersPage() {
 
   const confirmMutation = useMutation({
     mutationFn: (id: number) =>
-      apiFetch<{ deliveredCount: number }>(`/admin/orders/${id}/confirm-manual`, {
+      apiFetch<{ deliveredCount: number; supplierQueued?: boolean }>(`/admin/orders/${id}/confirm-manual`, {
         method: 'POST',
         body: JSON.stringify({ note: 'Xác nhận thủ công từ Web Admin' }),
       }),
     onSuccess: (res) => {
       setNotice({
-        msg: `Đã xác nhận đơn, chuyển ${res.deliveredCount} tài khoản sang SOLD và đưa vào hàng đợi gửi Telegram!`,
+        msg: res.supplierQueued ? 'Đã xác nhận thu tiền. Bot đang chuẩn bị lấy hàng từ shop nguồn.'
+          : `Đã xác nhận đơn, chuyển ${res.deliveredCount} tài khoản sang SOLD và đưa vào hàng đợi gửi Telegram!`,
         tone: 'success',
       });
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['order-detail'] });
       qc.invalidateQueries({ queryKey: ['products'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
     onError: (err) =>
       setNotice({ msg: err instanceof Error ? err.message : 'Lỗi xác nhận', tone: 'error' }),
+  });
+
+  const retrySupplier = useMutation({
+    mutationFn: (id: number) => apiFetch(`/admin/orders/${id}/retry-supplier`, { method: 'POST' }),
+    onSuccess: () => {
+      setNotice({ msg: 'Đã đưa đơn vào hàng đợi xử lý lại.', tone: 'success' });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['order-detail'] });
+    },
+  });
+
+  const retryPayment = useMutation({
+    mutationFn: (id: number) => apiFetch(`/admin/orders/${id}/retry-payment-delivery`, { method: 'POST' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['order-detail'] });
+      qc.invalidateQueries({ queryKey: ['products'] });
+      qc.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+  });
+
+  const retryDelivery = useMutation({
+    mutationFn: (id: number) => apiFetch(`/admin/orders/${id}/retry-delivery`, { method: 'POST' }),
+    onSuccess: () => {
+      setNotice({ msg: 'Đã đưa đơn vào hàng đợi gửi lại qua Telegram (không trừ kho hay mua lại).', tone: 'success' });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['order-detail'] });
+      qc.invalidateQueries({ queryKey: ['dashboard'] });
+    },
   });
 
   const cancelMutation = useMutation({
@@ -360,7 +427,9 @@ export function OrdersPage() {
         >
           <option value="">Tất cả trạng thái</option>
           <option value="PENDING_PAYMENT">Chờ thanh toán</option>
+          <option value="PAID">Đã thanh toán</option>
           <option value="DELIVERED">Đã giao</option>
+          <option value="EXCEPTION">Ngoại lệ</option>
           <option value="EXPIRED">Hết hạn</option>
           <option value="CANCELLED">Đã huỷ</option>
         </select>
@@ -434,6 +503,12 @@ export function OrdersPage() {
                         >
                           {pill.label}
                         </span>
+                        {supplierStatus(o) && <div className={`mt-1 text-xs ${o.supplierPurchase?.status === 'REVIEW' ? 'text-destructive' : 'text-muted-foreground'}`}>
+                          {supplierStatus(o)}
+                        </div>}
+                        {o.status === 'PAID' && o.deliveryFailed && o.supplierPurchase?.status !== 'REVIEW' && (
+                          <div className="mt-1 text-xs text-destructive">Gửi Telegram thất bại</div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-xs text-[#64706c] whitespace-nowrap">
                         {new Date(o.createdAt).toLocaleString('vi-VN')}
@@ -448,12 +523,12 @@ export function OrdersPage() {
                         </Button>
                         {o.status === 'PENDING_PAYMENT' && (
                           <>
-                            <Button size="toolbar" variant="toolbarPrimary"
+                            {!o.paymentChannelId && <Button size="toolbar" variant="toolbarPrimary"
                               onClick={() => confirmMutation.mutate(o.id)}
                             >
                               <CheckCircle2 className="h-3 w-3" />
                               Xác nhận thu tiền
-                            </Button>
+                            </Button>}
                             <Button size="toolbar" variant="toolbarSecondary"
                               onClick={() => cancelMutation.mutate(o.id)}
                             >
@@ -504,6 +579,28 @@ export function OrdersPage() {
           </div>
         ) : (
           <div className="space-y-4">
+            {orderDetail.deliveryAnswer && <section><h3 className="text-sm font-semibold">Thông tin nhận hàng</h3><p className="mt-1 whitespace-pre-wrap break-words text-sm">{orderDetail.deliveryAnswer}</p></section>}
+            {orderDetail.paymentChannelId && orderDetail.paidAt && orderDetail.status === 'EXCEPTION' && (
+              <section className="space-y-2 rounded-md border border-border p-3 text-sm">
+                <p>Đã nhận đủ tiền. Cấp hàng sau khi bổ sung kho hoặc cập nhật nội dung sản phẩm.</p>
+                <Button size="sm" variant="outline" disabled={retryPayment.isPending} onClick={() => retryPayment.mutate(orderDetail.id)}>
+                  {retryPayment.isPending ? 'Đang cấp hàng…' : 'Thử cấp hàng lại'}
+                </Button>
+                {retryPayment.isError && retryPayment.variables === orderDetail.id && <p role="alert" className="text-destructive">{retryPayment.error.message}</p>}
+              </section>
+            )}
+            {orderDetail.status === 'PAID' && orderDetail.canRetryDelivery && orderDetail.supplierPurchase?.status !== 'REVIEW' && (
+              <section className="space-y-2 rounded-md border border-border p-3 text-sm">
+                <p>
+                  Hàng đã được cấp cho đơn này nhưng chưa gửi xong qua Telegram.
+                  {orderDetail.deliveryJob?.lastError ? ` Lý do gần nhất: ${orderDetail.deliveryJob.lastError}` : ''}
+                </p>
+                <Button size="sm" variant="outline" disabled={retryDelivery.isPending} onClick={() => retryDelivery.mutate(orderDetail.id)}>
+                  {retryDelivery.isPending ? 'Đang đưa vào hàng đợi…' : 'Gửi lại hàng qua Telegram'}
+                </Button>
+                {retryDelivery.isError && retryDelivery.variables === orderDetail.id && <p role="alert" className="text-destructive">{retryDelivery.error.message}</p>}
+              </section>
+            )}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
                 <div className="text-[10.5px] text-[#8b9490]">Trạng thái</div>
@@ -550,6 +647,29 @@ export function OrdersPage() {
                   ` · Hạn BH: ${new Date(orderDetail.warrantyExpiresAt).toLocaleString('vi-VN')}`}
               </div>
             </div>
+
+            {orderDetail.supplierPurchase && <section className="space-y-2 rounded-xl border border-border p-3.5 text-xs">
+              <h3 className="text-sm font-semibold">Nguồn hàng API</h3>
+              <div className="grid gap-1 sm:grid-cols-2">
+                <p>Shop nguồn <strong>{orderDetail.supplierPurchase.supplier.name}</strong></p>
+                <p>Mã hàng <strong>{orderDetail.supplierPurchase.sku}</strong></p>
+                {orderDetail.supplierPurchase.upstreamOrderId && <p>Mã đơn bên nguồn <strong>{orderDetail.supplierPurchase.upstreamOrderId}</strong></p>}
+                {orderDetail.supplierPurchase.costVnd != null && <p>Giá vốn <strong>{formatVnd(BigInt(orderDetail.supplierPurchase.costVnd))}</strong></p>}
+                {orderDetail.supplierPurchase.expiresAt && <p>Hạn sớm nhất <strong>{new Date(orderDetail.supplierPurchase.expiresAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</strong></p>}
+              </div>
+              {supplierStatus(orderDetail) && <p className="font-medium">{supplierStatus(orderDetail)}</p>}
+              {orderDetail.supplierPurchase.issue && <p className="text-destructive">{orderDetail.supplierPurchase.issue}</p>}
+              {orderDetail.status === 'PAID' && orderDetail.supplierPurchase.status === 'REVIEW' && (
+                !orderDetail.supplierPurchase.needsReconciliation && (!orderDetail.supplierPurchase.upstreamOrderId || orderDetail.accounts.filter((a) => a.status === 'SOLD').length === orderDetail.quantity)
+                  ? <Button size="toolbar" variant="toolbarSecondary" disabled={retrySupplier.isPending} onClick={() => retrySupplier.mutate(orderDetail.id)}>
+                    {retrySupplier.isPending ? 'Đang đưa vào hàng đợi…' : orderDetail.supplierPurchase.upstreamOrderId ? 'Thử gửi lại' : 'Kiểm tra và thử lại'}
+                  </Button>
+                  : <p className="text-muted-foreground">{orderDetail.supplierPurchase.needsReconciliation
+                    ? 'Kiểm tra lịch sử mua hàng Nastele trước khi đổi hàng hoặc hoàn tiền.'
+                    : 'Đối soát với shop nguồn theo mã đơn trước khi đổi hàng hoặc hoàn tiền.'}</p>
+              )}
+              {retrySupplier.isError && retrySupplier.variables === orderDetail.id && <p role="alert" className="text-destructive">{retrySupplier.error.message}</p>}
+            </section>}
 
             <div className="space-y-2">
               <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">

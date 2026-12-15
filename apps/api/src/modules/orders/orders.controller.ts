@@ -46,6 +46,7 @@ export class OrdersController {
 
   @Get()
   list(
+    @CurrentAdmin() admin: { id: bigint },
     @Query('bot_id') botIdRaw?: string,
     @Query('status') status?: OrderStatus,
     @Query('search') search?: string,
@@ -53,7 +54,7 @@ export class OrdersController {
     @Query('pageSize') pageSize?: string,
   ) {
     if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
-    return this.ordersService.list({
+    return this.ordersService.list(admin.id, {
       botId: BigInt(botIdRaw),
       status,
       search,
@@ -63,19 +64,19 @@ export class OrdersController {
   }
 
   @Get(':id')
-  getById(@Param('id') id: string) {
-    return this.ordersService.getById(BigInt(id));
+  getById(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.ordersService.getById(BigInt(id), admin.id);
   }
 
   @Post('test-create')
-  createTestOrder(@Body() dto: CreateTestOrderDto) {
+  createTestOrder(@Body() dto: CreateTestOrderDto, @CurrentAdmin() admin: { id: bigint }) {
     return this.ordersService.createAndReserve({
       botId: BigInt(dto.botId),
       botUserId: BigInt(dto.botUserId),
       productId: BigInt(dto.productId),
       quantity: dto.quantity,
       idempotencyKey: dto.idempotencyKey,
-    });
+    }, admin.id);
   }
 
   @Post(':id/confirm-manual')
@@ -94,5 +95,20 @@ export class OrdersController {
   @Post(':id/cancel')
   cancel(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
     return this.ordersService.cancelOrder(BigInt(id), admin.id);
+  }
+
+  @Post(':id/retry-supplier')
+  retrySupplier(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.ordersService.retrySupplierOrder(BigInt(id), admin.id);
+  }
+
+  @Post(':id/retry-payment-delivery')
+  retryPaidException(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.ordersService.retryPaidException(BigInt(id), admin.id);
+  }
+
+  @Post(':id/retry-delivery')
+  retryDelivery(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.ordersService.retryDelivery(BigInt(id), admin.id);
   }
 }

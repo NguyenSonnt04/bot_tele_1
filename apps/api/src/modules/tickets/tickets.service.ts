@@ -13,6 +13,7 @@ import {
   TicketStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { assertBotAccess, supportRoles } from '../../common/guards/bot-access';
 import { CryptoService } from '../../common/crypto/crypto.service';
 
 @Injectable()
@@ -22,7 +23,7 @@ export class TicketsService {
     private readonly crypto: CryptoService,
   ) {}
 
-  async list(params: {
+  async list(actorId: bigint, params: {
     botId: bigint;
     status?: TicketStatus;
     isUrgent?: boolean;
@@ -30,6 +31,7 @@ export class TicketsService {
     page?: number;
     pageSize?: number;
   }) {
+    await assertBotAccess(this.prisma, actorId, params.botId, supportRoles);
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 30));
 
@@ -93,7 +95,67 @@ export class TicketsService {
     };
   }
 
-  async getById(ticketId: bigint) {
+  async listNotifications(actorId: bigint, botId: bigint, unreadOnly: boolean) {
+    await assertBotAccess(this.prisma, actorId, botId, supportRoles);
+
+    return this.prisma.$transaction(async (tx) => {
+      const recentTickets = await tx.ticketMessage.groupBy({
+        by: ['ticketId'],
+        where: {
+          senderType: TicketSenderType.CUSTOMER,
+          ticket: {
+            botId,
+            ...(unreadOnly && {
+              hasUnreadCustomerMsg: true,
+              status: { not: TicketStatus.CLOSED },
+            }),
+          },
+        },
+        orderBy: [{ _max: { createdAt: 'desc' } }, { ticketId: 'desc' }],
+        take: 20,
+      });
+      if (!recentTickets.length) return { items: [] };
+
+      const tickets = await tx.ticket.findMany({
+        where: { id: { in: recentTickets.map(({ ticketId }) => ticketId) } },
+        select: {
+          id: true,
+          hasUnreadCustomerMsg: true,
+          status: true,
+          botUser: { select: { firstName: true, username: true } },
+          order: { select: { orderCode: true } },
+          messages: {
+            where: { senderType: TicketSenderType.CUSTOMER },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: 2,
+            select: { content: true, createdAt: true },
+          },
+        },
+      });
+      const byId = new Map(tickets.map((ticket) => [ticket.id, ticket]));
+
+      return {
+        items: recentTickets.flatMap(({ ticketId }) => {
+          const ticket = byId.get(ticketId);
+          const message = ticket?.messages[0];
+          if (!ticket || !message) return [];
+
+          return [{
+            ticketId: ticket.id.toString(),
+            orderCode: ticket.order.orderCode,
+            customerName: ticket.botUser.firstName?.trim()
+              || (ticket.botUser.username ? `@${ticket.botUser.username}` : 'Khách hàng'),
+            kind: ticket.messages.length > 1 ? 'CUSTOMER_MESSAGE' : 'NEW_REQUEST',
+            preview: message.content.trim().replace(/\s+/g, ' ').slice(0, 180),
+            sentAt: message.createdAt,
+            unread: ticket.hasUnreadCustomerMsg && ticket.status !== TicketStatus.CLOSED,
+          }];
+        }),
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+
+  async getById(ticketId: bigint, actorId: bigint) {
     const ticket = await this.prisma.ticket.findUnique({
       where: { id: ticketId },
       include: {
@@ -139,6 +201,7 @@ export class TicketsService {
       },
     });
     if (!ticket) throw new NotFoundException('Không tìm thấy ticket');
+    await assertBotAccess(this.prisma, actorId, ticket.botId, supportRoles);
 
     if (ticket.hasUnreadCustomerMsg) {
       await this.prisma.ticket.update({
@@ -213,6 +276,7 @@ export class TicketsService {
     });
     if (!ticket) throw new NotFoundException('Không tìm thấy ticket');
 
+    await assertBotAccess(this.prisma, actorId, ticket.botId, supportRoles);
     const trimmed = content.trim();
     if (!trimmed) throw new BadRequestException('Nội dung phản hồi không được rỗng');
 
@@ -254,12 +318,14 @@ export class TicketsService {
   async updateTicket(
     ticketId: bigint,
     dto: { status?: TicketStatus; isUrgent?: boolean },
+    actorId: bigint,
   ) {
     const ticket = await this.prisma.ticket.findUnique({
       where: { id: ticketId },
     });
     if (!ticket) throw new NotFoundException('Không tìm thấy ticket');
 
+    await assertBotAccess(this.prisma, actorId, ticket.botId, supportRoles);
     return this.prisma.ticket.update({
       where: { id: ticketId },
       data: {
@@ -297,6 +363,8 @@ export class TicketsService {
       });
       if (!ticket) throw new NotFoundException('Không tìm thấy ticket');
 
+      await assertBotAccess(tx, actorId, ticket.botId, supportRoles);
+      if (ticket.order.status !== 'DELIVERED') throw new BadRequestException('Đơn hàng chưa giao thành công.');
       if (ticket.order.product.stockMode !== StockMode.ACCOUNT_POOL) {
         throw new BadRequestException('Sản phẩm kho vô hạn không dùng đổi tài khoản 1-1');
       }

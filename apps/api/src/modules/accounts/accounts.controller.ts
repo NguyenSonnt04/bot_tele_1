@@ -58,13 +58,14 @@ export class AccountsController {
 
   @Get('products/:productId/accounts')
   listForProduct(
+    @CurrentAdmin() admin: { id: bigint },
     @Param('productId') productId: string,
     @Query('status') status?: AccountStatus,
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
   ) {
-    return this.accountsService.listForProduct({
+    return this.accountsService.listForProduct(admin.id, {
       productId: BigInt(productId),
       status,
       search,

@@ -5,7 +5,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { Bot } from 'grammy';
+import { Bot, GrammyError } from 'grammy';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { OrdersService } from '../orders/orders.service';
@@ -70,6 +70,12 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
       crypto: this.crypto,
       ordersService: this.ordersService,
       ticketsService: this.ticketsService,
+    });
+    bot.catch(({ error, ctx }) => {
+      const reason = error instanceof GrammyError
+        ? `Telegram ${error.method} (HTTP ${error.error_code})`
+        : error instanceof Error ? error.name : 'Lỗi không xác định';
+      this.logger.error(`Bot #${key}, update ${ctx.update.update_id}: ${reason}`);
     });
 
     this.bots.set(key, bot);

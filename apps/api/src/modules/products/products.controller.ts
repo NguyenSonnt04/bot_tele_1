@@ -18,6 +18,8 @@ import {
   IsOptional,
   IsObject,
   IsString,
+  Max,
+  MaxLength,
   Min,
   MinLength,
 } from 'class-validator';
@@ -27,7 +29,21 @@ import { ProductsService } from './products.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 
-class CreateProductDto {
+class SupplierMappingDto {
+  @IsOptional() @IsInt() @Min(1)
+  supplierId?: number | null;
+
+  @IsOptional() @IsString() @MaxLength(150)
+  supplierSku?: string | null;
+
+  @IsOptional() @IsInt() @Min(0) @Max(5256000)
+  supplierMinMinutes?: number;
+
+  @IsOptional() @IsInt() @Min(1) @Max(1000000000)
+  supplierMaxCostVnd?: number | null;
+}
+
+class CreateProductDto extends SupplierMappingDto {
   @IsInt()
   botId: number;
 
@@ -86,7 +102,7 @@ class CreateProductDto {
   sortOrder?: number;
 }
 
-class UpdateProductDto {
+class UpdateProductDto extends SupplierMappingDto {
   @IsOptional()
   @IsInt()
   categoryId?: number | null;
@@ -160,13 +176,14 @@ export class ProductsController {
 
   @Get()
   list(
+    @CurrentAdmin() admin: { id: bigint },
     @Query('bot_id') botIdRaw?: string,
     @Query('category_id') categoryIdRaw?: string,
     @Query('is_active') isActiveRaw?: string,
     @Query('search') search?: string,
   ) {
     if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
-    return this.productsService.list({
+    return this.productsService.list(admin.id, {
       botId: BigInt(botIdRaw),
       categoryId: categoryIdRaw ? BigInt(categoryIdRaw) : undefined,
       isActive:
@@ -180,14 +197,14 @@ export class ProductsController {
   }
 
   @Get('price-groups')
-  priceGroups(@Query('bot_id') botId: string) {
+  priceGroups(@Query('bot_id') botId: string, @CurrentAdmin() admin: { id: bigint }) {
     if (!botId) throw new BadRequestException('Thiếu bot_id');
-    return this.productsService.priceGroups(BigInt(botId));
+    return this.productsService.priceGroups(BigInt(botId), admin.id);
   }
 
   @Get(':id')
-  getById(@Param('id') id: string) {
-    return this.productsService.getById(BigInt(id));
+  getById(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.productsService.getById(BigInt(id), admin.id);
   }
 
   @Post()
@@ -199,8 +216,8 @@ export class ProductsController {
   }
 
   @Post('reorder')
-  reorder(@Body() dto: ReorderProductsDto) {
-    return this.productsService.reorder(BigInt(dto.botId), dto.orderedIds);
+  reorder(@Body() dto: ReorderProductsDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.productsService.reorder(BigInt(dto.botId), dto.orderedIds, admin.id);
   }
 
   @Patch(':id')

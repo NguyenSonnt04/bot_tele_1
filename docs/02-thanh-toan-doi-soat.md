@@ -2,6 +2,25 @@
 
 [Mục lục](../README.md) · [Nghiệp vụ](01-nghiep-vu.md) · [Kiến trúc](03-kien-truc.md) · [Nghiệm thu](04-nghiem-thu.md)
 
+## Vận hành checkout VietQR trên website
+
+1. Đồng bộ schema bằng `npm run db:push` và chạy lại API. Trong chat riêng với bot, bấm **Mua ngay**, chọn số lượng và quét mã VietQR trong chat. Website khách dùng `/shop/<bot_id>`, không cần đăng nhập admin. Khi triển khai trên tên miền cửa hàng riêng, phục vụ trang này bằng Vite build với SPA fallback và chuyển tiếp `/api/shop/*` đến Nest API.
+2. Vào **Thanh toán → Thanh toán nội địa** trong admin. Chọn bot có username và đang hoạt động, sau đó thêm tài khoản đã kết nối SePay. Điền tên ngân hàng đúng theo trường `gateway` của SePay. Khi thu qua VA chính thức, điền số VA nhận được ở `subAccount`. Dùng tài khoản hoặc VA hỗ trợ webhook với nội dung chuyển khoản tự do.
+3. Trên SePay, tạo webhook cho tài khoản hoặc VA tương ứng. Dùng URL HTTPS hiển thị trong admin với đường dẫn `/api/payments/sepay/<channel_id>`, chọn JSON và HMAC-SHA256, dùng cùng khóa ký đã lưu trong admin. Bật gửi lại khi lỗi và để trống bộ lọc mã thanh toán để nhận cả giao dịch sai nội dung. Nếu bật nhận diện mã trên SePay, dùng tiền tố đã lưu và hậu tố đúng 14 ký tự, loại số và chữ. [Hướng dẫn webhook SePay](https://developer.sepay.vn/vi/sepay-webhooks/tao-webhook) · [Cấu trúc mã thanh toán](https://developer.sepay.vn/vi/sepay-webhooks/cau-hinh-ma-thanh-toan)
+4. Bật tài khoản ở admin và thử đầy đủ luồng với **SePay Test mode**. Mở website, tạo đơn, xác nhận Telegram, rồi tạo giao dịch mô phỏng đúng mã đơn. Kiểm tra giao dịch đã khớp trong admin và tin giao hàng trong Telegram. Trang **Thanh toán → Cài đặt chung** đặt thời hạn hóa đơn và giữ hàng cho đơn mới. Nếu chưa lưu thời hạn riêng cho bot, hệ thống dùng `ORDER_RESERVE_MINUTES` trong phạm vi 1–60 phút. Khách chuyển thiếu lần đầu trong hạn được thêm 5 phút. [Mô phỏng giao dịch SePay](https://developer.sepay.vn/vi/tien-ich-khac/test-mode/mo-phong-giao-dich)
+5. Giao dịch thiếu, dư, trùng và chưa khớp hiển thị trong admin. Với khoản chưa gán, người có quyền kế toán có thể ghép vào đơn VietQR cùng tài khoản nhận và ghi lý do. Đơn đã nhận đủ tiền nhưng chưa có hàng có thể cấp lại từ chi tiết đơn sau khi nạp kho. Khi đổi tài khoản nhận, giữ webhook của tài khoản cũ để xử lý các giao dịch đến sau.
+
+Khi cần bổ sung giao dịch SePay bị lỡ, gửi lại từ nhật ký SePay. Hoàn tiền và chốt kỳ đối soát ở các mục sau là phần thiết kế nghiệp vụ.
+
+### Chọn nguồn thanh toán nội địa
+
+- **Ngân hàng** nhận tiền VietQR trực tiếp. Kế toán mở **Ghi giao dịch** trên đúng tài khoản và nhập mã tham chiếu, số tiền, thời điểm cùng nội dung trên sao kê. Hệ thống khớp mã đơn nếu tìm được một đơn phù hợp. **Kiểm tra mã QR** chỉ mở ảnh QR để kiểm tra thông tin nhận tiền.
+- **SePay** dùng webhook HMAC-SHA256 theo các bước trên.
+- **Pay2s** dùng webhook giao dịch JSON với token Bearer và URL `/api/payments/pay2s/<channel_id>`. Tên ngân hàng phải khớp trường `gateway`. [Tài liệu Pay2s](https://developer.pay2s.vn/docs/webhook/tai-lieu-ky-thuat/)
+- **ThueApiBank** dùng webhook JSON với khóa trong header `signature` và URL `/api/payments/thueapibank/<channel_id>`. Gắn từng URL với đúng tài khoản trong trang Webhooks. [Tài liệu ThueApiBank](https://docs.thueapibank.vn/webhook-ngan-hang)
+
+Mỗi bot dùng một tài khoản để phát hành hóa đơn mới. Khi đổi phương thức, giữ cấu hình webhook cũ hoặc ghi sao kê trên đúng tài khoản cũ để đối soát các hóa đơn đã phát hành.
+
 Trong mô hình bán tài khoản số tự động theo giá **VND (`đ`)**, rủi ro lớn nhất là **nhận tiền nhưng không nhả tài khoản**, **nhả trùng tài khoản khi webhook lặp**, hoặc **lệch giữa tiền trong ngân hàng với số tài khoản đã xuất khỏi kho**. Tài liệu này tách bạch 3 lớp dữ liệu độc lập: **Giao dịch tiền thực tế** → **Khoản gán vào đơn** → **Dòng xuất kho tài khoản**.
 
 ## Tách bạch hai việc: «Nhận tiền thẳng về ngân hàng» và «Đọc biến động để nhả tài khoản»

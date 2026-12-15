@@ -1,10 +1,13 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { assertBotAccess, inventoryRoles } from '../../common/guards/bot-access';
+import { storeBanner } from './category-banner';
 
 @Injectable()
 export class CategoriesService {
@@ -13,15 +16,26 @@ export class CategoriesService {
     private readonly audit: AuditService,
   ) {}
 
-  async list(botId: bigint) {
-    return this.prisma.category.findMany({
+  async uploadBanner(botId: bigint, actorId: bigint, buffer?: Buffer) {
+    await assertBotAccess(this.prisma, actorId, botId, inventoryRoles);
+    return storeBanner(buffer);
+  }
+
+  async list(botId: bigint, actorId: bigint) {
+    await assertBotAccess(this.prisma, actorId, botId);
+    const categories = await this.prisma.category.findMany({
       where: { botId },
       orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       include: {
-        parent: { select: { id: true, name: true } },
-        _count: { select: { products: true, children: true } },
+        parent: { select: { id: true, name: true, botId: true } },
+        _count: { select: { products: { where: { botId } }, children: { where: { botId } } } },
       },
     });
+    return categories.map(({ parent, ...category }) => ({
+      ...category,
+      parent: parent?.botId === botId ? { id: parent.id, name: parent.name } : null,
+      parentId: parent?.botId === botId ? parent.id : null,
+    }));
   }
 
   async create(
@@ -39,6 +53,7 @@ export class CategoriesService {
     actorId: bigint,
   ) {
     const botId = BigInt(dto.botId);
+    await assertBotAccess(this.prisma, actorId, botId, inventoryRoles);
     if (dto.parentId != null) throw new BadRequestException('Chỉ hỗ trợ danh mục cấp gốc.');
 
     const created = await this.prisma.category.create({
@@ -83,6 +98,7 @@ export class CategoriesService {
   ) {
     const existing = await this.prisma.category.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Không tìm thấy danh mục');
+    await assertBotAccess(this.prisma, actorId, existing.botId, inventoryRoles);
 
     if (dto.parentId != null) throw new BadRequestException('Chỉ hỗ trợ danh mục cấp gốc.');
 
@@ -115,15 +131,19 @@ export class CategoriesService {
     return updated;
   }
 
-  async reorder(botId: bigint, orderedIds: number[]) {
-    await this.prisma.$transaction(
-      orderedIds.map((catId, index) =>
-        this.prisma.category.updateMany({
+  async reorder(botId: bigint, orderedIds: number[], actorId: bigint) {
+    await this.prisma.$transaction(async (tx) => {
+      await assertBotAccess(tx, actorId, botId, inventoryRoles);
+      const results = await Promise.all(orderedIds.map((catId, index) =>
+        tx.category.updateMany({
           where: { id: BigInt(catId), botId },
           data: { sortOrder: index },
         }),
-      ),
-    );
+      ));
+      if (results.some(({ count }) => count === 0)) {
+        throw new ForbiddenException('Danh sách chứa danh mục ngoài phạm vi bot.');
+      }
+    });
     return { updated: orderedIds.length };
   }
 
@@ -133,6 +153,7 @@ export class CategoriesService {
       include: { _count: { select: { products: true, children: true } } },
     });
     if (!existing) throw new NotFoundException('Không tìm thấy danh mục');
+    await assertBotAccess(this.prisma, actorId, existing.botId, inventoryRoles);
     if (existing._count.products > 0 || existing._count.children > 0) {
       throw new BadRequestException(
         'Danh mục đang chứa sản phẩm hoặc danh mục con. Hãy chuyển sản phẩm sang danh mục khác hoặc tắt trạng thái.',

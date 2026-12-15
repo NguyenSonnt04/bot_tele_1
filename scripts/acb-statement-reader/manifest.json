@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Đọc sao kê ACB thử nghiệm",
+  "version": "0.1.6",
+  "permissions": ["activeTab"],
+  "action": {
+    "default_title": "Đọc sao kê ACB thử nghiệm",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [{
+    "matches": ["https://online.acb.com.vn/*"],
+    "js": ["reader.js"],
+    "all_frames": true,
+    "run_at": "document_idle"
+  }]
+}

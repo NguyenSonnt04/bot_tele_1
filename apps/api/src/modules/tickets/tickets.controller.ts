@@ -54,6 +54,7 @@ export class TicketsController {
 
   @Get()
   list(
+    @CurrentAdmin() admin: { id: bigint },
     @Query('bot_id') botIdRaw?: string,
     @Query('status') status?: TicketStatus,
     @Query('is_urgent') isUrgentRaw?: string,
@@ -62,7 +63,7 @@ export class TicketsController {
     @Query('pageSize') pageSize?: string,
   ) {
     if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
-    return this.ticketsService.list({
+    return this.ticketsService.list(admin.id, {
       botId: BigInt(botIdRaw),
       status,
       isUrgent: isUrgentRaw === 'true' ? true : undefined,
@@ -72,9 +73,19 @@ export class TicketsController {
     });
   }
 
+  @Get('notifications')
+  listNotifications(
+    @CurrentAdmin() admin: { id: bigint },
+    @Query('bot_id') botIdRaw?: string,
+    @Query('unread') unreadRaw?: string,
+  ) {
+    if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
+    return this.ticketsService.listNotifications(admin.id, BigInt(botIdRaw), unreadRaw === 'true');
+  }
+
   @Get(':id')
-  getById(@Param('id') id: string) {
-    return this.ticketsService.getById(BigInt(id));
+  getById(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.ticketsService.getById(BigInt(id), admin.id);
   }
 
   @Post(':id/reply')
@@ -87,8 +98,8 @@ export class TicketsController {
   }
 
   @Patch(':id')
-  update(@Param('id') id: string, @Body() dto: UpdateTicketDto) {
-    return this.ticketsService.updateTicket(BigInt(id), dto);
+  update(@Param('id') id: string, @Body() dto: UpdateTicketDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.ticketsService.updateTicket(BigInt(id), dto, admin.id);
   }
 
   @Post(':id/swap-account')

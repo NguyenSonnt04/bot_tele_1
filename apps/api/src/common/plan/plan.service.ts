@@ -1,11 +1,16 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import {
   getSubscriptionPlan,
-  normalizePlanCode,
   PlanEntitlementKey,
   SubscriptionPlanMeta,
 } from '@bot/shared';
 import { PrismaService } from '../prisma/prisma.service';
+import { managedStaffWhere } from '../guards/bot-access';
+import { internalAdminUsername } from '../internal-mode';
+
+export function getOperationalPlan(code?: string | null): SubscriptionPlanMeta {
+  return getSubscriptionPlan(internalAdminUsername() ? 'PREMIUM' : code);
+}
 
 const FEATURE_LABELS: Record<PlanEntitlementKey, string> = {
   duplicateCheck: 'Kiểm tra trùng tài khoản khi nhập kho',
@@ -28,7 +33,7 @@ export class PlanService {
       where: { id: adminId },
       select: { planCode: true },
     });
-    return getSubscriptionPlan(normalizePlanCode(admin?.planCode));
+    return getOperationalPlan(admin?.planCode);
   }
 
   async hasFeature(
@@ -63,15 +68,19 @@ export class PlanService {
       select: {
         planCode: true,
         isSuperAdmin: true,
-        permissions: { select: { botId: true } },
+        canOwnBots: true,
+        permissions: { where: { role: 'OWNER' }, select: { botId: true } },
       },
     });
-    const plan = getSubscriptionPlan(normalizePlanCode(admin?.planCode));
+    if (!admin || (!admin.isSuperAdmin && !admin.canOwnBots && !admin.permissions.length)) {
+      throw new ForbiddenException('Chỉ tài khoản chủ bot được tạo Bot.');
+    }
+    const plan = getOperationalPlan(admin.planCode);
     if (plan.limits.maxBots >= 999) return;
 
-    const currentBotsCount = admin?.isSuperAdmin
+    const currentBotsCount = admin.isSuperAdmin
       ? await this.prisma.bot.count()
-      : (admin?.permissions.length ?? 0);
+      : admin.permissions.length;
 
     if (currentBotsCount >= plan.limits.maxBots) {
       throw new ForbiddenException(
@@ -94,12 +103,12 @@ export class PlanService {
     }
   }
 
-  async assertCanCreateStaff(adminId: bigint): Promise<void> {
+  async assertCanCreateStaff(adminId: bigint, staffId?: bigint): Promise<void> {
     const plan = await this.assertFeature(adminId, 'staffPermissions');
     if (plan.limits.maxStaff >= 999) return;
 
     const staffCount = await this.prisma.adminUser.count({
-      where: { isActive: true },
+      where: { ...managedStaffWhere(adminId), ...(staffId === undefined ? {} : { id: { not: staffId } }) },
     });
     if (staffCount >= plan.limits.maxStaff) {
       throw new ForbiddenException(

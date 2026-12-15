@@ -17,6 +17,13 @@ enum AdminRole {
 enum StockMode {
   ACCOUNT_POOL
   INFINITE
+  SUPPLIER_API
+}
+
+enum SupplierPurchaseStatus {
+  QUEUED
+  ACQUIRED
+  REVIEW
 }
 
 enum AccountStatus {
@@ -68,6 +75,9 @@ enum TicketSenderType {
 
 enum PaymentProvider {
   SEPAY
+  BANK
+  PAY2S
+  THUEAPIBANK
   PAYOS
   EMAIL_READONLY
 }
@@ -124,6 +134,7 @@ model Bot {
   webhookSecret  String   @map("webhook_secret")
   isActive       Boolean  @default(true) @map("is_active")
   uiConfigJson   Json     @default("{}") @map("ui_config_json")
+  paymentSettingsJson Json @default("{}") @map("payment_settings_json")
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
@@ -137,6 +148,8 @@ model Bot {
   newcomerProductId     BigInt?  @map("newcomer_product_id")
   inviterQuantity       Int      @default(2) @map("inviter_quantity")
   newcomerQuantity      Int      @default(1) @map("newcomer_quantity")
+  inviterProduct        Product? @relation("ConfiguredInviterReward", fields: [inviterProductId, id], references: [id, botId], onDelete: NoAction, onUpdate: Restrict)
+  newcomerProduct       Product? @relation("ConfiguredNewcomerReward", fields: [newcomerProductId, id], references: [id, botId], onDelete: NoAction, onUpdate: Restrict)
   permissions          BotPermission[]
   categories           Category[]
   products             Product[]
@@ -147,9 +160,14 @@ model Bot {
   orders               Order[]
   paymentChannels      PaymentChannel[]
   paymentTransactions  PaymentTransaction[]
+  shopCheckouts        ShopCheckout[]
   tickets              Ticket[]
   auditLogs            AuditLog[]
   jobOutboxes          JobOutbox[]
+  notificationRecipients NotificationRecipient[]
+  forumTopics            TelegramForumTopic[]
+
+  suppliers SupplierConnection[]
 
   @@map("bots")
 }
@@ -171,6 +189,7 @@ model AdminUser {
   planAutoRenew      Boolean   @default(true) @map("plan_auto_renew")
   mfaSecretEncrypted String?   @map("mfa_secret_encrypted")
   isSuperAdmin       Boolean   @default(false) @map("is_super_admin")
+  canOwnBots         Boolean   @default(false) @map("can_own_bots")
   isActive           Boolean   @default(true) @map("is_active")
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
@@ -250,6 +269,10 @@ model Product {
   description              String?
   priceVnd                 BigInt    @map("price_vnd")
   stockMode                StockMode @default(ACCOUNT_POOL) @map("stock_mode")
+  supplierId               BigInt?  @map("supplier_id")
+  supplierSku              String?  @map("supplier_sku")
+  supplierMinMinutes       Int      @default(0) @map("supplier_min_minutes")
+  supplierMaxCostVnd       BigInt?  @map("supplier_max_cost_vnd")
   settingsJson             Json?     @map("settings_json")
   infiniteContentEncrypted String?   @map("infinite_content_encrypted")
   warrantyCode             String?   @map("warranty_code")
@@ -273,9 +296,16 @@ model Product {
   accounts             ProductAccount[]
   restockSubscriptions RestockSubscription[]
   orders               Order[]
+  supplier             SupplierConnection? @relation(fields: [supplierId], references: [id], onDelete: Restrict)
 
   @@index([botId, categoryId, sortOrder])
   @@index([botId, isFeatured, isActive])
+  inviterConfigurations Bot[] @relation("ConfiguredInviterReward")
+  newcomerConfigurations Bot[] @relation("ConfiguredNewcomerReward")
+  inviterRewards Referral[] @relation("InviterReward")
+  newcomerRewards Referral[] @relation("NewcomerReward")
+
+  @@unique([id, botId])
   @@map("products")
 }
 
@@ -344,6 +374,9 @@ model BotUser {
   id             BigInt   @id @default(autoincrement())
   botId          BigInt   @map("bot_id")
   telegramUserId BigInt   @map("telegram_user_id")
+  inviteCode     String   @unique @default(dbgenerated("gen_random_uuid()")) @map("invite_code") @db.Uuid
+  shortInviteCode String? @unique @map("short_invite_code") @db.VarChar(6)
+  legacyShortInviteCode String? @unique @map("legacy_short_invite_code") @db.VarChar(6)
   username       String?
   firstName      String?  @map("first_name")
   lastName       String?  @map("last_name")
@@ -351,6 +384,7 @@ model BotUser {
   lastSeenAt     DateTime @default(now()) @map("last_seen_at")
   isBlocked      Boolean  @default(false) @map("is_blocked")
   needsStart     Boolean  @default(false) @map("needs_start")
+  menuLanguage   String?  @map("menu_language")
   pendingTarget  String?  @map("pending_target")
   invitation     Referral? @relation("Invitation")
   invitations    Referral[] @relation("Inviter")
@@ -362,9 +396,11 @@ model BotUser {
   orders               Order[]
   tickets              Ticket[]
   restockSubscriptions RestockSubscription[]
+  shopCheckouts        ShopCheckout[]
 
   @@unique([botId, telegramUserId])
   @@index([botId, firstSeenAt])
+  @@unique([id, botId])
   @@map("bot_users")
 }
 
@@ -375,13 +411,17 @@ model Order {
   botUserId           BigInt        @map("bot_user_id")
   productId           BigInt        @map("product_id")
   productSnapshotJson Json          @map("product_snapshot_json")
+  deliveryAnswer      String?       @map("delivery_answer")
   quantity            Int
   unitPriceVnd        BigInt        @map("unit_price_vnd")
   totalVnd            BigInt        @map("total_vnd")
   paymentMethod       PaymentMethod @default(BANK_TRANSFER) @map("payment_method")
+  paymentChannelId    BigInt?       @map("payment_channel_id")
   source              OrderSource   @default(DIRECT)
   status              OrderStatus   @default(PENDING_PAYMENT)
   reservedUntil       DateTime?     @map("reserved_until")
+  /// Telegram message holding the VietQR image, removed once the order is paid, cancelled or expired.
+  paymentMessageId    Int?          @map("payment_message_id")
   paidAt              DateTime?     @map("paid_at")
   deliveredAt         DateTime?     @map("delivered_at")
   warrantyExpiresAt   DateTime?     @map("warranty_expires_at")
@@ -395,8 +435,10 @@ model Order {
   product     Product             @relation(fields: [productId], references: [id], onDelete: Restrict)
   accounts    ProductAccount[]
   allocations PaymentAllocation[]
+  paymentChannel PaymentChannel? @relation(fields: [paymentChannelId], references: [id], onDelete: SetNull)
   refunds     Refund[]
   tickets     Ticket[]
+  supplierPurchase SupplierPurchase?
 
   @@unique([botId, idempotencyKey])
   @@index([botId, status, reservedUntil])
@@ -405,7 +447,61 @@ model Order {
   @@map("orders")
 }
 
-// Payment & reconciliation tables reserved for Phase 4 (no Internet Banking password columns)
+model SupplierConnection {
+  id               BigInt   @id @default(autoincrement())
+  botId            BigInt   @map("bot_id")
+  name             String
+  endpoint         String
+  walletId         String   @map("wallet_id")
+  apiKeyEncrypted  String   @map("api_key_encrypted")
+  lowBalanceVnd    BigInt   @default(0) @map("low_balance_vnd")
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  bot       Bot                @relation(fields: [botId], references: [id], onDelete: Cascade)
+  products  Product[]
+  purchases SupplierPurchase[]
+
+  @@index([botId])
+  @@map("supplier_connections")
+}
+
+model SupplierPurchase {
+  orderId           BigInt                 @id @map("order_id")
+  requestKey        String                 @unique @default(uuid()) @map("request_key")
+  supplierId        BigInt                 @map("supplier_id")
+  sku               String
+  minMinutes        Int                    @map("min_minutes")
+  maxCostVnd        BigInt                 @map("max_cost_vnd")
+  status            SupplierPurchaseStatus @default(QUEUED)
+  requestedAt       DateTime?              @map("requested_at")
+  upstreamOrderId   String?                @map("upstream_order_id")
+  costVnd           BigInt?                @map("cost_vnd")
+  expiresAt         DateTime?              @map("expires_at")
+  issue             String?
+
+  order    Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  supplier SupplierConnection @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+
+  @@index([supplierId])
+  @@map("supplier_purchases")
+}
+
+model ShopCheckout {
+  tokenHash        String   @id @map("token_hash")
+  telegramCodeHash String   @unique @map("telegram_code_hash")
+  botId            BigInt   @map("bot_id")
+  botUserId        BigInt?  @map("bot_user_id")
+  expiresAt        DateTime @map("expires_at")
+
+  bot     Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
+  botUser BotUser? @relation(fields: [botUserId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("shop_checkouts")
+}
+
 model PaymentChannel {
   id                     BigInt          @id @default(autoincrement())
   botId                  BigInt          @map("bot_id")
@@ -423,6 +519,7 @@ model PaymentChannel {
 
   bot          Bot                  @relation(fields: [botId], references: [id], onDelete: Cascade)
   transactions PaymentTransaction[]
+  orders       Order[]
 
   @@index([botId, isActive])
   @@map("payment_channels")
@@ -563,6 +660,35 @@ model AuditLog {
   @@map("audit_logs")
 }
 
+model TelegramForumTopic {
+  botId    BigInt  @map("bot_id")
+  chatId   String  @map("chat_id")
+  threadId Int     @map("thread_id")
+  name     String?
+  bot      Bot     @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@id([botId, chatId, threadId])
+  @@map("telegram_forum_topics")
+}
+
+model NotificationRecipient {
+  id       BigInt   @id @default(autoincrement())
+  botId    BigInt   @map("bot_id")
+  chatId   String   @map("chat_id")
+  title    String
+  chatType String   @map("chat_type")
+  threadId Int      @default(0) @map("thread_id")
+  threadName String? @map("thread_name")
+  orders   Boolean  @default(true)
+  forms    Boolean  @default(true)
+  restocks Boolean  @default(false)
+  testedAt DateTime? @map("tested_at")
+  bot      Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@unique([botId, chatId, threadId])
+  @@map("notification_recipients")
+}
+
 model JobOutbox {
   id          BigInt       @id @default(autoincrement())
   botId       BigInt       @map("bot_id")
@@ -593,8 +719,11 @@ model Referral {
   id                 BigInt @id @default(autoincrement())
   inviterId          BigInt @map("inviter_id")
   newcomerId         BigInt @unique @map("newcomer_id")
-  inviter            BotUser @relation("Inviter", fields: [inviterId], references: [id], onDelete: Cascade)
-  newcomer           BotUser @relation("Invitation", fields: [newcomerId], references: [id], onDelete: Cascade)
+  botId              BigInt @map("bot_id")
+  inviter            BotUser @relation("Inviter", fields: [inviterId, botId], references: [id, botId], onDelete: Cascade, onUpdate: Restrict)
+  newcomer           BotUser @relation("Invitation", fields: [newcomerId, botId], references: [id, botId], onDelete: Cascade, onUpdate: Restrict)
+  inviterProduct     Product @relation("InviterReward", fields: [inviterProductId, botId], references: [id, botId], onDelete: NoAction, onUpdate: Restrict)
+  newcomerProduct    Product @relation("NewcomerReward", fields: [newcomerProductId, botId], references: [id, botId], onDelete: NoAction, onUpdate: Restrict)
   inviterProductId   BigInt @map("inviter_product_id")
   newcomerProductId  BigInt @map("newcomer_product_id")
   inviterProductName String @map("inviter_product_name")
@@ -607,6 +736,8 @@ model Referral {
   createdAt          DateTime @default(now()) @map("created_at")
   completedAt        DateTime? @map("completed_at")
   @@index([inviterId])
+  @@unique([newcomerId, botId])
+  @@index([botId, status])
   @@map("referrals")
 }
 

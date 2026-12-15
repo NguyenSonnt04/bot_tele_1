@@ -6,7 +6,7 @@ import { AppModule } from './app.module';
 import { BigIntSerializerInterceptor } from './common/interceptors/bigint.interceptor';
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
   app.useStaticAssets(bannerDirectory, { prefix: bannerPrefix, index: false, dotfiles: 'deny' });
 
   app.setGlobalPrefix('api');

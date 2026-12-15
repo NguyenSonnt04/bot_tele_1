@@ -111,7 +111,7 @@ const ORDER_PILL: Record<OrderStatus, { label: string; cls: string }> = {
   },
 };
 
-export function DashboardPage() {
+export function DashboardPage({ showStaff }: { showStaff: boolean }) {
   const [searchParams] = useSearchParams();
   const botId = searchParams.get('bot_id');
   const [showGuide, setShowGuide] = useState(false);
@@ -447,12 +447,12 @@ export function DashboardPage() {
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
               {[
-                {
+                ...(showStaff ? [{
                   icon: UserCog,
                   title: 'Nhân sự & Phân quyền',
                   to: `/admin/staff?bot_id=${botId}`,
                   desc: 'Tạo tài khoản cho cộng tác viên/nhân viên và gán vai trò riêng cho từng Bot (OWNER, INVENTORY, SUPPORT, ACCOUNTANT) để phân tách quyền truy cập.',
-                },
+                }] : []),
                 {
                   icon: History,
                   title: 'Nhật ký Audit',

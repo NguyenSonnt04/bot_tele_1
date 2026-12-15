@@ -2,9 +2,10 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
-import { getSubscriptionPlan, normalizePlanCode } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { internalAdminUsername } from '../../common/internal-mode';
+import { getOperationalPlan } from '../../common/plan/plan.service';
 
 @Injectable()
 export class AuthService {
@@ -15,6 +16,10 @@ export class AuthService {
   ) {}
 
   async login(username: string, password: string, ipAddress?: string, userAgent = '') {
+    const internalUsername = internalAdminUsername();
+    if (internalUsername && username !== internalUsername) {
+      throw new UnauthorizedException('Sai tài khoản hoặc mật khẩu');
+    }
     const admin = await this.prisma.adminUser.findUnique({
       where: { username },
       include: { permissions: true },
@@ -71,14 +76,15 @@ export class AuthService {
     if (!admin || !admin.isActive) {
       throw new UnauthorizedException('Tài khoản không tồn tại hoặc đã bị khoá');
     }
-    const normalizedPlan = getSubscriptionPlan(normalizePlanCode(admin.planCode));
+    const plan = getOperationalPlan(admin.planCode);
     return {
       id: admin.id,
       username: admin.username,
       fullName: admin.fullName,
       email: admin.email,
-      planCode: normalizedPlan.code,
-      planEntitlements: normalizedPlan.entitlements,
+      internalMode: Boolean(internalAdminUsername()),
+      planCode: plan.code,
+      planEntitlements: plan.entitlements,
       isSuperAdmin: admin.isSuperAdmin,
       permissions: admin.permissions.map((p) => ({
         botId: p.botId,

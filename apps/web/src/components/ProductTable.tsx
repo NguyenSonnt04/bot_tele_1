@@ -5,7 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowUpDown, Bell, ChevronDown, GripVertical, KeyRound, Package, Pencil, Settings, Star, Trash2 } from 'lucide-react';
+import { ArrowUpDown, Bell, ChevronDown, GripVertical, ImageIcon, KeyRound, Pencil, Settings, Star, Trash2 } from 'lucide-react';
 import { formatVnd, type StockMode } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import { SurfaceCard } from './ui';
@@ -75,10 +75,15 @@ function ProductRow({ product: p, botId, sorting, selected, busy, onSelect, onEd
       <td className="min-w-44 px-2 py-2.5">
         <div className="flex items-center gap-2.5">
           <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted text-muted-foreground">
-            {p.category?.iconEmoji || <Package className="size-4" />}
+            <ImageIcon className="size-3.5" />
           </span>
           <div className="min-w-0">
-            <div className="break-words font-semibold">{p.name}{p.isFeatured && <span title="Đã ghim" aria-label="Đã ghim" role="img"><Star className="ml-1.5 inline size-3.5 fill-amber-400 text-amber-500" /></span>}</div>
+            <div className="flex items-start gap-2 font-semibold">
+              <span className="min-w-0 break-words">{p.name}</span>
+              {p.isFeatured && <span role="img" aria-label="Đã ghim" title="Đã ghim" className="flex h-5 shrink-0 items-center">
+                <Star aria-hidden="true" strokeWidth={2} className="size-4 text-foreground" />
+              </span>}
+            </div>
             {p.warrantyCode && <div className="mt-0.5 text-[11px] text-muted-foreground">{p.warrantyCode} · {p.warrantyHours}h</div>}
           </div>
         </div>
@@ -87,8 +92,8 @@ function ProductRow({ product: p, botId, sorting, selected, busy, onSelect, onEd
       <td className="whitespace-nowrap px-2 font-semibold tabular-nums">{formatVnd(p.priceVnd)}</td>
       <td className="px-2">
         <div className="flex items-center gap-1">
-          <span title="Còn lại" className={`${stockBadge} ${p.stockMode === 'INFINITE' || p.availableCount > 0 ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'}`}>
-            <span className="sr-only">Còn lại </span>{p.stockMode === 'INFINITE' ? '∞' : p.availableCount}
+          <span title={p.stockMode === 'SUPPLIER_API' ? 'Nguồn hàng API' : 'Còn lại'} className={`${stockBadge} ${p.stockMode !== 'ACCOUNT_POOL' || p.availableCount > 0 ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'}`}>
+            {p.stockMode === 'SUPPLIER_API' ? 'API' : <><span className="sr-only">Còn lại </span>{p.stockMode === 'INFINITE' ? '∞' : p.availableCount}</>}
           </span>
           <span title="Đã bán" className={`${stockBadge} bg-muted text-muted-foreground`}><span className="sr-only">Đã bán </span>{p.soldCount}</span>
         </div>
@@ -113,7 +118,8 @@ function ProductRow({ product: p, botId, sorting, selected, busy, onSelect, onEd
               <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={8}
                 className="z-50 min-w-44 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md">
                 <DropdownMenu.Item className={menuItemClass} onSelect={() => onAction('featured')}>
-                  <Star /> {p.isFeatured ? 'Bỏ ghim' : 'Ghim lên menu bot'}
+                  <Star aria-hidden="true" className={p.isFeatured ? 'text-foreground' : 'text-muted-foreground'} />
+                  {p.isFeatured ? 'Bỏ ghim' : 'Ghim lên menu bot'}
                 </DropdownMenu.Item>
                 <DropdownMenu.Item className={menuItemClass} onSelect={() => onAction('restock')}>
                   <Bell /> Báo hàng về

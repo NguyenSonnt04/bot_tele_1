@@ -139,7 +139,7 @@ function formatDateTime(iso: string): string {
   });
 }
 
-export function AccountProfilePage() {
+export function AccountProfilePage({ showSubscription }: { showSubscription: boolean }) {
   const qc = useQueryClient();
   const [searchParams] = useSearchParams();
   const botId = searchParams.get('bot_id');
@@ -182,7 +182,7 @@ export function AccountProfilePage() {
   const { data: subscription, isLoading: subLoading } = useQuery({
     queryKey: ['account-subscription'],
     queryFn: () => apiFetch<SubscriptionResponse>('/admin/account/subscription'),
-    enabled: leftTab === 'subscription',
+    enabled: showSubscription && leftTab === 'subscription',
   });
 
   const { data: recentActivity } = useQuery({
@@ -459,7 +459,9 @@ export function AccountProfilePage() {
               Hồ sơ tài khoản
             </h1>
             <p className="mt-1 text-[13px] text-[#66706c] dark:text-slate-400">
-              Thiết lập thông tin cá nhân, bảo mật đăng nhập và theo dõi gói dịch vụ đang sử dụng.
+              {showSubscription
+                ? 'Thiết lập thông tin cá nhân, bảo mật đăng nhập và theo dõi gói dịch vụ đang sử dụng.'
+                : 'Thiết lập thông tin cá nhân và bảo mật đăng nhập.'}
             </p>
           </div>
           {profile && (
@@ -476,7 +478,7 @@ export function AccountProfilePage() {
               { id: 'profile', label: 'Hồ sơ tài khoản' },
               { id: 'subscription', label: 'Gói đăng ký' },
             ] as const
-          ).map((tab) => {
+          ).filter((tab) => showSubscription || tab.id === 'profile').map((tab) => {
             const active = leftTab === tab.id;
             return (
               <button
@@ -527,7 +529,7 @@ export function AccountProfilePage() {
           {/* Section 1: Left Info / Subscription Rail + Right Clean Editorial Profile */}
           <section className="grid grid-cols-1 gap-6 pb-8 lg:grid-cols-12 lg:gap-10">
             <div className="space-y-4 lg:col-span-4">
-              {leftTab === 'profile' ? (
+              {!showSubscription || leftTab === 'profile' ? (
                 <>
                   <div>
                     <h2 className="text-[14px] font-semibold text-[#181d1b] dark:text-white">
@@ -715,18 +717,22 @@ export function AccountProfilePage() {
                             ? 'Quản trị viên'
                             : 'Nhân sự vận hành'}
                         </span>
-                        <span aria-hidden="true">·</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLeftTab((t) =>
-                              t === 'subscription' ? 'profile' : 'subscription',
-                            )
-                          }
-                          className="font-medium text-[#4e5955] underline-offset-4 transition hover:text-[#181d1b] hover:underline dark:text-slate-300 dark:hover:text-white cursor-pointer"
-                        >
-                          Gói {PLAN_LABELS[profile.planCode] ?? profile.planCode}
-                        </button>
+                        {showSubscription && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLeftTab((t) =>
+                                  t === 'subscription' ? 'profile' : 'subscription',
+                                )
+                              }
+                              className="font-medium text-[#4e5955] underline-offset-4 transition hover:text-[#181d1b] hover:underline dark:text-slate-300 dark:hover:text-white cursor-pointer"
+                            >
+                              Gói {PLAN_LABELS[profile.planCode] ?? profile.planCode}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1260,7 +1266,7 @@ export function AccountProfilePage() {
                     <div className="min-w-0 flex-1">
                       {profile.isSuperAdmin ? (
                         <p className="text-[13px] text-[#181d1b] dark:text-slate-200">
-                          Toàn quyền SuperAdmin trên {profile.stats.botsManaged} Bot, kho tài khoản và nhân sự.
+                          Toàn quyền SuperAdmin trên {profile.stats.botsManaged} Bot, kho tài khoản{showSubscription ? ' và nhân sự.' : '.'}
                         </p>
                       ) : profile.permissions.length === 0 ? (
                         <p className="text-[13px] text-[#9ea6a2]">
@@ -1281,7 +1287,7 @@ export function AccountProfilePage() {
                     </div>
                   </div>
 
-                  {profile.isSuperAdmin && (
+                  {profile.isSuperAdmin && showSubscription && (
                     <Link
                       to={`/admin/staff${botQuery}`}
                       className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#525e5a] transition hover:text-[#181d1b] dark:text-slate-400 dark:hover:text-white"
@@ -1292,7 +1298,7 @@ export function AccountProfilePage() {
                   )}
                 </div>
 
-                <div className="flex flex-col justify-between gap-3 px-6 py-4 sm:flex-row sm:items-center sm:px-7">
+                {showSubscription && <div className="flex flex-col justify-between gap-3 px-6 py-4 sm:flex-row sm:items-center sm:px-7">
                   <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-6">
                     <span className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400">
                       Gói dịch vụ
@@ -1318,7 +1324,7 @@ export function AccountProfilePage() {
                     Chi tiết
                     <ArrowUpRight className="h-3.5 w-3.5" />
                   </button>
-                </div>
+                </div>}
 
                 <div className="px-6 py-4 sm:px-7">
                   <div className="flex items-center justify-between gap-2">

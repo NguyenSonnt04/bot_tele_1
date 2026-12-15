@@ -23,6 +23,7 @@ import {
 import {
   BILLING_CYCLE_LABELS,
   BillingCycle,
+  buildVietQrPayload,
   formatVnd,
   getPlanCyclePricing,
   PLAN_LABELS,
@@ -130,47 +131,6 @@ function PaymentMethodBrandIcon({
 }
 
 const DEMO_TRC20_ADDRESS = 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE';
-
-function emvField(id: string, value: string): string {
-  return `${id}${String(value.length).padStart(2, '0')}${value}`;
-}
-
-function crc16CcittFalse(input: string): string {
-  let crc = 0xffff;
-  for (let i = 0; i < input.length; i += 1) {
-    crc ^= input.charCodeAt(i) << 8;
-    for (let bit = 0; bit < 8; bit += 1) {
-      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
-    }
-  }
-  return crc.toString(16).toUpperCase().padStart(4, '0');
-}
-
-function buildVietQrPayload(params: {
-  bankBin: string;
-  accountNumber: string;
-  amountVnd: number;
-  memo: string;
-}): string {
-  const beneficiary =
-    emvField('00', params.bankBin) + emvField('01', params.accountNumber);
-  const merchantInfo =
-    emvField('00', 'A000000727') +
-    emvField('01', beneficiary) +
-    emvField('02', 'QRIBFTTA');
-
-  const body =
-    emvField('00', '01') +
-    emvField('01', '12') +
-    emvField('38', merchantInfo) +
-    emvField('53', '704') +
-    emvField('54', String(Math.max(0, Math.trunc(params.amountVnd)))) +
-    emvField('58', 'VN') +
-    emvField('62', emvField('08', params.memo)) +
-    '6304';
-
-  return body + crc16CcittFalse(body);
-}
 
 function RealPaymentQrCode({
   payload,
@@ -387,6 +347,10 @@ export function AccountSubscriptionPage() {
   const { data, isLoading } = useQuery({
     queryKey: ['account-subscription'],
     queryFn: () => apiFetch<SubscriptionResponse>('/admin/account/subscription'),
+  });
+  const { data: me } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: () => apiFetch<{ isSuperAdmin: boolean }>('/auth/me'),
   });
 
   const validateCouponMutation = useMutation({
@@ -751,6 +715,8 @@ export function AccountSubscriptionPage() {
                           >
                             Đang sử dụng gói này
                           </Button>
+                        ) : !me?.isSuperAdmin ? (
+                          <p className="text-center text-xs text-[#64706c]">Liên hệ Super Admin để đổi gói.</p>
                         ) : (
                           <Button size="toolbar" variant={isEntryTier ? "toolbarSecondary" : "toolbarPrimary"} className="w-full"
                             type="button"

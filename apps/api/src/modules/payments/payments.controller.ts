@@ -1,0 +1,257 @@
+import {
+  BadRequestException, Body, Controller, Delete, Get, Header, Headers, HttpCode, NotFoundException, Param, Patch, Post, Query,
+  RawBodyRequest, Req, UnsupportedMediaTypeException, UseGuards,
+} from '@nestjs/common';
+import { IsBoolean, IsISO8601, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { Request } from 'express';
+import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { PaymentsService } from './payments.service';
+import { ShopService } from './shop.service';
+import { domesticProviders, DomesticProvider, PaymentSettings, qrTemplates } from './payment-settings';
+
+function parseId(value: string | undefined) {
+  if (!value || !/^[1-9]\d{0,18}$/.test(value) || BigInt(value) > 9223372036854775807n) {
+    throw new BadRequestException('Mã định danh không hợp lệ.');
+  }
+  return BigInt(value);
+}
+
+class NewChannelDto {
+  @IsOptional() @IsIn(domesticProviders)
+  provider?: DomesticProvider;
+  @Matches(/^\d{6}$/)
+  bankBin: string;
+
+  @Matches(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,49}$/)
+  bankCode: string;
+
+  @Matches(/^[A-Za-z0-9]{4,40}$/)
+  accountNumber: string;
+
+  @IsString() @Matches(/\S/) @MaxLength(100)
+  accountHolder: string;
+
+  @Matches(/^[A-Z]{2,5}$/)
+  memoPrefix: string;
+
+  @IsOptional() @Matches(/^\S{16,500}$/)
+  webhookSecret?: string;
+}
+
+class UpdateChannelDto {
+  @IsOptional() @IsIn(['active', 'inactive'])
+  status?: 'active' | 'inactive';
+
+  @IsOptional() @Matches(/^\S{16,500}$/)
+  webhookSecret?: string;
+
+  @IsOptional() @IsString() @Matches(/\S/) @MaxLength(100)
+  accountHolder?: string;
+}
+
+class BankTransferDto {
+  @Matches(/^[1-9]\d{0,18}$/)
+  channelId: string;
+
+  @Matches(/^[A-Za-z0-9_.-]{3,100}$/)
+  reference: string;
+
+  @Matches(/^[1-9]\d{0,14}$/)
+  amountVnd: string;
+
+  @IsString() @MaxLength(512)
+  content: string;
+
+  @IsISO8601({ strict: true }) @Matches(/(?:Z|[+-]\d\d:\d\d)$/)
+  occurredAt: string;
+}
+
+class MatchTransferDto {
+  @Matches(/^[A-Z0-9]{3,25}$/)
+  orderCode: string;
+
+  @IsString() @Matches(/\S/) @MinLength(3) @MaxLength(500)
+  reason: string;
+}
+
+class ShopOrderDto {
+  @Matches(/^[1-9]\d{0,18}$/)
+  productId: string;
+
+  @IsInt() @Min(1) @Max(2147483647)
+  quantity: number;
+}
+
+class OrderAnswerDto {
+  @IsString() @Matches(/\S/) @MaxLength(1000)
+  answer: string;
+}
+
+class PaymentSettingsDto implements Partial<PaymentSettings> {
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key])
+  @IsBoolean()
+  vietQrEnabled?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key])
+  @IsBoolean()
+  walletEnabled?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key])
+  @IsBoolean()
+  binanceEnabled?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString() @MaxLength(80)
+  binancePayId?: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString() @MaxLength(80)
+  binanceAccountName?: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString() @MaxLength(160)
+  binanceWalletAddress?: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString() @MaxLength(32)
+  binanceNetwork?: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsInt() @Min(1) @Max(60)
+  invoiceMinutes?: number;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key])
+  @IsBoolean()
+  reserveStock?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Matches(/^[A-Za-z0-9 ]{0,28}$/)
+  transferNote?: string;
+
+  @IsOptional()
+  @IsInt() @Min(1) @Max(1_000_000_000)
+  usdtRateVnd?: number | null;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(qrTemplates)
+  qrTemplate?: PaymentSettings['qrTemplate'];
+}
+
+@Controller('admin/payments')
+@UseGuards(JwtAuthGuard)
+export class PaymentsController {
+  constructor(private readonly payments: PaymentsService) {}
+
+  @Get('settings')
+  settings(@Query('bot_id') botId: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.settings(parseId(botId), admin.id);
+  }
+
+  @Patch('settings')
+  saveSettings(@Query('bot_id') botId: string, @Body() body: PaymentSettingsDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.saveSettings(parseId(botId), admin.id, body);
+  }
+
+  @Get()
+  list(@Query('bot_id') botId: string, @Query('before') before: string | undefined,
+    @Query('provider') provider: DomesticProvider | undefined, @CurrentAdmin() admin: { id: bigint }) {
+    if (provider !== undefined && !domesticProviders.includes(provider)) throw new BadRequestException('Phương thức không hợp lệ.');
+    return this.payments.list(parseId(botId), admin.id, before ? parseId(before) : undefined, provider);
+  }
+
+  @Post('channels')
+  create(@Query('bot_id') botId: string, @Body() body: NewChannelDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.createChannel(parseId(botId), admin.id, body);
+  }
+
+  @Patch('channels/:id')
+  update(@Param('id') id: string, @Query('bot_id') botId: string, @Body() body: UpdateChannelDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.updateChannel(parseId(botId), parseId(id), admin.id, {
+      isActive: body.status ? body.status === 'active' : undefined, webhookSecret: body.webhookSecret,
+      accountHolder: body.accountHolder,
+    });
+  }
+
+  @Delete('channels/:id')
+  remove(@Param('id') id: string, @Query('bot_id') botId: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.removeBank(parseId(botId), parseId(id), admin.id);
+  }
+
+  @Post('transactions/bank')
+  recordBank(@Query('bot_id') botId: string, @Body() body: BankTransferDto, @CurrentAdmin() admin: { id: bigint }) {
+    const occurredAt = new Date(body.occurredAt);
+    if (!Number.isFinite(occurredAt.getTime()) || occurredAt.getTime() > Date.now() + 300_000) {
+      throw new BadRequestException('Ngày giao dịch không hợp lệ.');
+    }
+    return this.payments.recordBank(parseId(botId), admin.id, parseId(body.channelId), body.reference, BigInt(body.amountVnd),
+      body.content.trim(), occurredAt);
+  }
+
+  @Post('transactions/:id/match')
+  match(@Param('id') id: string, @Query('bot_id') botId: string, @Body() body: MatchTransferDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.match(parseId(botId), parseId(id), admin.id, body.orderCode, body.reason.trim());
+  }
+}
+
+@Controller('payments')
+export class PaymentWebhookController {
+  constructor(private readonly payments: PaymentsService) {}
+
+  @Post(':provider/:channelId')
+  @HttpCode(200)
+  receive(
+    @Param('channelId') channelId: string,
+    @Param('provider') name: string,
+    @Headers('x-sepay-timestamp') timestamp: string | undefined,
+    @Headers('x-sepay-signature') signature: string | undefined,
+    @Headers('authorization') authorization: string | undefined,
+    @Headers('signature') bankSignature: string | undefined,
+    @Req() request: RawBodyRequest<Request>,
+  ) {
+    const provider = domesticProviders.find(value => value.toLowerCase() === name);
+    if (!provider || provider === 'BANK') throw new NotFoundException('Không tìm thấy webhook.');
+    if (!request.is('application/json')) throw new UnsupportedMediaTypeException('Webhook phải gửi JSON.');
+    const token = provider === 'PAY2S' ? /^Bearer (\S+)$/i.exec(authorization ?? '')?.[1] : bankSignature;
+    return this.payments.receive(provider, parseId(channelId), { timestamp, signature, token }, request.rawBody);
+  }
+}
+
+@Controller('shop/:botId')
+export class ShopController {
+  constructor(private readonly shop: ShopService) {}
+
+  @Get()
+  catalog(@Param('botId') botId: string) {
+    return this.shop.catalog(parseId(botId));
+  }
+
+  @Post('session')
+  @Header('Cache-Control', 'no-store')
+  start(@Param('botId') botId: string) {
+    return this.shop.start(parseId(botId));
+  }
+
+  @Get('checkout')
+  @Header('Cache-Control', 'no-store')
+  status(@Param('botId') botId: string, @Headers('authorization') authorization?: string) {
+    return this.shop.status(parseId(botId), authorization);
+  }
+
+  @Post('checkout')
+  @Header('Cache-Control', 'no-store')
+  order(@Param('botId') botId: string, @Headers('authorization') authorization: string | undefined, @Body() body: ShopOrderDto) {
+    return this.shop.createOrder(parseId(botId), authorization, parseId(body.productId), body.quantity);
+  }
+
+  @Post('checkout/delivery-answer')
+  @Header('Cache-Control', 'no-store')
+  deliveryAnswer(@Param('botId') botId: string, @Headers('authorization') authorization: string | undefined, @Body() body: OrderAnswerDto) {
+    return this.shop.deliveryAnswer(parseId(botId), authorization, body.answer.trim());
+  }
+}

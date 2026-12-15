@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ChevronDown, ImagePlus, PackagePlus, Plus, Trash2 } from 'lucide-react';
-import { defaultProductSettings, readProductSettings, validateProductSettings, type ProductSettings, type StockMode } from '@bot/shared';
+import { defaultProductSettings, formatVnd, readProductSettings, validateProductSettings, type ProductSettings, type StockMode } from '@bot/shared';
 import { apiFetch } from '../lib/api';
-import { Modal, SELECT_CLS } from './ui';
+import { Modal } from './ui';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from './ui/select';
@@ -12,12 +12,17 @@ import { Textarea } from './ui/textarea';
 import type { ProductItem } from './ProductTable';
 
 type Option = { id: number; name: string };
-type Detail = ProductItem & { settingsJson?: ProductSettings; infiniteContent: string | null; maxQuantityPerOrder: number };
+type Detail = ProductItem & {
+  settingsJson?: ProductSettings; infiniteContent: string | null; maxQuantityPerOrder: number;
+  supplierId: number | null; supplierSku: string | null; supplierMinMinutes: number; supplierMaxCostVnd: number | null;
+};
 type Props = { botId: string; productId: number | null; categories: Option[]; initialCategory: string; onClose: () => void; onSaved: () => void };
 const grid = 'grid min-w-0 gap-3 sm:grid-cols-2';
 const inputClass = 'h-8.5 min-w-0 text-xs md:text-xs';
 const hint = 'text-xs font-normal leading-relaxed text-muted-foreground';
-const categoryItem = 'min-h-8 cursor-pointer rounded-md text-xs data-[state=checked]:font-semibold data-[state=checked]:text-primary-700 dark:data-[state=checked]:text-primary-200 focus:bg-primary-50 dark:focus:bg-primary-500/20';
+const editorSelectItem = 'min-h-8 cursor-pointer rounded-md text-xs data-[state=checked]:font-semibold data-[state=checked]:text-primary-700 dark:data-[state=checked]:text-primary-200 focus:bg-primary-50 dark:focus:bg-primary-500/20';
+const editorSelectContent = 'z-[110] max-h-[min(18rem,var(--radix-select-content-available-height))] w-[var(--radix-select-trigger-width)] min-w-0 rounded-lg border-primary-200/80 bg-background dark:border-primary-400/25';
+const editorSelectTrigger = 'w-full min-w-0 rounded-lg text-xs data-[size=sm]:h-8.5 data-[state=open]:border-primary-500 focus-visible:ring-primary-500/15';
 
 function Section({ title, children, expanded = false }: { title: string; children: ReactNode; expanded?: boolean }) {
   return <details open={expanded} className="group/section border-b border-border last:border-0">
@@ -68,6 +73,8 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
   const [tiers, setTiers] = useState(s.wholesale.map((item, id) => ({ ...item, id })));
   const nextTier = useRef(tiers.length);
   const [stock, setStock] = useState<StockMode>(product?.stockMode ?? 'ACCOUNT_POOL');
+  const [supplierId, setSupplierId] = useState(String(product?.supplierId ?? ''));
+  const [supplierSku, setSupplierSku] = useState(product?.supplierSku ?? '');
   const [needsInfo, setNeedsInfo] = useState(Boolean(s.deliveryPrompt));
   const [flags, setFlags] = useState({ featured: product?.isFeatured ?? false, active: product?.isActive ?? true,
     points: s.allowPoints, preorder: s.preorder, market: s.marketplace, partner: s.partnerApi });
@@ -82,6 +89,20 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
   const [category, setCategory] = useState(product ? String(product.categoryId ?? '') : initialCategory);
   const [base, setBase] = useState(String(product?.priceVnd ?? 45000));
   const groups = useQuery({ queryKey: ['price-groups', botId], queryFn: () => apiFetch<Option[]>('/admin/products/price-groups?bot_id=' + botId) });
+  const suppliers = useQuery({
+    queryKey: ['supplier-choices', botId], enabled: stock === 'SUPPLIER_API',
+    queryFn: () => apiFetch<(Option & { isActive: boolean; activationOnly: boolean })[]>('/admin/suppliers/choices?bot_id=' + botId),
+  });
+  const activationOnly = suppliers.data?.find(shop => String(shop.id) === supplierId)?.activationOnly;
+  const catalog = useQuery({
+    queryKey: ['supplier-catalog', botId, supplierId],
+    enabled: stock === 'SUPPLIER_API' && Boolean(activationOnly),
+    queryFn: () => apiFetch<{ sku: string; name: string; priceVnd: number | string; stock: number }[]>(
+      `/admin/suppliers/${supplierId}/products?bot_id=${botId}`,
+    ),
+    retry: false,
+  });
+  const selectedSupplierProduct = catalog.data?.find(item => item.sku === supplierSku);
 
   useEffect(() => {
     if (!file) { setPreview(''); return; }
@@ -124,7 +145,12 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
       const payload = { botId: Number(botId), categoryId: category ? Number(category) : null, name: text('name'), description: text('description') || null,
         priceVnd: Number(base), stockMode: stock, infiniteContent: stock === 'INFINITE' ? text('content') : null,
         warrantyCode: text('warranty') || null, warrantyHours: num('hours'), maxQuantityPerOrder: maxQuantity,
-        isActive: flags.active, isFeatured: flags.featured, settingsJson };
+        isActive: flags.active, isFeatured: flags.featured, settingsJson,
+        ...(stock === 'SUPPLIER_API' ? {
+          supplierId: Number(supplierId), supplierSku: text('supplierSku'),
+          supplierMinMinutes: num('supplierMinMinutes'), supplierMaxCostVnd: num('supplierMaxCost'),
+        } : {}),
+      };
       return apiFetch(product ? '/admin/products/' + product.id : '/admin/products', { method: product ? 'PATCH' : 'POST', body: JSON.stringify(payload) });
     },
     onSuccess: onSaved, onError: (e: Error) => setError(e.message),
@@ -135,7 +161,7 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
     footer={<><div role="alert" className="text-xs text-destructive">{error}</div>
       <div className="flex shrink-0 gap-2"><Button type="button" variant="toolbarSecondary" size="toolbar" disabled={save.isPending} onClick={onClose}>Huỷ</Button>
         <Button variant="toolbarPrimary" size="toolbar" form="product-editor" type="submit"
-          disabled={save.isPending || !groups.data}>{save.isPending ? 'Đang lưu…' : product ? 'Cập nhật' : 'Tạo sản phẩm'}</Button></div></>}>
+          disabled={save.isPending || !groups.data || (stock === 'SUPPLIER_API' && (!suppliers.data?.length || !supplierId || !supplierSku.trim()))}>{save.isPending ? 'Đang lưu…' : product ? 'Cập nhật' : 'Tạo sản phẩm'}</Button></div></>}>
     <form id="product-editor" onInvalidCapture={event => {
       let el: HTMLElement | null = event.target as HTMLElement;
       while (el) { if (el instanceof HTMLDetailsElement) el.open = true; el = el.parentElement; }
@@ -152,14 +178,14 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 <label htmlFor="product-category">Danh mục</label>
                 <Select value={category || 'none'} onValueChange={value => setCategory(value === 'none' ? '' : value)} disabled={save.isPending}>
                   <SelectTrigger id="product-category" size="sm" aria-describedby="product-category-hint"
-                    className="w-full min-w-0 rounded-lg text-xs data-[size=sm]:h-8.5 data-[state=open]:border-primary-500 focus-visible:ring-primary-500/15">
+                    className={editorSelectTrigger}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent position="popper" align="start" onEscapeKeyDown={event => event.stopPropagation()}
-                    className="z-[110] max-h-[min(18rem,var(--radix-select-content-available-height))] w-[var(--radix-select-trigger-width)] rounded-lg border-primary-200/80 bg-background dark:border-primary-400/25">
-                    <SelectItem value="none" className={categoryItem}>Không có danh mục</SelectItem>
+                    className={editorSelectContent}>
+                    <SelectItem value="none" className={editorSelectItem}>Không có danh mục</SelectItem>
                     {categories.length > 0 && <SelectSeparator />}
-                    {categories.map(c => <SelectItem key={c.id} value={String(c.id)} className={categoryItem}>
+                    {categories.map(c => <SelectItem key={c.id} value={String(c.id)} className={editorSelectItem}>
                       <span className="block truncate">{c.name}</span>
                     </SelectItem>)}
                   </SelectContent>
@@ -223,11 +249,17 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 {file?.name || 'Chọn ảnh hoặc thả file/link ảnh'}<span className={hint}>JPG, PNG, GIF, WEBP · Tối đa 5 MB</span></Button>
               {(file || url) && <Button type="button" variant="ghost" size="xs" className="justify-self-start" onClick={() => { setFile(null); setUrl(''); }}>Gỡ banner</Button>}
               <div className={grid}><div className="grid content-start gap-2">
-                <label className="grid gap-1.5 text-xs font-medium">Emoji
-                  <select className={SELECT_CLS} value={emojiMode} onChange={e => setEmojiMode(e.target.value)}>
-                    <option value="default">🛒 Icon mặc định</option><option value="emoji">Emoji tùy chọn</option><option value="custom">Custom Emoji Telegram</option>
-                  </select>
-                </label>
+                <div className="grid min-w-0 gap-1.5 text-xs font-medium">
+                  <label htmlFor="product-emoji-mode">Emoji</label>
+                  <Select value={emojiMode} onValueChange={setEmojiMode} disabled={save.isPending}>
+                    <SelectTrigger id="product-emoji-mode" size="sm" className={editorSelectTrigger}><SelectValue /></SelectTrigger>
+                    <SelectContent position="popper" align="start" className={editorSelectContent} onEscapeKeyDown={event => event.stopPropagation()}>
+                      <SelectItem value="default" className={editorSelectItem}>🛒 Icon mặc định</SelectItem>
+                      <SelectItem value="emoji" className={editorSelectItem}>Emoji tùy chọn</SelectItem>
+                      <SelectItem value="custom" className={editorSelectItem}>Custom Emoji Telegram</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
                 {emojiMode === 'emoji' && <Field label="Emoji tùy chọn" name="emoji" required defaultValue={customEmoji ? '' : s.emoji} />}
                 {emojiMode === 'custom' && <Field label="ID emoji Telegram" name="emojiId" inputMode="numeric" pattern="[0-9]{1,20}" required defaultValue={customEmoji?.[1]} />}
               </div>
@@ -236,12 +268,74 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 <span className={hint}>Gửi kèm khi giao hàng.</span></label>
             </Section>
             <Section title="Giao hàng" expanded>
-              <div className={grid}><label className="grid gap-1.5 text-xs font-medium">Loại giao hàng
-                <select className={SELECT_CLS} value={stock} onChange={e => setStock(e.target.value as StockMode)}>
-                  <option value="ACCOUNT_POOL">Kho tài khoản</option><option value="INFINITE">Kho vô hạn</option>
-                </select></label>
+              <div className={grid}><div className="grid min-w-0 gap-1.5 text-xs font-medium">
+                <label htmlFor="product-stock-mode">Loại giao hàng</label>
+                <Select value={stock} onValueChange={value => setStock(value as StockMode)} disabled={save.isPending}>
+                  <SelectTrigger id="product-stock-mode" size="sm" className={editorSelectTrigger}><SelectValue /></SelectTrigger>
+                  <SelectContent position="popper" align="start" className={editorSelectContent} onEscapeKeyDown={event => event.stopPropagation()}>
+                    <SelectItem value="ACCOUNT_POOL" className={editorSelectItem}>Kho tài khoản</SelectItem>
+                    <SelectItem value="INFINITE" className={editorSelectItem}>Kho vô hạn</SelectItem>
+                    <SelectItem value="SUPPLIER_API" className={editorSelectItem}>Nguồn hàng API</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
                 <Field label="Số lượng tối đa mỗi đơn" name="max" type="number" required min="1" defaultValue={product?.maxQuantityPerOrder ?? 20} /></div>
               {stock === 'INFINITE' && <label className="grid gap-1.5 text-xs font-medium">Nội dung giao cho khách<Textarea className="min-w-0 text-xs md:text-xs" name="content" defaultValue={product?.infiniteContent ?? ''} /></label>}
+              {stock === 'SUPPLIER_API' && <>
+                <div className={grid}>
+                  <div className="grid min-w-0 content-start gap-1.5 text-xs font-medium">
+                    <label htmlFor="product-supplier">Shop nguồn</label>
+                    <Select value={supplierId} onValueChange={value => { setSupplierId(value); setSupplierSku(''); }}
+                      disabled={save.isPending || !suppliers.data?.length}>
+                      <SelectTrigger id="product-supplier" size="sm" className={editorSelectTrigger}>
+                        <SelectValue placeholder={suppliers.isLoading ? 'Đang tải…' : 'Chọn shop nguồn'} />
+                      </SelectTrigger>
+                      <SelectContent position="popper" align="start" className={editorSelectContent} onEscapeKeyDown={event => event.stopPropagation()}>
+                        {suppliers.data?.map(shop => <SelectItem key={shop.id} value={String(shop.id)} className={editorSelectItem}>
+                          <span className="block min-w-0 truncate">{shop.name}{shop.isActive ? '' : ' (Tạm dừng)'}</span>
+                        </SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {activationOnly ? <div className="grid min-w-0 content-start gap-1.5 text-xs font-medium">
+                    <label htmlFor="supplier-product">Sản phẩm bên nguồn</label>
+                    <input type="hidden" name="supplierSku" value={supplierSku} />
+                    <Select value={supplierSku} onValueChange={setSupplierSku}>
+                      <SelectTrigger id="supplier-product" size="sm" className={editorSelectTrigger}
+                        title={selectedSupplierProduct?.name} disabled={!catalog.data?.length}>
+                        <SelectValue placeholder={catalog.isFetching ? 'Đang tải sản phẩm…' : 'Chọn sản phẩm theo tên'}>
+                          {supplierSku && <span className="block min-w-0 truncate">{selectedSupplierProduct?.name ?? `Mã đã gắn #${supplierSku}`}</span>}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent position="popper" align="start" onEscapeKeyDown={event => event.stopPropagation()}
+                        className={editorSelectContent}>
+                        {supplierSku && !catalog.data?.some(item => item.sku === supplierSku) &&
+                          <SelectItem value={supplierSku} className={editorSelectItem}>Mã đã gắn #{supplierSku}</SelectItem>}
+                        {catalog.data?.map(item => <SelectItem key={item.sku} value={item.sku} textValue={item.name} className={editorSelectItem}>
+                          <span className="block min-w-0 whitespace-normal break-words">
+                            <span className="block">{item.name}</span>
+                            <span className="block font-normal text-muted-foreground">{formatVnd(item.priceVnd)} · Còn {item.stock} · #{item.sku}</span>
+                          </span>
+                        </SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    {catalog.isError && <Button type="button" size="toolbar" variant="toolbarSecondary" onClick={() => catalog.refetch()}>Tải lại danh sách Nastele</Button>}
+                    {catalog.data?.length === 0 && <span className={hint}>Nastele chưa trả sản phẩm nào cho kết nối này.</span>}
+                  </div> : <Field label="Mã hàng bên nguồn" name="supplierSku" maxLength={150} required value={supplierSku}
+                    onChange={e => setSupplierSku(e.target.value)} />}
+                  <Field key={activationOnly ? `nastele:${supplierId}:${supplierSku}` : 'generic'} label="Hạn còn lại tối thiểu (phút)"
+                    name="supplierMinMinutes" type="number" min="0" max={activationOnly ? '0' : '5256000'} required
+                    defaultValue={activationOnly
+                      ? (String(product?.supplierId) === supplierId && product?.supplierSku === supplierSku ? 0 : '')
+                      : (product?.stockMode === 'SUPPLIER_API' ? product.supplierMinMinutes : 60)}
+                    note={activationOnly ? 'Nhập 0 nếu shop xác nhận hàng tính hạn từ lúc kích hoạt.' : 'Dùng 0 cho hàng tính hạn từ lúc kích hoạt hoặc không hết hạn.'} />
+                  <Field label="Giá vốn tối đa mỗi món (₫)" name="supplierMaxCost" type="number" min="1" max="1000000000" required
+                    defaultValue={product?.supplierMaxCostVnd ?? ''}
+                    note={selectedSupplierProduct ? `Giá nguồn hiện tại ${formatVnd(BigInt(selectedSupplierProduct.priceVnd))} · Còn ${selectedSupplierProduct.stock}` : undefined} />
+                </div>
+                {suppliers.isError && <Button type="button" size="toolbar" variant="toolbarSecondary" onClick={() => suppliers.refetch()}>Tải lại shop nguồn</Button>}
+                {suppliers.data?.length === 0 && <p className={hint}>Thêm kết nối trong Bán hàng → Nguồn hàng API trước khi lưu.</p>}
+              </>}
               <Toggle label="Yêu cầu khách nhập thông tin" note="Mỗi dòng là một bước khách cần điền sau khi thanh toán." checked={needsInfo} onChange={setNeedsInfo} />
               {needsInfo && <Textarea className="min-w-0 text-xs md:text-xs" name="prompt" aria-label="Các bước nhập thông tin" required maxLength={2000} placeholder="Ví dụ: Nhập email nhận hàng" defaultValue={s.deliveryPrompt} />}
               {stock === 'ACCOUNT_POOL' && <Toggle label="Đặt hàng trước" note="Cho phép đặt khi hết hàng và nhận tài khoản sau khi nhập kho." checked={flags.preorder} onChange={flag('preorder')} />}

@@ -21,12 +21,12 @@ export function CategoryTelegramPreview({ botId, name, image, icon, customIcon, 
   const bot = bots.find(item => String(item.id) === botId);
   const ui = mergeBotUiConfig(bot?.uiConfigJson);
   const title = name || 'Tên danh mục';
-  const menuLabel = customIcon ? '📁 ' + title.slice(0, 32) : (icon ? icon + ' ' + title : title).slice(0, 32);
+  const menuLabel = customIcon ? '🛒 ' + title.slice(0, 32) : ((icon || '🛒') + ' ' + title).slice(0, 32);
   const header = ui.categoryHeaderTemplate
-    .replace(/\{\{icon\}\}/g, () => icon ? (customIcon ? '📁' : icon) + ' ' : '')
+    .replace(/\{\{icon\}\}/g, () => (customIcon ? '🛒' : icon || '🛒') + ' ')
     .replace(/\{\{name\}\}/g, () => title);
   const message = [header, description, empty && ui.emptyCategoryText].filter(Boolean).join('\n\n')
-    .replace(/\{\{\d{1,20}\}\}/g, '📁');
+    .replace(/\{\{\d{1,20}\}\}/g, '🛒');
 
   return (
     <section aria-label="Xem trước trên Telegram" className="overflow-hidden rounded-xl border border-border bg-background font-normal">
@@ -44,7 +44,7 @@ export function CategoryTelegramPreview({ botId, name, image, icon, customIcon, 
         </div>
       </div>
       {(customIcon || /\{\{\d{1,20}\}\}/.test(description)) && (
-        <p className="px-3 py-2 text-[11px] text-muted-foreground">Bản xem trước dùng 📁 thay cho emoji Telegram tùy chỉnh.</p>
+        <p className="px-3 py-2 text-[11px] text-muted-foreground">Bản xem trước dùng 🛒 thay cho emoji Telegram tùy chỉnh.</p>
       )}
     </section>
   );

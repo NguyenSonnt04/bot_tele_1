@@ -1,11 +1,13 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
 } from '@nestjs/common';
 import { OrderStatus, OutboxLane, Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { assertBotAccess } from '../../common/guards/bot-access';
 
 @Injectable()
 export class OperationsService {
@@ -14,18 +16,30 @@ export class OperationsService {
     private readonly audit: AuditService,
   ) {}
 
-  async listAuditLogs(params: {
+  async listAuditLogs(actor: { id: bigint; isSuperAdmin: boolean }, params: {
     botId?: bigint;
     action?: string;
     search?: string;
     page?: number;
     pageSize?: number;
   }) {
+    let scope: Prisma.AuditLogWhereInput = {};
+    if (params.botId !== undefined) {
+      await assertBotAccess(this.prisma, actor.id, params.botId, ['OWNER']);
+      scope = { botId: params.botId };
+    } else if (!actor.isSuperAdmin) {
+      const owned = await this.prisma.botPermission.findMany({
+        where: { adminUserId: actor.id, role: 'OWNER' },
+        select: { botId: true },
+      });
+      if (!owned.length) throw new ForbiddenException('Bạn không có quyền xem nhật ký bot.');
+      scope = { botId: { in: owned.map(({ botId }) => botId) } };
+    }
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 30));
 
     const where: Prisma.AuditLogWhereInput = {
-      ...(params.botId ? { botId: params.botId } : {}),
+      ...scope,
       ...(params.action ? { action: params.action } : {}),
       ...(params.search?.trim()
         ? {
@@ -74,6 +88,7 @@ export class OperationsService {
         },
       }),
       this.prisma.auditLog.findMany({
+        where: scope,
         distinct: ['action'],
         select: { action: true },
         orderBy: { action: 'asc' },
@@ -92,7 +107,8 @@ export class OperationsService {
     };
   }
 
-  async getBroadcastSummary(botId: bigint) {
+  async getBroadcastSummary(botId: bigint, actorId: bigint) {
+    await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
     const [allActiveCount, blockedCount, buyersCount, recentJobs] =
       await Promise.all([
         this.prisma.botUser.count({ where: { botId, isBlocked: false } }),
@@ -101,7 +117,7 @@ export class OperationsService {
           where: {
             botId,
             isBlocked: false,
-            orders: { some: { status: OrderStatus.DELIVERED } },
+            orders: { some: { botId, status: OrderStatus.DELIVERED } },
           },
         }),
         this.prisma.jobOutbox.findMany({
@@ -171,6 +187,7 @@ export class OperationsService {
       buttonUrl?: string;
     },
   ) {
+    await assertBotAccess(this.prisma, actorId, dto.botId, ['OWNER']);
     const text = dto.text.trim();
     if (!text) {
       throw new BadRequestException('Nội dung tin nhắn không được để trống');
@@ -189,7 +206,7 @@ export class OperationsService {
         botId: dto.botId,
         isBlocked: false,
         ...(dto.audience === 'BUYERS_ONLY'
-          ? { orders: { some: { status: OrderStatus.DELIVERED } } }
+        ? { orders: { some: { botId: dto.botId, status: OrderStatus.DELIVERED } } }
           : {}),
       },
       select: { id: true },

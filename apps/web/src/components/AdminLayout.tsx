@@ -10,6 +10,7 @@ import { useIsFetching, useQuery } from '@tanstack/react-query';
 import {
   ChevronDown,
   CircleUserRound,
+  CreditCard,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -27,6 +28,7 @@ import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from './ui/dialog';
 import { SettingsContent } from '../pages/SettingsPage';
 import { NotificationBell } from './NotificationBell';
+import { BrowserTicketNotices } from './BrowserTicketNotices';
 import { BotSwitcher } from './BotSwitcher';
 
 export interface BotItem {
@@ -37,6 +39,14 @@ export interface BotItem {
   pollingRunning?: boolean;
 }
 
+export interface AdminIdentity {
+  id: string;
+  username: string;
+  fullName?: string | null;
+  isSuperAdmin: boolean;
+  internalMode: boolean;
+}
+
 const NAV_GROUPS = [
   {
     label: 'Bán hàng',
@@ -44,7 +54,18 @@ const NAV_GROUPS = [
     items: [
       { label: 'Đơn hàng', to: '/admin/orders' },
       { label: 'Sản phẩm & kho', to: '/admin/products' },
+      { label: 'Nguồn hàng API', to: '/admin/suppliers' },
       { label: 'Danh mục sản phẩm', to: '/admin/categories' },
+    ],
+  },
+  {
+    label: 'Thanh toán',
+    icon: CreditCard,
+    items: [
+      { label: 'Cài đặt chung', to: '/admin/payments/settings' },
+      { label: 'Tùy chỉnh QR', to: '/admin/payments/qr' },
+      { label: 'Thanh toán nội địa', to: '/admin/payments/domestic' },
+      { label: 'Thanh toán quốc tế', to: '/admin/payments/international' },
     ],
   },
   {
@@ -61,14 +82,17 @@ const NAV_GROUPS = [
     icon: Send,
     items: [
       { label: 'Quản lý bot', to: '/admin/bots' },
+      { label: 'Cài đặt chung', to: '/admin/bot-settings' },
       { label: 'Giao diện bot', to: '/admin/bot-ui' },
+      { label: 'Kênh thông báo', to: '/admin/channel' },
+      { label: 'Mời bạn & phần thưởng', to: '/admin/referrals' },
     ],
   },
   {
     label: 'Quản trị hệ thống',
     icon: UserCog,
     items: [
-      { label: 'Nhân sự & phân quyền', to: '/admin/staff' },
+      { label: 'Nhân sự & phân quyền', to: '/admin/staff', hostedOnly: true },
       { label: 'Nhật ký hệ thống', to: '/admin/audit' },
     ],
   },
@@ -77,13 +101,13 @@ const NAV_GROUPS = [
     icon: CircleUserRound,
     items: [
       { label: 'Hồ sơ cá nhân', to: '/admin/account/profile' },
-      { label: 'Gói đăng ký', to: '/admin/account/subscription' },
+      { label: 'Gói đăng ký', to: '/admin/account/subscription', hostedOnly: true },
       { label: 'Lịch sử hoạt động', to: '/admin/account/activity' },
     ],
   },
 ];
 
-export function AdminLayout({ children }: { children: ReactNode }) {
+export function AdminLayout({ children, admin }: { children: ReactNode; admin?: AdminIdentity }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [logoutError, setLogoutError] = useState(false);
@@ -92,7 +116,11 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState('');
-  const currentGroup = NAV_GROUPS.find((group) =>
+  const navGroups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !item.hostedOnly || admin?.internalMode === false),
+  }));
+  const currentGroup = navGroups.find((group) =>
     group.items.some((item) => matchPath({ path: item.to, end: false }, location.pathname)),
   )?.label;
   const [openGroups, setOpenGroups] = useState<string[]>(() => currentGroup ? [currentGroup] : []);
@@ -110,20 +138,6 @@ export function AdminLayout({ children }: { children: ReactNode }) {
     queryFn: () => apiFetch<BotItem[]>('/admin/bots'),
     refetchOnWindowFocus: true,
     retry: 2,
-  });
-
-  const { data: me } = useQuery({
-    queryKey: ['auth-me'],
-    queryFn: () =>
-      apiFetch<{
-        username: string;
-        fullName?: string | null;
-        planCode?: string;
-        isSuperAdmin: boolean;
-      }>('/auth/me'),
-    refetchOnWindowFocus: true,
-    refetchInterval: 60_000,
-    retry: false,
   });
 
   useEffect(() => {
@@ -208,7 +222,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             Tổng quan
           </Link>
         </Button>
-        {NAV_GROUPS.map(({ label, icon: Icon, items }) => {
+        {navGroups.map(({ label, icon: Icon, items }) => {
           const expanded = openGroups.includes(label);
           return (
             <div key={label}>
@@ -267,14 +281,14 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             className="flex items-center gap-2 min-w-0 flex-1 group"
           >
             <div className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg bg-[#1c2220] text-xs font-bold uppercase text-white dark:bg-primary-500">
-              {(me?.fullName || me?.username || 'A').slice(0, 1)}
+              {(admin?.fullName || admin?.username || 'A').slice(0, 1)}
             </div>
             <div className="min-w-0">
               <div className="truncate text-xs font-semibold text-[#1c2220] group-hover:text-primary-700 dark:text-white dark:group-hover:text-primary-300 transition-colors">
-                {me?.fullName || me?.username || 'admin'}
+                {admin?.fullName || admin?.username || 'admin'}
               </div>
               <div className="text-[10.5px] text-[#64706c] dark:text-slate-400">
-                {me?.isSuperAdmin ? 'Quản trị viên' : 'Nhân sự vận hành'}
+                {admin?.isSuperAdmin ? 'Quản trị viên' : 'Nhân sự vận hành'}
               </div>
             </div>
           </Link>
@@ -357,6 +371,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                 onSelect={handleBotChange}
                 manageHref={`/admin/bots${botQuery}`}
               />
+              <BrowserTicketNotices key={currentBotId} botId={currentBotId} adminId={String(admin?.id ?? '')} />
               <NotificationBell key={currentBotId} botId={currentBotId} />
 
               <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>

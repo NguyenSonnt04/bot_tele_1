@@ -13,11 +13,15 @@ import {
   Save,
   SendHorizontal,
   Settings2,
+  Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
+  BotUiButtonIconKey,
   BotUiConfig,
   DEFAULT_BOT_UI_CONFIG,
+  matchDefaultPremiumIcons,
   mergeBotUiConfig,
   productDetailParts,
   categoryHeaderParts,
@@ -51,6 +55,8 @@ interface BotRecord {
   isActive: boolean;
   pollingRunning?: boolean;
   uiConfigJson: Partial<BotUiConfig> | null;
+  channelUrl?: string;
+  enableReferrals?: boolean;
 }
 
 const STUDIO_INPUT =
@@ -74,15 +80,25 @@ function cloneBotUiConfig(config: BotUiConfig): BotUiConfig {
   return {
     ...config,
     customQuickButtons: config.customQuickButtons.map((btn) => ({ ...btn })),
+    buttonIcons: { ...(config.buttonIcons ?? {}) },
   };
 }
 
 function isBotUiConfigEqual(a: BotUiConfig, b: BotUiConfig): boolean {
   if (
     a.welcomeMessage !== b.welcomeMessage ||
+    a.shopCatalogMessage !== b.shopCatalogMessage ||
+    a.channelNotice !== b.channelNotice ||
+    a.showBalanceOnMain !== b.showBalanceOnMain ||
     a.mainMenuColumns !== b.mainMenuColumns ||
     a.showFeaturedOnMain !== b.showFeaturedOnMain ||
     a.featuredPrefix !== b.featuredPrefix ||
+    a.shopBtnLabel !== b.shopBtnLabel ||
+    a.showDepositBtn !== b.showDepositBtn || a.depositBtnLabel !== b.depositBtnLabel ||
+    a.showLanguageBtn !== b.showLanguageBtn || a.languageBtnLabel !== b.languageBtnLabel ||
+    a.showGuideBtn !== b.showGuideBtn || a.guideBtnLabel !== b.guideBtnLabel || a.guideMessage !== b.guideMessage ||
+    a.showSupportBtn !== b.showSupportBtn || a.supportBtnLabel !== b.supportBtnLabel ||
+    a.showApiBtn !== b.showApiBtn || a.apiBtnLabel !== b.apiBtnLabel || a.apiMessage !== b.apiMessage ||
     a.showChannelBtn !== b.showChannelBtn || a.channelBtnLabel !== b.channelBtnLabel ||
     a.showReferralBtn !== b.showReferralBtn || a.referralBtnLabel !== b.referralBtnLabel ||
     a.showOrdersBtn !== b.showOrdersBtn ||
@@ -119,10 +135,18 @@ function isBotUiConfigEqual(a: BotUiConfig, b: BotUiConfig): boolean {
   for (let i = 0; i < a.customQuickButtons.length; i += 1) {
     if (
       a.customQuickButtons[i].label !== b.customQuickButtons[i].label ||
-      a.customQuickButtons[i].url !== b.customQuickButtons[i].url
+      a.customQuickButtons[i].url !== b.customQuickButtons[i].url ||
+      (a.customQuickButtons[i].iconEmojiId ?? '') !== (b.customQuickButtons[i].iconEmojiId ?? '')
     ) {
       return false;
     }
+  }
+
+  const aIcons = a.buttonIcons ?? {};
+  const bIcons = b.buttonIcons ?? {};
+  const iconKeys = new Set([...Object.keys(aIcons), ...Object.keys(bIcons)]) as Set<BotUiButtonIconKey>;
+  for (const key of iconKeys) {
+    if ((aIcons[key] ?? '') !== (bIcons[key] ?? '')) return false;
   }
 
   return true;
@@ -150,6 +174,100 @@ export function BotUiPage() {
 
   const activeBot =
     bots.find((b) => String(b.id) === botIdParam) ?? bots[0] ?? null;
+
+  const { data: customEmojis = [], isFetching: loadingEmojis } = useQuery({
+    queryKey: ['bot-custom-emojis', activeBot?.id],
+    enabled: Boolean(activeBot?.id),
+    staleTime: 30 * 60 * 1000,
+    queryFn: () =>
+      apiFetch<{ emoji: string; customEmojiId: string }[]>(
+        `/admin/bots/${activeBot!.id}/custom-emojis`,
+      ),
+  });
+
+  const [openIconPicker, setOpenIconPicker] = useState<string | null>(null);
+
+  const setButtonIcon = (key: BotUiButtonIconKey, value: string) => {
+    const cleaned = value.replace(/[^\d]/g, '').slice(0, 20);
+    const nextIcons = { ...(uiDraft.buttonIcons ?? {}) };
+    if (cleaned) nextIcons[key] = cleaned;
+    else delete nextIcons[key];
+    setUiDraft({ ...uiDraft, buttonIcons: nextIcons });
+  };
+
+  const applyDefaultPremiumIcons = () => {
+    if (!customEmojis.length) {
+      setToast({
+        id: Date.now(),
+        msg: 'Chưa tải được danh sách icon Premium từ Telegram. Bạn vẫn có thể dán Custom Emoji ID thủ công.',
+        tone: 'error',
+      });
+      return;
+    }
+    const matchedIcons = matchDefaultPremiumIcons(customEmojis);
+    const nextIcons: Partial<Record<BotUiButtonIconKey, string>> = {
+      ...(uiDraft.buttonIcons ?? {}),
+      ...matchedIcons,
+    };
+    const matched = Object.keys(matchedIcons).length;
+    setUiDraft({ ...uiDraft, buttonIcons: nextIcons });
+    setToast({
+      id: Date.now(),
+      msg: `Đã gắn ${matched} icon Premium mặc định từ Telegram — bấm «Lưu thay đổi» để áp dụng.`,
+      tone: 'success',
+    });
+  };
+
+  const renderIconPickerGrid = (
+    currentId: string,
+    onPick: (customEmojiId: string) => void,
+  ) => (
+    <div className="mt-2 rounded-lg border border-neutral-200 bg-white p-2 dark:border-white/10 dark:bg-[#141c1a]">
+      <div className="mb-1.5 flex items-center justify-between text-[10.5px] text-[#64706c] dark:text-slate-400">
+        <span>Chọn icon Premium Telegram có sẵn ({customEmojis.length})</span>
+        <button
+          type="button"
+          onClick={() => setOpenIconPicker(null)}
+          className="text-[#8b9490] hover:text-[#1c2220] dark:hover:text-white cursor-pointer"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {loadingEmojis ? (
+        <div className="flex items-center gap-1.5 py-2 text-[11px] text-[#8b9490]">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Đang tải icon từ Telegram...
+        </div>
+      ) : customEmojis.length === 0 ? (
+        <div className="py-1.5 text-[11px] text-[#8b9490]">
+          Không tải được icon sẵn. Hãy dán trực tiếp Custom Emoji ID (18–20 số) vào ô bên trên.
+        </div>
+      ) : (
+        <div className="grid max-h-36 grid-cols-8 gap-1 overflow-y-auto pr-0.5">
+          {customEmojis.map((item) => {
+            const active = currentId === item.customEmojiId;
+            return (
+              <button
+                key={item.customEmojiId}
+                type="button"
+                title={`${item.emoji} · ${item.customEmojiId}`}
+                onClick={() => {
+                  onPick(item.customEmojiId);
+                  setOpenIconPicker(null);
+                }}
+                className={`flex h-7 items-center justify-center rounded text-sm transition cursor-pointer ${
+                  active
+                    ? 'bg-primary-100 ring-1 ring-primary-500 dark:bg-primary-500/25'
+                    : 'hover:bg-neutral-100 dark:hover:bg-white/10'
+                }`}
+              >
+                {item.emoji}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 
   const [studioTab, setStudioTab] = useState<StudioTab>('main');
   const [uiDraft, setUiDraft] = useState<BotUiConfig>(() =>
@@ -187,7 +305,11 @@ export function BotUiPage() {
       if (!activeBot) throw new Error('Chưa chọn Bot');
       return apiFetch(`/admin/bots/${activeBot.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ uiConfigJson: payload }),
+        body: JSON.stringify({ uiConfigJson: Object.fromEntries(
+          (Object.keys(payload) as (keyof BotUiConfig)[])
+            .filter(key => !['shopName', 'currencyLabel', 'welcomeMessageEn'].includes(key) && JSON.stringify(payload[key]) !== JSON.stringify(savedConfig[key]))
+            .map(key => [key, payload[key]]),
+        ) }),
       });
     },
     onSuccess: (_data, savedPayload) => {
@@ -368,7 +490,109 @@ export function BotUiPage() {
                   </p>
                 </div>
 
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                    Nội dung màn hình Mua Hàng (Danh sách danh mục)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={uiDraft.shopCatalogMessage}
+                    onChange={(e) =>
+                      setUiDraft({ ...uiDraft, shopCatalogMessage: e.target.value })
+                    }
+                    className={STUDIO_TEXTAREA}
+                  />
+                  <p className="mt-1 text-[11px] text-[#8b9490]">
+                    Hiển thị khi khách bấm nút <b>{uiDraft.shopBtnLabel || 'Mua Hàng'}</b>. Bạn có thể tự nhập link kênh Telegram hoặc dùng biến{' '}
+                    <code className="font-mono">{'{{channelUrl}}'}</code>.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                    Thông báo theo dõi kênh Telegram
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={uiDraft.channelNotice}
+                    onChange={(e) =>
+                      setUiDraft({ ...uiDraft, channelNotice: e.target.value })
+                    }
+                    placeholder="📢 Theo dõi kênh Telegram để cập nhật thông tin và ưu đãi mới nhất:&#10;t.me/ten_kenh"
+                    className={STUDIO_TEXTAREA}
+                  />
+                  <p className="mt-1 text-[11px] text-[#8b9490]">
+                    Hiển thị ở Menu chính và màn hình Mua Hàng. Có thể tự dán link kênh trực tiếp (VD: <code className="font-mono">t.me/ten_kenh</code>) hoặc dùng biến{' '}
+                    <code className="font-mono">{'{{channelUrl}}'}</code> để lấy từ mục Kênh thông báo. Để trống nếu muốn ẩn.
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                  <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                        Hiển thị số dư trên menu chính
+                      </span>
+                      <ToggleSwitch
+                        checked={uiDraft.showBalanceOnMain}
+                        onChange={() =>
+                          setUiDraft({
+                            ...uiDraft,
+                            showBalanceOnMain: !uiDraft.showBalanceOnMain,
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="mt-1.5 text-[11px] text-[#8b9490]">
+                      Hiện dòng phân cách và số dư hiện tại của khách ngay cuối lời chào.
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                    <div className="mb-1.5 text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                      Nhãn nút Mua Hàng
+                    </div>
+                    <input
+                      value={uiDraft.shopBtnLabel}
+                      onChange={(e) =>
+                        setUiDraft({ ...uiDraft, shopBtnLabel: e.target.value })
+                      }
+                      className="h-7.5 w-full rounded-md border border-neutral-200 bg-white px-2.5 text-xs text-[#1c2220] dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+                    />
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <input
+                        value={uiDraft.buttonIcons?.shop ?? ''}
+                        onChange={(e) => setButtonIcon('shop', e.target.value)}
+                        placeholder="ID icon Premium (tuỳ chọn)"
+                        className="h-7 flex-1 rounded-md border border-neutral-200 bg-white px-2 font-mono text-[11px] text-[#1c2220] dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenIconPicker(openIconPicker === 'shop' ? null : 'shop')
+                        }
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 text-[11px] font-medium text-[#1c2220] hover:bg-neutral-100 dark:border-white/10 dark:bg-white/[0.05] dark:text-white cursor-pointer"
+                      >
+                        <Sparkles className="h-3 w-3 text-amber-500" />
+                        Chọn
+                      </button>
+                      {uiDraft.buttonIcons?.shop && (
+                        <button
+                          type="button"
+                          onClick={() => setButtonIcon('shop', '')}
+                          title="Xoá icon Premium"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8b9490] hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {openIconPicker === 'shop' &&
+                      renderIconPickerGrid(uiDraft.buttonIcons?.shop ?? '', (id) =>
+                        setButtonIcon('shop', id),
+                      )}
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
                     <div>
                       <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
@@ -439,73 +663,180 @@ export function BotUiPage() {
             {studioTab === 'quick' && (
               <>
                 <div className="space-y-2.5">
-                  <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
-                    Nút thao tác nhanh hệ thống
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                      Nút thao tác nhanh hệ thống
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        size="toolbar"
+                        variant="toolbarSecondary"
+                        type="button"
+                        onClick={applyDefaultPremiumIcons}
+                        disabled={loadingEmojis}
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+                        Gắn bộ icon Premium sẵn
+                      </Button>
+                      {Object.keys(uiDraft.buttonIcons ?? {}).length > 0 && (
+                        <Button
+                          size="toolbar"
+                          variant="toolbarSecondary"
+                          type="button"
+                          onClick={() => setUiDraft({ ...uiDraft, buttonIcons: {} })}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          Gỡ icon Premium
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {[
                       {
-                        toggleKey: 'showChannelBtn' as const,
-                        labelKey: 'channelBtnLabel' as const,
-                        hint: 'Mở kênh thông báo đã cấu hình',
-                      },
-                      {
-                        toggleKey: 'showReferralBtn' as const,
-                        labelKey: 'referralBtnLabel' as const,
-                        hint: 'Mở link mời khi chương trình đang bật',
-                      },
-                      {
+                        iconKey: 'orders' as const,
                         toggleKey: 'showOrdersBtn' as const,
                         labelKey: 'ordersBtnLabel' as const,
                         hint: 'Mở lịch sử đơn hàng của khách',
                       },
                       {
-                        toggleKey: 'showWarrantyBtn' as const,
-                        labelKey: 'warrantyBtnLabel' as const,
-                        hint: 'Mở hỗ trợ & gửi bảo hành',
+                        iconKey: 'deposit' as const,
+                        toggleKey: 'showDepositBtn' as const,
+                        labelKey: 'depositBtnLabel' as const,
+                        hint: 'Mở hướng dẫn nạp tiền vào số dư',
                       },
                       {
+                        iconKey: 'language' as const,
+                        toggleKey: 'showLanguageBtn' as const,
+                        labelKey: 'languageBtnLabel' as const,
+                        hint: 'Đổi ngôn ngữ Tiếng Việt / English',
+                      },
+                      {
+                        iconKey: 'guide' as const,
+                        toggleKey: 'showGuideBtn' as const,
+                        labelKey: 'guideBtnLabel' as const,
+                        hint: 'Xem hướng dẫn mua hàng',
+                      },
+                      {
+                        iconKey: 'support' as const,
+                        toggleKey: 'showSupportBtn' as const,
+                        labelKey: 'supportBtnLabel' as const,
+                        hint: 'Xem thông tin liên hệ hỗ trợ',
+                      },
+                      {
+                        iconKey: 'warranty' as const,
+                        toggleKey: 'showWarrantyBtn' as const,
+                        labelKey: 'warrantyBtnLabel' as const,
+                        hint: 'Mở báo lỗi & yêu cầu bảo hành',
+                      },
+                      {
+                        iconKey: 'api' as const,
+                        toggleKey: 'showApiBtn' as const,
+                        labelKey: 'apiBtnLabel' as const,
+                        hint: 'Xem thông tin kết nối API',
+                      },
+                      {
+                        iconKey: 'referral' as const,
+                        toggleKey: 'showReferralBtn' as const,
+                        labelKey: 'referralBtnLabel' as const,
+                        hint: 'Mở chương trình giới thiệu - đổi thưởng',
+                      },
+                      {
+                        iconKey: 'channel' as const,
+                        toggleKey: 'showChannelBtn' as const,
+                        labelKey: 'channelBtnLabel' as const,
+                        hint: 'Mở kênh thông báo đã cấu hình',
+                      },
+                      {
+                        iconKey: 'refresh' as const,
                         toggleKey: 'showRefreshBtn' as const,
                         labelKey: 'refreshBtnLabel' as const,
                         hint: 'Cập nhật tồn kho mới nhất',
                       },
                       {
+                        iconKey: 'home' as const,
                         toggleKey: 'showHomeBtn' as const,
                         labelKey: 'homeBtnLabel' as const,
                         hint: 'Quay về Menu chính',
                       },
-                    ].map((item) => (
-                      <div
-                        key={item.toggleKey}
-                        className="rounded-xl border border-neutral-200 bg-neutral-50 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]"
-                      >
-                        <div className="mb-2 flex items-center justify-between gap-2">
-                          <span className="text-[11.5px] text-[#64706c] dark:text-slate-400">
-                            {item.hint}
-                          </span>
-                          <ToggleSwitch
-                            checked={uiDraft[item.toggleKey]}
-                            onChange={() =>
+                    ].map((item) => {
+                      const currentIconId = uiDraft.buttonIcons?.[item.iconKey] ?? '';
+                      const matchedEmoji = customEmojis.find(
+                        (e) => e.customEmojiId === currentIconId,
+                      )?.emoji;
+                      return (
+                        <div
+                          key={item.toggleKey}
+                          className="rounded-xl border border-neutral-200 bg-neutral-50 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]"
+                        >
+                          <div className="mb-2 flex items-center justify-between gap-2">
+                            <span className="text-[11.5px] text-[#64706c] dark:text-slate-400">
+                              {item.hint}
+                            </span>
+                            <ToggleSwitch
+                              checked={uiDraft[item.toggleKey]}
+                              onChange={() =>
+                                setUiDraft({
+                                  ...uiDraft,
+                                  [item.toggleKey]: !uiDraft[item.toggleKey],
+                                })
+                              }
+                            />
+                          </div>
+                          <input
+                            value={uiDraft[item.labelKey]}
+                            disabled={!uiDraft[item.toggleKey]}
+                            onChange={(e) =>
                               setUiDraft({
                                 ...uiDraft,
-                                [item.toggleKey]: !uiDraft[item.toggleKey],
+                                [item.labelKey]: e.target.value,
                               })
                             }
+                            className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
                           />
+                          <div className="mt-1.5 flex items-center gap-1.5">
+                            <input
+                              value={currentIconId}
+                              disabled={!uiDraft[item.toggleKey]}
+                              onChange={(e) => setButtonIcon(item.iconKey, e.target.value)}
+                              placeholder="ID icon Premium (tuỳ chọn)"
+                              className="h-7 flex-1 rounded-md border border-neutral-200 bg-white px-2 font-mono text-[11px] text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              disabled={!uiDraft[item.toggleKey]}
+                              onClick={() =>
+                                setOpenIconPicker(
+                                  openIconPicker === item.iconKey ? null : item.iconKey,
+                                )
+                              }
+                              className="inline-flex h-7 items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 text-[11px] font-medium text-[#1c2220] hover:bg-neutral-100 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white cursor-pointer"
+                            >
+                              {matchedEmoji ? (
+                                <span>{matchedEmoji}</span>
+                              ) : (
+                                <Sparkles className="h-3 w-3 text-amber-500" />
+                              )}
+                              Icon
+                            </button>
+                            {currentIconId && (
+                              <button
+                                type="button"
+                                onClick={() => setButtonIcon(item.iconKey, '')}
+                                title="Xoá icon Premium"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8b9490] hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          {openIconPicker === item.iconKey &&
+                            renderIconPickerGrid(currentIconId, (id) =>
+                              setButtonIcon(item.iconKey, id),
+                            )}
                         </div>
-                        <input
-                          value={uiDraft[item.labelKey]}
-                          disabled={!uiDraft[item.toggleKey]}
-                          onChange={(e) =>
-                            setUiDraft({
-                              ...uiDraft,
-                              [item.labelKey]: e.target.value,
-                            })
-                          }
-                          className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-[#1c2220] disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.05] dark:text-white"
-                        />
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -597,6 +928,35 @@ export function BotUiPage() {
                     }
                     className={STUDIO_INPUT}
                   />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                      Nội dung mục Hướng dẫn
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={uiDraft.guideMessage}
+                      onChange={(e) =>
+                        setUiDraft({ ...uiDraft, guideMessage: e.target.value })
+                      }
+                      className={STUDIO_TEXTAREA}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
+                      Nội dung mục API
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={uiDraft.apiMessage}
+                      onChange={(e) =>
+                        setUiDraft({ ...uiDraft, apiMessage: e.target.value })
+                      }
+                      className={STUDIO_TEXTAREA}
+                    />
+                  </div>
                 </div>
               </>
             )}
@@ -1026,116 +1386,134 @@ export function BotUiPage() {
                       {/* Incoming Bot bubble */}
                       <div className="max-w-[96%] space-y-1.5">
                         <div className="rounded-[15px] rounded-bl-[4px] bg-white px-3.5 py-2.5 text-[12px] leading-[1.48] text-[#1c2220] shadow-[0_1px_2px_rgba(0,0,0,0.09)] dark:bg-[#182533] dark:text-slate-100 whitespace-pre-wrap">
-                          {uiDraft.welcomeMessage}
+                          <div className="mb-2 font-bold">
+                            {uiDraft.shopName || activeBot.name}
+                          </div>
+                          <div>{uiDraft.welcomeMessage}</div>
+                          {(() => {
+                            const raw = uiDraft.channelNotice.trim();
+                            if (!raw) return null;
+                            const ch = activeBot.channelUrl ? activeBot.channelUrl.replace(/^https?:\/\//i, '') : '';
+                            const rendered = raw.includes('{{channelUrl}}')
+                              ? (ch ? raw.replace(/\{\{channelUrl\}\}/g, ch) : '')
+                              : raw;
+                            if (!rendered || uiDraft.welcomeMessage.includes(rendered)) return null;
+                            return <div className="mt-2.5">{rendered}</div>;
+                          })()}
+                          {uiDraft.showBalanceOnMain && (
+                            <div className="mt-2.5">
+                              <div>=====================</div>
+                              <div>
+                                💲 Số dư hiện tại:{' '}
+                                <strong>1,857,000 {uiDraft.currencyLabel}</strong>
+                              </div>
+                            </div>
+                          )}
                           <div className="mt-1 text-right text-[9.5px] text-[#9aa3a0] dark:text-slate-400">
-                            04:00
+                            11:02 PM
                           </div>
                         </div>
 
                         {/* Inline Keyboard (authentic full-width per row) */}
-                        <div className="space-y-[5px]">
-                          {chunkPreview(
-                            ['Tài khoản AI', 'Giải trí', 'Phần mềm'],
-                            uiDraft.mainMenuColumns,
-                          ).map((row, rIdx) => (
-                            <div key={rIdx} className="flex gap-[5px]">
-                              {row.map((c) => (
-                                <button
-                                  key={c}
-                                  type="button"
-                                  onClick={() => setStudioTab('category')}
-                                  className={TG_BTN_CLS}
-                                >
-                                  {c}
-                                </button>
-                              ))}
-                            </div>
-                          ))}
+                        <div
+                          className={`space-y-[5px] rounded-[11px] transition ${
+                            studioTab === 'quick'
+                              ? 'ring-2 ring-white/85 p-1 bg-white/15 backdrop-blur-xs'
+                              : ''
+                          }`}
+                        >
+                          {/* Row 1: Mua Hàng | Đơn hàng của tôi */}
+                          <div className="flex gap-[5px]">
+                            <button
+                              type="button"
+                              onClick={() => setStudioTab('category')}
+                              className={TG_BTN_CLS}
+                            >
+                              {uiDraft.shopBtnLabel}
+                            </button>
+                            {uiDraft.showOrdersBtn && (
+                              <button type="button" className={TG_BTN_CLS}>
+                                {uiDraft.ordersBtnLabel}
+                              </button>
+                            )}
+                          </div>
 
-                          {uiDraft.showFeaturedOnMain && (
-                            <div className="flex">
-                              <button
-                                type="button"
-                                onClick={() => setStudioTab('detail')}
-                                className={TG_BTN_CLS}
-                              >
-                                {`${uiDraft.featuredPrefix ? `${uiDraft.featuredPrefix} ` : ''}${uiDraft.productButtonTemplate
-                                  .replace(/\{\{name\}\}/g, 'ChatGPT Plus')
-                                  .replace(/\{\{price\}\}/g, '45,000đ')
-                                  .replace(
-                                    /\{\{stock\}\}/g,
-                                    uiDraft.stockAvailableLabel.replace(
-                                      /\{\{count\}\}/g,
-                                      '12',
-                                    ),
-                                  )}`}
+                          {/* Row 2: Nạp tiền | Chọn ngôn ngữ/Language */}
+                          {(uiDraft.showDepositBtn || uiDraft.showLanguageBtn) && (
+                            <div className="flex gap-[5px]">
+                              {uiDraft.showDepositBtn && (
+                                <button type="button" className={TG_BTN_CLS}>
+                                  {uiDraft.depositBtnLabel}
+                                </button>
+                              )}
+                              {uiDraft.showLanguageBtn && (
+                                <button type="button" className={TG_BTN_CLS}>
+                                  {uiDraft.languageBtnLabel}
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Row 3: Hướng dẫn | Hỗ trợ */}
+                          {(uiDraft.showGuideBtn || uiDraft.showSupportBtn) && (
+                            <div className="flex gap-[5px]">
+                              {uiDraft.showGuideBtn && (
+                                <button type="button" className={TG_BTN_CLS}>
+                                  {uiDraft.guideBtnLabel}
+                                </button>
+                              )}
+                              {uiDraft.showSupportBtn && (
+                                <button type="button" className={TG_BTN_CLS}>
+                                  {uiDraft.supportBtnLabel}
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Row 4: Báo lỗi & Bảo hành | API */}
+                          {(uiDraft.showWarrantyBtn || uiDraft.showApiBtn) && (
+                            <div className="flex gap-[5px]">
+                              {uiDraft.showWarrantyBtn && (
+                                <button type="button" className={TG_BTN_CLS}>
+                                  {uiDraft.warrantyBtnLabel}
+                                </button>
+                              )}
+                              {uiDraft.showApiBtn && (
+                                <button type="button" className={TG_BTN_CLS}>
+                                  {uiDraft.apiBtnLabel}
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Row 5: Giới thiệu - Đổi thưởng */}
+                          {uiDraft.showReferralBtn && (
+                            <div className="flex gap-[5px]">
+                              <button type="button" className={TG_BTN_CLS}>
+                                {uiDraft.referralBtnLabel}
                               </button>
                             </div>
                           )}
 
-                          <div
-                            className={`space-y-[5px] rounded-[11px] transition ${
-                              studioTab === 'quick'
-                                ? 'ring-2 ring-white/85 p-1 bg-white/15 backdrop-blur-xs'
-                                : ''
-                            }`}
-                          >
-                            {(uiDraft.showOrdersBtn ||
-                              uiDraft.showWarrantyBtn) && (
-                              <div className="flex gap-[5px]">
-                                {uiDraft.showOrdersBtn && (
-                                  <button type="button" className={TG_BTN_CLS}>
-                                    {uiDraft.ordersBtnLabel}
-                                  </button>
-                                )}
-                                {uiDraft.showWarrantyBtn && (
-                                  <button type="button" className={TG_BTN_CLS}>
-                                    {uiDraft.warrantyBtnLabel}
-                                  </button>
-                                )}
-                              </div>
+                          {uiDraft.customQuickButtons.length > 0 &&
+                            chunkPreview(uiDraft.customQuickButtons, 2).map(
+                              (row, rIdx) => (
+                                <div key={rIdx} className="flex gap-[5px]">
+                                  {row.map((b, i) => (
+                                    <button
+                                      key={i}
+                                      type="button"
+                                      className={`${TG_BTN_CLS} inline-flex items-center justify-center gap-1`}
+                                    >
+                                      <span className="truncate">
+                                        {b.label || 'Nút liên kết'}
+                                      </span>
+                                      <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                                    </button>
+                                  ))}
+                                </div>
+                              ),
                             )}
-
-                            {uiDraft.customQuickButtons.length > 0 &&
-                              chunkPreview(uiDraft.customQuickButtons, 2).map(
-                                (row, rIdx) => (
-                                  <div key={rIdx} className="flex gap-[5px]">
-                                    {row.map((b, i) => (
-                                      <button
-                                        key={i}
-                                        type="button"
-                                        className={`${TG_BTN_CLS} inline-flex items-center justify-center gap-1`}
-                                      >
-                                        <span className="truncate">
-                                          {b.label || 'Nút liên kết'}
-                                        </span>
-                                        <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-75" />
-                                      </button>
-                                    ))}
-                                  </div>
-                                ),
-                              )}
-
-                            {(uiDraft.showRefreshBtn ||
-                              uiDraft.showHomeBtn) && (
-                              <div className="flex gap-[5px]">
-                                {uiDraft.showRefreshBtn && (
-                                  <button type="button" className={TG_BTN_CLS}>
-                                    {uiDraft.refreshBtnLabel}
-                                  </button>
-                                )}
-                                {uiDraft.showHomeBtn && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setStudioTab('main')}
-                                    className={TG_BTN_CLS}
-                                  >
-                                    {uiDraft.homeBtnLabel}
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
                         </div>
                       </div>
                     </div>

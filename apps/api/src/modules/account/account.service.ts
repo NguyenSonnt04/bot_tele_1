@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -16,6 +17,7 @@ import {
 } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
+import { managedStaffWhere } from '../../common/guards/bot-access';
 
 export type { BillingCycle, PlanCode };
 
@@ -254,7 +256,7 @@ export class AccountService {
   async getSubscription(adminId: bigint, isSuperAdmin: boolean) {
     const admin = await this.prisma.adminUser.findUnique({
       where: { id: adminId },
-      include: { permissions: { select: { botId: true } } },
+      include: { permissions: { where: { role: 'OWNER' }, select: { botId: true } } },
     });
     if (!admin || !admin.isActive) {
       throw new UnauthorizedException('Tài khoản không tồn tại hoặc đã bị khoá');
@@ -268,7 +270,7 @@ export class AccountService {
     );
     const cyclePricing = getPlanCyclePricing(currentPlan, billingCycle);
 
-    const allowedBotIds = admin.permissions.map((p) => p.botId);
+    const allowedBotIds = admin.permissions.map(p => p.botId);
     const botWhere: Prisma.BotWhereInput = isSuperAdmin
       ? {}
       : { id: { in: allowedBotIds.length > 0 ? allowedBotIds : [-1n] } };
@@ -292,7 +294,7 @@ export class AccountService {
                 }),
           },
         }),
-        this.prisma.adminUser.count({ where: { isActive: true } }),
+        this.prisma.adminUser.count({ where: isSuperAdmin ? { isActive: true } : managedStaffWhere(adminId) }),
         this.prisma.order.count({
           where: {
             createdAt: { gte: monthStart },
@@ -524,6 +526,23 @@ export class AccountService {
     });
     if (!admin || !admin.isActive) {
       throw new UnauthorizedException('Tài khoản không tồn tại hoặc đã bị khoá');
+    }
+
+    if (!isSuperAdmin) {
+      if (dto.planCode !== undefined || dto.billingCycle !== undefined || dto.couponCode !== undefined) {
+        throw new ForbiddenException('Thay đổi gói hoặc chu kỳ dịch vụ cần quyền Super Admin.');
+      }
+      if (dto.autoRenew != null) {
+        await this.prisma.adminUser.update({
+          where: { id: adminId },
+          data: { planAutoRenew: dto.autoRenew },
+        });
+        await this.audit.log({
+          actorId: adminId, action: 'ACCOUNT_SUBSCRIPTION_UPDATE', targetType: 'admin_users',
+          targetId: adminId, ipAddress, metadataRedacted: { autoRenew: dto.autoRenew },
+        });
+      }
+      return this.getSubscription(adminId, isSuperAdmin);
     }
 
     const currentPlanCode = normalizePlanCode(admin.planCode);

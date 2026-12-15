@@ -25,7 +25,10 @@ import {
 } from 'class-validator';
 import { AdminRole, OrderStatus } from '@prisma/client';
 import { Response } from 'express';
+import type { PlanCode } from '@bot/shared';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { HostedModeGuard } from '../../common/guards/hosted-mode.guard';
+import { accountingRoles, assertBotAccess } from '../../common/guards/bot-access';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
@@ -57,6 +60,14 @@ class CreateStaffDto {
   isActive?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  canOwnBots?: boolean;
+
+  @IsOptional()
+  @IsIn(['LITE', 'BASIC', 'PREMIUM'])
+  planCode?: PlanCode;
+
+  @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => PermissionItemDto)
@@ -77,10 +88,26 @@ class UpdateStaffDto {
   isActive?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  canOwnBots?: boolean;
+
+  @IsOptional()
+  @IsIn(['LITE', 'BASIC', 'PREMIUM'])
+  planCode?: PlanCode;
+
+  @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => PermissionItemDto)
   permissions?: PermissionItemDto[];
+}
+
+class GrantStaffDto {
+  @IsString()
+  username: string;
+
+  @IsIn(['INVENTORY', 'SUPPORT', 'ACCOUNTANT'])
+  role: AdminRole;
 }
 
 class EnqueueBroadcastDto {
@@ -103,21 +130,35 @@ class EnqueueBroadcastDto {
 }
 
 @Controller('admin/staff')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, HostedModeGuard)
 export class StaffController {
   constructor(private readonly staffService: StaffService) {}
 
   @Get()
-  list(@CurrentAdmin() admin: { id: bigint; isSuperAdmin: boolean }) {
-    return this.staffService.list(admin);
+  list(
+    @CurrentAdmin() admin: { id: bigint; isSuperAdmin: boolean },
+    @Query('bot_id') botId?: string,
+  ) {
+    return this.staffService.list(admin, botId === undefined ? undefined : BigInt(botId));
   }
 
   @Post()
   create(
     @Body() dto: CreateStaffDto,
     @CurrentAdmin() admin: { id: bigint; isSuperAdmin: boolean },
+    @Query('bot_id') botId?: string,
   ) {
-    return this.staffService.create(admin, dto);
+    return this.staffService.create(admin, dto, botId === undefined ? undefined : BigInt(botId));
+  }
+
+  @Post('grants')
+  grant(
+    @Body() dto: GrantStaffDto,
+    @CurrentAdmin() admin: { id: bigint; isSuperAdmin: boolean },
+    @Query('bot_id') botId?: string,
+  ) {
+    if (!botId) throw new BadRequestException('Thiếu tham số bot_id');
+    return this.staffService.grant(admin, BigInt(botId), dto.username, dto.role);
   }
 
   @Patch(':id')
@@ -125,16 +166,18 @@ export class StaffController {
     @Param('id') id: string,
     @Body() dto: UpdateStaffDto,
     @CurrentAdmin() admin: { id: bigint; isSuperAdmin: boolean },
+    @Query('bot_id') botId?: string,
   ) {
-    return this.staffService.update(admin, BigInt(id), dto);
+    return this.staffService.update(admin, BigInt(id), dto, botId === undefined ? undefined : BigInt(botId));
   }
 
   @Delete(':id')
   remove(
     @Param('id') id: string,
     @CurrentAdmin() admin: { id: bigint; isSuperAdmin: boolean },
+    @Query('bot_id') botId?: string,
   ) {
-    return this.staffService.remove(admin, BigInt(id));
+    return this.staffService.remove(admin, BigInt(id), botId === undefined ? undefined : BigInt(botId));
   }
 }
 
@@ -145,13 +188,14 @@ export class AuditController {
 
   @Get()
   list(
+    @CurrentAdmin() admin: { id: bigint; isSuperAdmin: boolean },
     @Query('bot_id') botIdRaw?: string,
     @Query('action') action?: string,
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
   ) {
-    return this.operationsService.listAuditLogs({
+    return this.operationsService.listAuditLogs(admin, {
       botId: botIdRaw && botIdRaw !== 'all' ? BigInt(botIdRaw) : undefined,
       action: action || undefined,
       search,
@@ -167,9 +211,9 @@ export class BroadcastController {
   constructor(private readonly operationsService: OperationsService) {}
 
   @Get('summary')
-  summary(@Query('bot_id') botIdRaw?: string) {
+  summary(@CurrentAdmin() admin: { id: bigint }, @Query('bot_id') botIdRaw?: string) {
     if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
-    return this.operationsService.getBroadcastSummary(BigInt(botIdRaw));
+    return this.operationsService.getBroadcastSummary(BigInt(botIdRaw), admin.id);
   }
 
   @Post()
@@ -205,10 +249,13 @@ export class ExportsController {
   ) {
     if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
     const botId = BigInt(botIdRaw);
+    await assertBotAccess(this.prisma, admin.id, botId, accountingRoles);
 
     const orders = await this.prisma.order.findMany({
       where: {
         botId,
+        botUser: { botId },
+        product: { botId },
         ...(status ? { status } : {}),
       },
       orderBy: { id: 'desc' },
@@ -277,12 +324,13 @@ export class ExportsController {
   ) {
     if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
     const botId = BigInt(botIdRaw);
+    await assertBotAccess(this.prisma, admin.id, botId, accountingRoles);
 
     const users = await this.prisma.botUser.findMany({
       where: { botId },
       orderBy: { id: 'desc' },
       take: 10000,
-      include: { _count: { select: { orders: true } } },
+      include: { _count: { select: { orders: { where: { botId } } } } },
     });
 
     const csv = buildSafeCsv(

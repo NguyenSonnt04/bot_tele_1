@@ -19,6 +19,7 @@ import {
 } from 'class-validator';
 import { Request } from 'express';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { HostedModeGuard } from '../../common/guards/hosted-mode.guard';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 import { BillingCycle, PlanCode } from '@bot/shared';
 import { AccountService } from './account.service';
@@ -126,6 +127,7 @@ export class AccountController {
   }
 
   @Get('subscription')
+  @UseGuards(HostedModeGuard)
   getSubscription(
     @CurrentAdmin() admin: { id: bigint; isSuperAdmin: boolean },
   ) {
@@ -133,6 +135,7 @@ export class AccountController {
   }
 
   @Patch('subscription')
+  @UseGuards(HostedModeGuard)
   updateSubscription(
     @CurrentAdmin() admin: { id: bigint; isSuperAdmin: boolean },
     @Body() dto: UpdateSubscriptionDto,
@@ -147,11 +150,13 @@ export class AccountController {
   }
 
   @Post('subscription/validate-coupon')
+  @UseGuards(HostedModeGuard)
   validateCoupon(@Body() dto: ValidateCouponDto) {
     return this.accountService.validateCoupon(dto);
   }
 
   @Get('subscription/coupons')
+  @UseGuards(HostedModeGuard)
   listActiveCoupons(
     @CurrentAdmin() admin: { id: bigint; isSuperAdmin: boolean },
   ) {

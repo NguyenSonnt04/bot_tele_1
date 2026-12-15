@@ -75,7 +75,11 @@ export function TicketsPage() {
 
   const { data: detail } = useQuery({
     queryKey: ['ticket-detail', selectedId],
-    queryFn: () => apiFetch<TicketDetail>(`/admin/tickets/${selectedId}`),
+    queryFn: async () => {
+      const ticket = await apiFetch<TicketDetail>(`/admin/tickets/${selectedId}`);
+      void qc.invalidateQueries({ queryKey: ['tickets', botId] });
+      return ticket;
+    },
     enabled: Boolean(selectedId),
   });
 
