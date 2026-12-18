@@ -8,7 +8,8 @@ import {
 import { AdminRole, OrderStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
-import { accountingRoles, assertBotAccess, customerReadRoles, supportRoles } from '../../common/guards/bot-access';
+import { customerOrders } from '../orders/sales-filter';
+import { accountingRoles, assertBotAccess, customerReadRoles, supportRoles, hasBotAccess } from '../../common/guards/bot-access';
 
 export interface ImportUserEntry {
   id?: string | number;
@@ -117,7 +118,7 @@ export class UsersService {
         take: pageSize,
         include: {
           _count: { select: {
-            orders: { where: { botId: params.botId } },
+            orders: { where: { botId: params.botId, ...customerOrders } },
             tickets: { where: { botId: params.botId } },
           } },
         },
@@ -181,7 +182,7 @@ export class UsersService {
       where: { id, botId },
       include: {
         orders: {
-          where: { botId, product: { botId } },
+          where: { botId, product: { botId }, ...customerOrders },
           orderBy: { id: 'desc' },
           take: 20,
           include: { product: { select: { id: true, name: true } } },
@@ -196,6 +197,10 @@ export class UsersService {
     if (!user) throw new NotFoundException('Không tìm thấy người dùng');
     return {
       ...user,
+      priceGroups: await hasBotAccess(this.prisma, actorId, botId, ['OWNER'])
+        ? await this.prisma.customerGroup.findMany({
+          where: { botId, name: { not: 'Khách hàng' } }, select: { id: true, name: true }, orderBy: { name: 'asc' },
+        }) : null,
       isBlocked: user.adminBlocked,
       telegramBlocked: user.isBlocked,
       telegramUserId: user.telegramUserId.toString(),
@@ -205,25 +210,31 @@ export class UsersService {
 
   async update(
     id: bigint,
-    dto: { isBlocked?: boolean; pointsBalance?: number; expectedBalance?: number },
+    dto: { isBlocked?: boolean; pointsBalance?: number; expectedBalance?: number; groupName?: string },
     actorId: bigint,
   ) {
     const changesBalance = dto.pointsBalance !== undefined;
     const changesBlock = dto.isBlocked !== undefined;
-    const roles: AdminRole[] = changesBalance && changesBlock ? ['OWNER']
+    const changesGroup = dto.groupName !== undefined;
+    const roles: AdminRole[] = changesGroup || (changesBalance && changesBlock) ? ['OWNER']
       : changesBalance ? accountingRoles : supportRoles;
     return this.prisma.$transaction(async tx => {
       const existing = await tx.botUser.findUnique({ where: { id }, select: { botId: true } });
       if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
       const { botId } = existing;
       await assertBotAccess(tx, actorId, botId, roles);
-      if ((!changesBlock && !changesBalance) || changesBalance !== (dto.expectedBalance !== undefined)) {
+      if ((!changesGroup && !changesBlock && !changesBalance) || changesBalance !== (dto.expectedBalance !== undefined)) {
         throw new BadRequestException('Cần gửi số dư ban đầu và số dư mới khi điều chỉnh ví.');
       }
+      const name = dto.groupName?.trim();
+      const group = name && name !== 'Khách hàng' ? await tx.customerGroup.upsert({
+        where: { botId_name: { botId, name } }, create: { botId, name }, update: {}, select: { id: true },
+      }) : null;
       // The conditional write also waits for concurrent purchases and deposits.
       const result = await tx.botUser.updateMany({
         where: { id, botId, ...(changesBalance ? { pointsBalance: BigInt(dto.expectedBalance!) } : {}) },
         data: {
+          ...(changesGroup ? { groupId: group?.id ?? null } : {}),
           ...(changesBlock ? { adminBlocked: dto.isBlocked } : {}),
           ...(changesBalance ? { pointsBalance: BigInt(dto.pointsBalance!) } : {}),
         },

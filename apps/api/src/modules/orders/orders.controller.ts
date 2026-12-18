@@ -81,12 +81,15 @@ export class OrdersController {
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('method') method?: string,
   ) {
     if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
     return this.ordersService.list(admin.id, {
       botId: BigInt(botIdRaw),
       status,
-      search,
+      search, from, to, method,
       page: page ? Number(page) : 1,
       pageSize: pageSize ? Number(pageSize) : 30,
     });

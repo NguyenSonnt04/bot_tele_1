@@ -118,6 +118,18 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
     await prisma.$disconnect();
   }, 30_000);
 
+  it('keeps admin test reservations out of fulfillment and releases all held items on cancel', async () => {
+    const p = await prisma.product.create({ data: { botId: testBotId, name: 'Hold only', priceVnd: 10000 } });
+    await accountsService.addBulk(p.id, { rawText: 'hold-only@example.com:key', checkDuplicate: true }, adminId);
+    const order = await ordersService.createAndReserve({
+      botId: testBotId, botUserId: testUserId, productId: p.id, quantity: 1,
+    }, adminId);
+    expect((await ordersService.getById(order.id, adminId)).statusOptions).toEqual(['CANCELLED']);
+    await expect(ordersService.confirmManualPayment(order.id, adminId)).rejects.toThrow('Đơn thử');
+    await ordersService.cancelOrder(order.id, adminId);
+    expect((await prisma.product.findUniqueOrThrow({ where: { id: p.id } })).availableCount).toBe(1);
+  });
+
   it('K02: 30 concurrent purchases for 5 last accounts reserve exactly 5 with zero oversell/deadlock', async () => {
     // Seed 5 accounts via bulk import
     const importRes = await accountsService.addBulk(

@@ -14,7 +14,7 @@ import {
   IsArray,
   IsBoolean,
   IsInt,
-  Max,
+  Max, MaxLength,
   IsOptional,
   IsString,
   Min,
@@ -39,6 +39,10 @@ class CreateDemoUserDto {
 }
 
 class UpdateUserDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString() @MaxLength(64)
+  groupName?: string;
+
   @ValidateIf((_, value) => value !== undefined)
   @Transform(({ obj, key }) => obj[key])
   @IsBoolean()

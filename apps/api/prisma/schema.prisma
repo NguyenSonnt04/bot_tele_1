@@ -345,6 +345,7 @@ model RestockSubscription {
   botId      BigInt           @map("bot_id")
   productId  BigInt           @map("product_id")
   botUserId  BigInt           @map("bot_user_id")
+  preorderQuantity Int? @map("preorder_quantity")
   status     RestockSubStatus @default(WAITING)
   notifiedAt DateTime?        @map("notified_at")
   createdAt  DateTime         @default(now()) @map("created_at")

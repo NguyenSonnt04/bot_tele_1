@@ -1,4 +1,5 @@
 import { Button } from '../components/ui/button';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Input } from '../components/ui/input';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -47,6 +48,8 @@ interface UsersListResponse {
 }
 
 interface UserDetail {
+  groupId: string | number | null;
+  priceGroups: { id: string | number; name: string }[] | null;
   id: number;
   telegramUserId: string;
   username: string | null;
@@ -101,6 +104,32 @@ function writeCachedBotUsersTotal(botId: string, total: number): void {
   } catch {
     // Ignore storage errors in restricted browsing modes
   }
+}
+
+function PriceGroupEditor({ user, pending, save }: { user: UserDetail; pending: boolean; save: (name: string) => void }) {
+  const groups = user.priceGroups ?? [];
+  const current = user.groupId == null ? 'default' : String(user.groupId);
+  const [selected, setSelected] = useState(current);
+  const [name, setName] = useState('');
+  const next = selected === 'new' ? name.trim() : groups.find(g => String(g.id) === selected)?.name ?? '';
+  return <section className="space-y-2 rounded-xl border border-border p-4">
+    <label className="text-xs font-semibold" htmlFor="price-group">Nhóm giá của khách</label>
+    <div className="flex flex-wrap items-center gap-2">
+      <Select value={selected} onValueChange={setSelected} disabled={pending}>
+        <SelectTrigger id="price-group" className="min-w-40 flex-1"><SelectValue /></SelectTrigger>
+        <SelectContent className="z-[120]">
+          <SelectItem value="default">Khách hàng</SelectItem>
+          {groups.map(g => <SelectItem key={g.id} value={String(g.id)}>{g.name}</SelectItem>)}
+          <SelectItem value="new">Tạo nhóm mới</SelectItem>
+        </SelectContent>
+      </Select>
+      {selected === 'new' && <Input aria-label="Tên nhóm mới" className="min-w-36 flex-1" maxLength={64}
+        placeholder="Tên nhóm mới" value={name} onChange={e => setName(e.target.value)} />}
+      <Button type="button" size="sm" disabled={pending || selected === current || (selected !== 'default' && !next) || next === 'Khách hàng'}
+        onClick={() => save(next)}>Lưu nhóm</Button>
+    </div>
+    <p className="text-xs text-muted-foreground">Đặt giá riêng cho nhóm trong phần chỉnh sửa sản phẩm. Đơn đã tạo giữ nguyên giá.</p>
+  </section>;
 }
 
 function BalanceEditor({ balance, pending, save }: {
@@ -289,7 +318,7 @@ export function UsersPage() {
   const updateUserMutation = useMutation({
     mutationFn: (payload: {
       id: number;
-      body: { isBlocked: boolean } | { pointsBalance: number; expectedBalance: number };
+      body: { groupName: string } | { isBlocked: boolean } | { pointsBalance: number; expectedBalance: number };
     }) =>
       apiFetch(`/admin/users/${payload.id}`, {
         method: 'PATCH',
@@ -299,6 +328,7 @@ export function UsersPage() {
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['users'] }),
         qc.invalidateQueries({ queryKey: ['user-detail', id] }),
+        qc.invalidateQueries({ queryKey: ['price-groups'] }),
       ]);
     },
     onSuccess: () => {
@@ -926,6 +956,9 @@ export function UsersPage() {
                     {detail.telegramBlocked && <div className="col-span-2 text-muted-foreground">Telegram đang chặn tin nhắn từ bot.</div>}
                   </div>
 
+                  {detail.priceGroups && <PriceGroupEditor key={detail.id + '-' + detail.groupId} user={detail}
+                    pending={updateUserMutation.isPending}
+                    save={groupName => updateUserMutation.mutate({ id: detail.id, body: { groupName } })} />}
                   {updateUserMutation.isError && updateUserMutation.variables.id === detail.id && (
                     <p role="alert" className="text-sm text-destructive">{updateUserMutation.error.message}</p>
                   )}

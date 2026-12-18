@@ -24,7 +24,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { AdminRole } from '@prisma/client';
-import { orderStatusFilter } from '../orders/admin-status';
+import { salesFilter } from '../orders/admin-status';
 import { Response } from 'express';
 import type { PlanCode } from '@bot/shared';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -247,6 +247,10 @@ export class ExportsController {
     @Query('status') status: string | undefined,
     @CurrentAdmin() admin: { id: bigint },
     @Res() res: Response,
+    @Query('search') search?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('method') method?: string,
   ) {
     if (!botIdRaw) throw new BadRequestException('Thiếu tham số bot_id');
     const botId = BigInt(botIdRaw);
@@ -257,7 +261,7 @@ export class ExportsController {
         botId,
         botUser: { botId },
         product: { botId },
-        ...orderStatusFilter(status),
+        ...salesFilter({ status, search, from, to, method }),
       },
       orderBy: { id: 'desc' },
       take: 5000,
@@ -285,7 +289,7 @@ export class ExportsController {
         'Ngày thanh toán',
       ],
       orders.map((o) => {
-        const snap = o.productSnapshotJson as { name?: string };
+        const snap = o.productSnapshotJson as { name?: string; testOnly?: boolean };
         return [
           o.orderCode,
           o.botUser.telegramUserId.toString(),
@@ -296,7 +300,7 @@ export class ExportsController {
           o.unitPriceVnd.toString(),
           o.totalVnd.toString(),
           o.adminStatus ?? o.status,
-          o.paymentMethod,
+          snap.testOnly ? 'TEST' : o.paymentMethod,
           o.createdAt.toISOString(),
           o.paidAt ? o.paidAt.toISOString() : '',
         ];

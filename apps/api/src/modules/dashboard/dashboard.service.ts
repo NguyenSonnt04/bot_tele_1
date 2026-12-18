@@ -1,3 +1,4 @@
+import { customerOrders } from '../orders/sales-filter';
 import { Injectable } from '@nestjs/common';
 import { OrderSource, OrderStatus, PaymentMethod, Prisma, TicketStatus } from '@prisma/client';
 import type { DashboardPeriod, DashboardPoint } from '@bot/shared';
@@ -123,6 +124,7 @@ export class DashboardService {
           COUNT(*) AS "ordersCount"
         FROM orders
         WHERE bot_id = ${botId}
+          AND product_snapshot_json->>'testOnly' IS DISTINCT FROM 'true'
           AND status IN (${OrderStatus.PAID}::"OrderStatus", ${OrderStatus.DELIVERED}::"OrderStatus")
           AND payment_method IN (${PaymentMethod.BANK_TRANSFER}::"PaymentMethod", ${PaymentMethod.MANUAL_DEV}::"PaymentMethod", ${PaymentMethod.BINANCE_USDT}::"PaymentMethod")
           AND paid_at >= ${utcTimestamp(earliest)} AND paid_at <= ${utcTimestamp(now)}
@@ -140,6 +142,7 @@ export class DashboardService {
         where: {
           botId,
           status: OrderStatus.PENDING_PAYMENT,
+          ...customerOrders,
           reservedUntil: { gt: now },
         },
       }),
@@ -156,7 +159,7 @@ export class DashboardService {
         select: { id: true, name: true, username: true, isActive: true },
       }),
       this.prisma.order.findMany({
-        where: { botId, botUser: { botId } },
+        where: { botId, botUser: { botId }, ...customerOrders },
         orderBy: { id: 'desc' },
         take: 6,
         select: {

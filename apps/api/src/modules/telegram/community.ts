@@ -235,7 +235,7 @@ export async function queueRestock(
     if (result.queuedCount && kind === 'RESTOCK') {
       const now = new Date();
       await tx.restockSubscription.updateMany({
-        where: { botId: p.botId, productId, status: 'WAITING', botUser: { botId: p.botId, isBlocked: false, adminBlocked: false } },
+        where: { botId: p.botId, productId, status: 'WAITING', preorderQuantity: null, botUser: { botId: p.botId, isBlocked: false, adminBlocked: false } },
         data: { status: 'NOTIFIED', notifiedAt: now },
       });
       await tx.product.update({ where: { id: productId }, data: { lastRestockNotifiedAt: now } });

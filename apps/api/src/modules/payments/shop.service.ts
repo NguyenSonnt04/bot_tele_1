@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma, StockMode } from '@prisma/client';
+import { readProductSettings, saleTerms, salePrice } from '@bot/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
@@ -33,26 +34,33 @@ export class ShopService {
     };
   }
 
-  async catalog(botId: bigint) {
+  async catalog(botId: bigint, authorization?: string) {
+    const buyer = authorization ? (await this.checkout(botId, authorization)).botUser : null;
     const shop = await this.shop(botId);
+    const waiting = buyer ? await this.prisma.restockSubscription.findMany({
+      where: { botId, botUserId: buyer.id, status: 'WAITING', preorderQuantity: { not: null } },
+      select: { productId: true, preorderQuantity: true },
+    }) : [];
+    const requests = new Map(waiting.map(row => [row.productId, row.preorderQuantity]));
     const products = await this.prisma.product.findMany({
       where: { ...sellable, botId },
       orderBy: [{ isFeatured: 'desc' }, { sortOrder: 'asc' }, { id: 'asc' }],
       select: {
         id: true, name: true, description: true, priceVnd: true, stockMode: true, availableCount: true,
-        maxQuantityPerOrder: true, category: { select: { name: true } },
+        settingsJson: true, maxQuantityPerOrder: true, category: { select: { name: true } },
       },
     });
-    return { name: shop.name, vietQrEnabled: shop.vietQrEnabled, momoAmounts: shop.vietQrEnabled && momoAmountsEnabled(shop.channel), products: products.map(product => ({
-      id: product.id,
-      name: product.name,
-      description: product.description,
-      category: product.category?.name,
-      priceVnd: product.priceVnd,
-      maxQuantity: product.stockMode === StockMode.ACCOUNT_POOL
-        ? Math.min(product.maxQuantityPerOrder, product.availableCount)
-        : product.maxQuantityPerOrder,
-    })) };
+    return { name: shop.name, vietQrEnabled: shop.vietQrEnabled, momoAmounts: shop.vietQrEnabled && momoAmountsEnabled(shop.channel), products: products.map(product => {
+      const terms = saleTerms(product, buyer?.groupId);
+      const pool = product.stockMode === StockMode.ACCOUNT_POOL;
+      const short = pool && product.availableCount < terms.minQuantity;
+      const preorder = short && readProductSettings(product.settingsJson).preorder;
+      return {
+        id: product.id, name: product.name, description: product.description, category: product.category?.name,
+        priceVnd: salePrice(terms), terms, preorder, preorderQuantity: requests.get(product.id) ?? null,
+        maxQuantity: !pool || preorder ? product.maxQuantityPerOrder : short ? 0 : Math.min(product.maxQuantityPerOrder, product.availableCount),
+      };
+    }) };
   }
 
   async start(botId: bigint) {
@@ -71,7 +79,7 @@ export class ShopService {
     const token = authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
     const row = token && await this.prisma.shopCheckout.findFirst({
       where: { tokenHash: checkoutHash(token), botId, expiresAt: { gt: new Date() } },
-      include: { botUser: { select: { id: true, firstName: true, username: true, isBlocked: true } } },
+      include: { botUser: { select: { id: true, firstName: true, username: true, groupId: true, isBlocked: true } } },
     });
     if (!row) throw new NotFoundException('Phiên mua hàng đã hết hạn hoặc không hợp lệ.');
     return row;
@@ -145,7 +153,7 @@ export class ShopService {
     };
   }
 
-  async createOrder(botId: bigint, authorization: string | undefined, productId: bigint, quantity: number, qrMethod?: QrMethod) {
+  async createOrder(botId: bigint, authorization: string | undefined, productId: bigint, quantity: number, qrMethod?: QrMethod, quotedUnitPriceVnd?: bigint) {
     const session = await this.checkout(botId, authorization);
     const buyer = session.botUser;
     if (!buyer || buyer.isBlocked) throw new ConflictException('Vui lòng xác nhận tài khoản nhận hàng trong Telegram.');
@@ -161,10 +169,27 @@ export class ShopService {
     const product = await this.prisma.product.findFirst({ where: { ...sellable, id: productId, botId }, select: { id: true } });
     if (!product) throw new NotFoundException('Sản phẩm này chưa mở bán trực tuyến.');
     await this.orders.createAndReserve({
-      botId, botUserId: buyer.id, productId, quantity, paymentChannelId: shop.channel.id, qrMethod,
+      botId, botUserId: buyer.id, productId, quantity, paymentChannelId: shop.channel.id, qrMethod, quotedUnitPriceVnd,
       idempotencyKey: `shop:${session.tokenHash}`,
     });
     return this.order(botId, buyer.id, session.tokenHash);
+  }
+
+  async cancel(botId: bigint, authorization: string | undefined, code: string) {
+    const session = await this.checkout(botId, authorization);
+    const buyer = session.botUser;
+    if (!buyer) throw new ConflictException('Vui lòng xác nhận Telegram.');
+    const current = await this.order(botId, buyer.id, session.tokenHash, { code: session.fallbackOrderCode });
+    if (!current || current.orderCode !== code) throw new ConflictException('Đơn hàng không thuộc phiên này.');
+    const order = await this.prisma.order.findFirstOrThrow({ where: { botId, botUserId: buyer.id, orderCode: code }, select: { id: true } });
+    await this.orders.cancelOrder(order.id, undefined, true);
+    return { success: true };
+  }
+
+  async preorder(botId: bigint, authorization: string | undefined, productId: bigint, quantity: number) {
+    const session = await this.checkout(botId, authorization);
+    if (!session.botUser) throw new ConflictException('Vui lòng xác nhận Telegram.');
+    return this.orders.preorder(botId, session.botUser.id, productId, quantity);
   }
 
   async deliveryAnswer(botId: bigint, authorization: string | undefined, orderCode: string, answer: string) {

@@ -76,7 +76,24 @@ class MatchTransferDto {
   reason: string;
 }
 
+class ShopCancelDto {
+  @Matches(/^[A-Z0-9]{3,25}$/)
+  orderCode: string;
+}
+
+class PreorderDto {
+  @Matches(/^[1-9]\d{0,18}$/)
+  productId: string;
+
+  @IsInt() @Min(0) @Max(2147483647)
+  quantity: number;
+}
+
 class ShopOrderDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @Matches(/^[1-9]\d{0,18}$/)
+  quotedUnitPriceVnd?: string;
+
   @Matches(/^[1-9]\d{0,18}$/)
   productId: string;
 
@@ -255,8 +272,9 @@ export class ShopController {
   constructor(private readonly shop: ShopService) {}
 
   @Get()
-  catalog(@Param('botId') botId: string) {
-    return this.shop.catalog(parseId(botId));
+  @Header('Cache-Control', 'private, no-store')
+  catalog(@Param('botId') botId: string, @Headers('authorization') authorization?: string) {
+    return this.shop.catalog(parseId(botId), authorization);
   }
 
   @Post('session')
@@ -275,7 +293,18 @@ export class ShopController {
   @Post('checkout')
   @Header('Cache-Control', 'no-store')
   order(@Param('botId') botId: string, @Headers('authorization') authorization: string | undefined, @Body() body: ShopOrderDto) {
-    return this.shop.createOrder(parseId(botId), authorization, parseId(body.productId), body.quantity, body.qrMethod);
+    return this.shop.createOrder(parseId(botId), authorization, parseId(body.productId), body.quantity, body.qrMethod,
+      body.quotedUnitPriceVnd ? BigInt(body.quotedUnitPriceVnd) : undefined);
+  }
+
+  @Post('checkout/cancel')
+  cancel(@Param('botId') botId: string, @Headers('authorization') authorization: string | undefined, @Body() body: ShopCancelDto) {
+    return this.shop.cancel(parseId(botId), authorization, body.orderCode);
+  }
+
+  @Post('preorder')
+  preorder(@Param('botId') botId: string, @Headers('authorization') authorization: string | undefined, @Body() body: PreorderDto) {
+    return this.shop.preorder(parseId(botId), authorization, parseId(body.productId), body.quantity);
   }
 
   @Post('checkout/delivery-answer')

@@ -4,6 +4,18 @@
 
 Tài liệu này quy định luồng nghiệp vụ cho hệ thống **bán tài khoản và sản phẩm số tự động trên Telegram**, quản trị qua **Web Admin đa bot**. Múi giờ báo cáo chuẩn là `Asia/Ho_Chi_Minh` (`UTC+7`), đơn vị tiền tệ vận hành là **VND (`đ`)**. Web Admin lọc mọi dữ liệu theo **Bot đang xem (`bot_id`)** ngay từ P0.
 
+## Quy tắc bán hàng đang áp dụng
+
+- Chủ bot tạo hoặc gán nhóm giá tại **Khách hàng → Chi tiết thành viên → Nhóm giá của khách**. Sau đó vào **Sản phẩm → Giá nâng cao & ưu đãi** để đặt giá nhóm.
+- Đơn giá VND là mức thấp nhất trong giá gốc, giá nhóm của khách, Flash sale đang hiệu lực và các bậc sỉ đã đạt. Không cộng dồn ưu đãi. Flash sale tính từ lúc bắt đầu đến ngay trước giờ kết thúc. Phí định danh MoMo được cộng một lần sau khi tính giá. Với hàng API, giá ưu đãi phải từ giá vốn tối đa trở lên.
+- Web hiển thị giá công khai trước khi kết nối Telegram. Sau khi liên kết, Web cập nhật giá của khách. Bot và Web kiểm tra lại giá và số lượng khi tạo đơn. Hoá đơn đã phát hành giữ nguyên giá. Khách nhập số lượng thủ công và có thể tìm sản phẩm trong chat riêng bằng `/tim tên sản phẩm`.
+- Mỗi khách được giữ kho tài khoản cho tối đa 5 đơn trực tuyến chưa thanh toán còn hạn trên mỗi bot. Đơn thử tạo mới chỉ giữ kho đến khi huỷ hoặc hết hạn. Đơn thử không thể xác nhận thu tiền hoặc giao hàng, không xuất hiện trong lịch sử mua của khách và được ghi là TEST khi xuất CSV. Không tự phân loại lại đơn thủ công cũ.
+- Khi kho tài khoản dưới mức mua tối thiểu và sản phẩm cho phép đặt trước, khách có thể đăng ký, đổi số lượng hoặc huỷ. Hệ thống chưa thu tiền và chưa giữ hàng. Mỗi phút bot kiểm tra các yêu cầu, mời khách xác nhận giá và thanh toán khi kho đủ số lượng. Hàng có thể hết trước khi khách xác nhận.
+- Nếu sản phẩm mới bán yêu cầu thông tin nhận hàng, khách gửi một câu trả lời cho toàn bộ nội dung hướng dẫn. Đơn chỉ được gửi hàng hoặc đặt từ nguồn API sau khi đủ tiền và có câu trả lời. Ghi chú của shop được lưu theo đơn và gửi cùng nội dung giao hàng.
+- Danh sách đơn và CSV cùng lọc theo ngày tạo tại Việt Nam, phương thức, trạng thái, mã đơn, tên sản phẩm hoặc username. CSV lấy tối đa 5.000 dòng gần nhất.
+
+Khi nâng cấp, áp dụng [SQL thêm cột đặt trước](../apps/api/prisma/add-preorder.sql) trước khi chạy bản API mới hoặc dùng quy trình đồng bộ Prisma của dự án. Dừng tiến trình API đang giữ DLL Prisma trên Windows trước khi chạy `npm run db:generate`. Build và cập nhật API với Web cùng phiên bản.
+
 ## Vai trò và phân quyền
 
 | Vai trò | Phạm vi thao tác | Ràng buộc kiểm soát |

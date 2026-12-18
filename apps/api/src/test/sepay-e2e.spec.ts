@@ -248,6 +248,101 @@ describe('VietQR web checkout with SePay', () => {
     return receipts[previous];
   }
 
+  it('quotes group and wholesale prices, enforces minimums, and cancels only the linked unpaid web order', async () => {
+    const buyer = 80770987;
+    const session = (await request(`shop/${botId}/session`, 'POST')).body;
+    await telegramStart(buyer, session.telegramUrl);
+    const user = await prisma.botUser.update({
+      where: { botId_telegramUserId: { botId, telegramUserId: BigInt(buyer) } },
+      data: { pointsBalance: 1000000n },
+    });
+    expect((await request('admin/users/' + user.id, 'PATCH', { groupName: 'VIP sale test' }, adminToken)).status).toBe(200);
+    const group = await prisma.customerGroup.findFirstOrThrow({ where: { botId, name: 'VIP sale test' } });
+    const { CryptoService } = loadApi('./common/crypto/crypto.service');
+    const item = await prisma.product.create({ data: {
+      botId, name: 'Sale test', priceVnd: 100000n, stockMode: 'INFINITE',
+      infiniteContentEncrypted: app.get(CryptoService).encrypt('sale-secret'),
+      settingsJson: { minQuantity: 3, groupPrices: [{ groupId: Number(group.id), price: { vnd: 75000 } }],
+        wholesale: [{ quantity: 5, price: { vnd: 70000 } }],
+        flash: { start: new Date(Date.now() - 60000).toISOString(), end: new Date(Date.now() + 60000).toISOString(), price: { vnd: 80000 } },
+        deliveryPrompt: 'Email?', customerNote: 'Hạn sử dụng <30> ngày' },
+    } });
+    const path = 'shop/' + botId;
+    const catalogPrice = async (token?: string) => (await request(path, 'GET', undefined, token)).body.products
+      .find((p: { id: number }) => String(p.id) === String(item.id)).priceVnd;
+    expect(await catalogPrice()).toBe(80000);
+    expect(await catalogPrice(session.token)).toBe(75000);
+    await bot.handleUpdate({ update_id: ++seq, message: {
+      message_id: seq, date: Math.floor(Date.now() / 1000), text: '/tim Sale test',
+      entities: [{ type: 'bot_command', offset: 0, length: 4 }],
+      chat: { id: buyer, first_name: 'Guest', type: 'private' }, from: { id: buyer, first_name: 'Guest', is_bot: false },
+    } } as Update);
+    expect(markups.get(receipts.at(-1)!.text)?.inline_keyboard[0][0].callback_data).toBe('prod:' + item.id);
+    const order = (quantity: number, quoted = '70000') => request(path + '/checkout', 'POST',
+      { productId: String(item.id), quantity, quotedUnitPriceVnd: quoted }, session.token);
+    expect((await order(1)).status).toBe(400);
+    expect((await order(5, '80000')).status).toBe(409);
+    const created = await order(5);
+    expect(created.body.totalVnd).toBe(350000);
+    const cancel = (orderCode: string) => request(path + '/checkout/cancel', 'POST', { orderCode }, session.token);
+    expect((await cancel('WRONG123')).status).toBe(409);
+    expect((await cancel(created.body.orderCode)).status).toBe(201);
+    expect((await request(path + '/checkout', 'GET', undefined, session.token)).body.order.status).toBe('CANCELLED');
+    const params = { botId, botUserId: user.id, productId: item.id, quantity: 3, quotedUnitPriceVnd: 75000n };
+    await expect(orders.createAndPayWithBalance({ ...params, quantity: 1 })).rejects.toThrow('tối thiểu');
+    const { order: paid, remainingBalance } = await orders.createAndPayWithBalance(params);
+    expect(remainingBalance).toBe(775000n);
+    const deliveries = () => prisma.jobOutbox.count({ where: {
+      botId, jobType: 'DELIVER_ORDER', payloadJson: { path: ['orderId'], equals: String(paid.id) },
+    } });
+    expect(await deliveries()).toBe(0);
+    const answer = (text: string) => orders.submitDeliveryAnswer(botId, user.id, paid.orderCode, text);
+    expect(await answer('  ')).toBe(false);
+    expect((await Promise.all([answer('a@example.org'), answer('b@example.org')])).filter(Boolean)).toHaveLength(1);
+    expect(await deliveries()).toBe(1);
+    await deliver(paid.id);
+    expect(receipts.at(-1)?.text).toContain('Hạn sử dụng &lt;30&gt; ngày');
+    const date = new Date(+paid.createdAt + 7 * 3600000).toISOString().slice(0, 10);
+    const query = `bot_id=${botId}&from=${date}&to=${date}&method=POINTS&search=Sale%20test`;
+    const filtered = await request('admin/orders?' + query, 'GET', undefined, adminToken);
+    expect(filtered.body.items.map((o: { orderCode: string }) => o.orderCode)).toEqual([paid.orderCode]);
+    const csv = await fetch(baseUrl + '/api/admin/exports/orders.csv?' + query, { headers: { Authorization: 'Bearer ' + adminToken } });
+    const exported = await csv.text();
+    expect(exported).toContain(paid.orderCode);
+    expect(exported).not.toContain(created.body.orderCode);
+    await prisma.product.update({ where: { id: item.id }, data: { isActive: false } });
+  });
+
+  it('waits for enough stock before inviting a preorder buyer and caps concurrent reservations', async () => {
+    const buyer = 80770988;
+    const item = await prisma.product.create({ data: { botId, name: 'Preorder test', priceVnd: 15000n,
+      settingsJson: { preorder: true, minQuantity: 2 } } });
+    await tap(buyer, 'pre:' + item.id);
+    expect((await sendText(buyer, '1'))?.text).toContain('từ 2');
+    expect((await sendText(buyer, '2'))?.text).toContain('Đã ghi nhận đặt trước');
+    const user = await prisma.botUser.findFirstOrThrow({ where: { botId, telegramUserId: buyer } });
+    const where = { botId, botUserId: user.id, productId: item.id };
+    expect(await prisma.order.count({ where })).toBe(0);
+    const add = (n: number) => prisma.productAccount.createMany({ data: Array.from({ length: n }, () => ({
+      botId, productId: item.id, credentialEncrypted: 'mock', credentialHash: randomUUID(), searchHint: 'preorder',
+    })) });
+    await add(1);
+    await orders.notifyPreorders();
+    expect((await prisma.restockSubscription.findFirstOrThrow({ where })).status).toBe('WAITING');
+    await add(11);
+    await Promise.all([orders.notifyPreorders(), orders.notifyPreorders()]);
+    const notices = await prisma.jobOutbox.findMany({ where: { botId, jobType: 'PREORDER_READY' } });
+    expect(notices).toHaveLength(1);
+    await processJob(notices[0]);
+    expect(receipts.at(-1)?.text).toContain('Preorder test × 2');
+    const attempts = await Promise.allSettled(Array.from({ length: 6 }, () =>
+      orders.createAndReserve({ ...where, quantity: 2, paymentChannelId: channelId })));
+    expect(attempts.filter(r => r.status === 'fulfilled')).toHaveLength(5);
+    expect(attempts.find(r => r.status === 'rejected')?.reason.message).toContain('5 đơn');
+    for (const r of attempts) if (r.status === 'fulfilled') await orders.cancelOrder(r.value.id);
+    await prisma.product.update({ where: { id: item.id }, data: { isActive: false } });
+  });
+
   it('only links the browser to an allowed channel member and leaves rejected links unused', async () => {
     const buyer = 80770999;
     const session = await request(`shop/${botId}/session`, 'POST');
@@ -278,8 +373,8 @@ describe('VietQR web checkout with SePay', () => {
     const methods = await sendText(buyer, '1');
     expect(methods?.text).toContain('Chọn phương thức thanh toán');
     const methodBtns = markups.get(methods!.text)?.inline_keyboard.flat() ?? [];
-    expect(methodBtns.map(b => b.callback_data)).toContain(`buy:${productId}:1:qr`);
-    expect(methodBtns.map(b => b.callback_data)).not.toContain(`buy:${productId}:1:momo`);
+    expect(methodBtns.map(b => b.callback_data)).toContain(`buy:${productId}:1:qr:15000`);
+    expect(methodBtns.map(b => b.callback_data)).not.toContain(`buy:${productId}:1:momo:15000`);
     expect(methodBtns.map(b => b.callback_data)).toContain(`buy:${productId}:1:bal:15000`);
 
     const invoice = await tap(buyer, `buy:${productId}:1:qr`);
@@ -355,6 +450,7 @@ describe('VietQR web checkout with SePay', () => {
     const partial = (await request(path, 'GET', undefined, token)).body.order;
     expect(partial).toMatchObject({ status: 'PENDING_PAYMENT', paidVnd: 20000, dueVnd: 10000 });
     expect(new URL(partial.qrUrl).searchParams.get('amount')).toBe('10000');
+    expect((await request(path + '/cancel', 'POST', { orderCode: row.orderCode }, token)).status).toBe(409);
     expect(Date.parse(partial.reservedUntil) - row.reservedUntil!.getTime()).toBe(5 * 60_000);
     expect((await tap(80770001, `ord:qr:${row.id}`))?.text).toContain('10,000');
     for (const res of await Promise.all(Array.from({ length: 5 }, () => sepay(reference + '4', 12000, row.orderCode)))) {
@@ -363,7 +459,9 @@ describe('VietQR web checkout with SePay', () => {
     expect((await sepay(reference + '5', 30000, row.orderCode)).status).toBe(200);
     expect((await request(path, 'GET', undefined, token)).body.order).toMatchObject({ status: 'PAID', paidVnd: 30000, qrUrl: null });
     expect(await prisma.productAccount.count({ where: { orderId: row.id, status: 'SOLD' } })).toBe(2);
-    expect(await prisma.jobOutbox.count({ where: { botId, jobType: 'DELIVER_ORDER' } })).toBe(1);
+    expect(await prisma.jobOutbox.count({ where: {
+      botId, jobType: 'DELIVER_ORDER', payloadJson: { path: ['orderId'], equals: String(row.id) },
+    } })).toBe(1);
     const admin = await request(`admin/payments?bot_id=${botId}`, 'GET', undefined, adminToken);
     expect(admin.body.transactions).toHaveLength(4);
     expect(admin.body.transactions.find((tx: { providerTxId: string }) => tx.providerTxId === reference + '4')).toMatchObject({
@@ -502,7 +600,7 @@ describe('VietQR web checkout with SePay', () => {
     const picker = receipts.at(-1)!;
     expect(picker.text).toContain('Chọn phương thức thanh toán');
     expect(markups.get(picker.text)?.inline_keyboard.flat().map(b => b.callback_data))
-      .toEqual(expect.arrayContaining([`buy:${item.id}:1:qr`, `buy:${item.id}:1:bal:15000`]));
+      .toEqual(expect.arrayContaining([`buy:${item.id}:1:qr:15000`, `buy:${item.id}:1:bal:15000`]));
     expect(edits).toHaveLength(editCount);
     expect(photos).toHaveLength(photoCount);
     expect(await prisma.order.count({ where: { botId } })).toBe(orderCount);
@@ -552,7 +650,7 @@ describe('VietQR web checkout with SePay', () => {
     expect(picker?.text).toContain('50,000');
     const pickerButtons = markups.get(picker!.text)?.inline_keyboard.flat() ?? [];
     expect(pickerButtons.map(b => b.callback_data)).toContain(`buy:${item.id}:2:bal:25000`);
-    expect(pickerButtons.map(b => b.callback_data)).toContain(`buy:${item.id}:2:qr`);
+    expect(pickerButtons.map(b => b.callback_data)).toContain(`buy:${item.id}:2:qr:25000`);
     expect(pickerButtons.map(b => b.callback_data)).toContain(`buy:${item.id}:2:binance`);
 
     // Insufficient balance rejected
@@ -597,7 +695,7 @@ describe('VietQR web checkout with SePay', () => {
 
     const routes = await tap(buyer, `buy:${item.id}:1:binance`);
     expect(routes?.reply_markup.inline_keyboard.flat().map(b => b.callback_data)).toEqual([
-      ...['UID', 'BSC', 'TRX', 'ETH'].map(m => `buy:${item.id}:1:${m}`), `pay:${item.id}:1`,
+      ...['UID', 'BSC', 'TRX', 'ETH'].map(m => `buy:${item.id}:1:${m}:25000`), `pay:${item.id}:1`,
     ]);
     expect(await prisma.order.count({ where: { productId: item.id, paymentMethod: 'BINANCE_USDT' } })).toBe(0);
     const binanceView = await tap(buyer, `buy:${item.id}:1:UID`);
@@ -1129,7 +1227,7 @@ describe('VietQR web checkout with SePay', () => {
       const tgBuyer = 80770127;
       const picker = await tap(tgBuyer, `pay:${item.id}:1`);
       const buttons = picker.reply_markup.inline_keyboard.flat().map(b => b.callback_data);
-      expect(buttons).toEqual(expect.arrayContaining([`buy:${item.id}:1:qr`, `buy:${item.id}:1:momo`]));
+      expect(buttons).toEqual(expect.arrayContaining([`buy:${item.id}:1:qr:15000`, `buy:${item.id}:1:momo:15000`]));
       expect(buttons.join(' ')).not.toMatch(/zalo/i);
       const tgOrders = () => prisma.order.findMany({
         where: { ...scoped, botUser: { telegramUserId: tgBuyer } }, orderBy: { id: 'asc' },

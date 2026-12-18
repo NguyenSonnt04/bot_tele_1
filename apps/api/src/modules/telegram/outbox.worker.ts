@@ -217,6 +217,30 @@ export class OutboxWorker {
         sentOrder = await this.deliverOrder(bot, chatId, BigInt(String(payload.orderId)), job.botId, user.id, !!payload.referralId, supplierDelivery);
       } else if (warrantyDelivery) {
         await this.deliverWarrantySwap(bot, chatId, job.botId, user.id, payload);
+      } else if (job.jobType === 'PREORDER_READY' && !user.adminBlocked) {
+        const request = await this.prisma.restockSubscription.findFirst({
+          where: { id: BigInt(String(payload.subscriptionId)), botId: job.botId, botUserId, status: 'NOTIFIED',
+            notifiedAt: new Date(String(payload.notifiedAt)), product: { isActive: true, isArchived: false } },
+          include: { product: { select: { name: true, availableCount: true } } },
+        });
+        if (request?.preorderQuantity) {
+          if (request.product.availableCount < request.preorderQuantity) {
+            await this.prisma.restockSubscription.updateMany({
+              where: { id: request.id, status: 'NOTIFIED', notifiedAt: request.notifiedAt },
+              data: { status: 'WAITING', notifiedAt: null },
+            });
+          } else {
+            await bot.api.sendMessage(chatId, `Đã có hàng cho yêu cầu đặt trước ${request.product.name} × ${request.preorderQuantity}. Kiểm tra giá và xác nhận mua để giữ hàng.`,
+              { reply_markup: new InlineKeyboard().text('Xem giá và mua', `buy:${request.productId}:${request.preorderQuantity}`) });
+          }
+        }
+      } else if (job.jobType === 'DELIVERY_FORM') {
+        const order = await this.prisma.order.findFirst({ where: {
+          id: BigInt(String(payload.orderId)), botId: job.botId, botUserId, status: 'PAID', deliveryAnswer: null,
+        } });
+        if (order) await bot.api.sendMessage(chatId,
+          'Đã nhận tiền đơn ' + order.orderCode + '. Vui lòng gửi thông tin để shop giao hàng.',
+          { reply_markup: new InlineKeyboard().text('Gửi thông tin nhận hàng', 'form:' + order.id) });
       } else if (job.jobType === 'TICKET_ADMIN_REPLY') {
         await bot.api.sendMessage(
           chatId,
@@ -401,10 +425,14 @@ export class OutboxWorker {
     };
     const snap = order.productSnapshotJson as {
       name?: string;
+      customerNote?: string;
+      requireDeliveryAnswer?: boolean;
+      testOnly?: boolean;
       warrantyCode?: string;
       warrantyHours?: number;
       stockMode?: StockMode;
     };
+    if (snap.testOnly || (snap.requireDeliveryAnswer && !order.deliveryAnswer)) return;
     const warrantyHours = Number(snap.warrantyHours ?? 0);
     const warrantyInfo = warrantyHours > 0
       ? `${snap.warrantyCode ?? 'BH'} · ${warrantyHours} giờ kể từ khi giao`
@@ -427,7 +455,7 @@ export class OutboxWorker {
     const expiry = supplierDelivery ? order.supplierPurchase?.expiresAt : null;
     const productName = snap.name ?? order.product.name;
     const useRichDefault = isDefaultDeliveryTemplate(ui.deliveryTemplate);
-    const renderHtml = (credentialsBlock: string, fileNote?: string) => {
+    const renderBody = (credentialsBlock: string, fileNote?: string) => {
       if (useRichDefault) {
         const lines = [
           reward ? '🎁 <b>Quà tặng đã sẵn sàng!</b>' : '✅ <b>Thanh toán thành công!</b>',
@@ -456,6 +484,11 @@ export class OutboxWorker {
         expiry ? `<b>Hạn sớm nhất:</b> ${escapeHtml(expiry.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }))}` : '',
         fileNote ?? '',
       ].filter(Boolean).join('\n\n');
+    };
+
+    const renderHtml = (credentialsBlock: string, fileNote?: string) => {
+      const body = renderBody(credentialsBlock, fileNote);
+      return snap.customerNote ? body + '\n\n<b>Ghi chú của shop</b>\n' + escapeHtml(snap.customerNote) : body;
     };
 
     const kb = new InlineKeyboard().text('🛒 Mua tiếp', 'menu:home');
@@ -544,7 +577,8 @@ export class OutboxWorker {
         kb.text('🔁 Mua lại', `buy:${order.productId}:${order.quantity}`).row();
       }
       kb.text('💬 Liên hệ hỗ trợ', `ord:help:${order.id}`).row();
-    } else if (order.status === 'PAID' && order.supplierPurchase) {
+    } else if (order.status === 'PAID' && order.supplierPurchase &&
+        !((order.productSnapshotJson as { requireDeliveryAnswer?: boolean }).requireDeliveryAnswer && !order.deliveryAnswer)) {
       // Local orders deliver immediately with the unified payment-success message.
       text = `✅ Đã nhận thanh toán đơn ${code}. Hệ thống đang lấy hàng và sẽ gửi ngay cho bạn.`;
     } else return;

@@ -9,7 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
-  AccountStatus,
+  AccountStatus, RestockSubStatus,
   OrderSource,
   Order,
   OrderStatus,
@@ -20,8 +20,8 @@ import {
   StockMode,
 } from '@prisma/client';
 import { randomBytes } from 'crypto';
-import { AdminOrderStatus, readProductSettings } from '@bot/shared';
-import { orderStatusFilter } from './admin-status';
+import { AdminOrderStatus, readProductSettings, salePrice, saleTerms } from '@bot/shared';
+import { OrderFilters, salesFilter } from './admin-status';
 import { queueShopNotice } from '../telegram/shop-notices';
 import { queuePaymentMessageCleanup } from '../telegram/payment-message';
 import { reserveMomoOffset } from '../payments/momo-amount';
@@ -34,6 +34,24 @@ import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { isNastele, SupplierApi } from '../suppliers/supplier-api';
 import { DELIVER_SUPPLIER_ORDER, SUPPLIER_PURCHASE, supplierDeliveryPayload } from '../suppliers/supplier-fulfillment';
+
+type SaleSnapshot = { testOnly?: boolean; requireDeliveryAnswer?: boolean; deliveryPrompt?: string };
+function waitingForAnswer(order: Pick<Order, 'productSnapshotJson' | 'deliveryAnswer'>) {
+  return !!(order.productSnapshotJson as SaleSnapshot).requireDeliveryAnswer && !order.deliveryAnswer;
+}
+
+function checkoutPrice(product: { priceVnd: bigint; settingsJson: Prisma.JsonValue; stockMode: StockMode; supplierMaxCostVnd: bigint | null }, groupId: bigint | null, quantity: number, quoted?: bigint) {
+  const terms = saleTerms(product, groupId);
+  if (quantity < terms.minQuantity) throw new BadRequestException('Số lượng mua tối thiểu là ' + terms.minQuantity);
+  const price = salePrice(terms, quantity);
+  if (product.stockMode === StockMode.SUPPLIER_API && product.supplierMaxCostVnd && price < product.supplierMaxCostVnd) {
+    throw new ConflictException('Ưu đãi chưa phù hợp với giá vốn của sản phẩm. Vui lòng liên hệ shop.');
+  }
+  if (quoted !== undefined && price !== quoted) {
+    throw new ConflictException('Giá đã thay đổi. Vui lòng mở lại sản phẩm để xác nhận giá mới.');
+  }
+  return price;
+}
 
 const supplierDetails = {
   status: true, requestedAt: true, upstreamOrderId: true, costVnd: true, expiresAt: true, issue: true, sku: true,
@@ -58,16 +76,36 @@ export class OrdersService {
   }
 
   async submitDeliveryAnswer(botId: bigint, botUserId: bigint, orderCode: string, answer: string) {
+    answer = answer.trim();
+    if (!answer || answer.length > 1000) return false;
     return this.prisma.$transaction(async tx => {
-      const order = await tx.order.findFirst({ where: { botId, botUserId, orderCode } });
+      const [locked] = await tx.$queryRaw<{ id: bigint }[]>`
+        SELECT id FROM orders WHERE bot_id = ${botId} AND bot_user_id = ${botUserId} AND order_code = ${orderCode} FOR UPDATE
+      `;
+      if (!locked) return false;
+      const order = await tx.order.findUnique({ where: { id: locked.id }, include: { supplierPurchase: true } });
       if (!order || !(order.productSnapshotJson as { deliveryPrompt?: string }).deliveryPrompt) return false;
       const result = await tx.order.updateMany({ where: {
         id: order.id, deliveryAnswer: null, status: { in: ['PENDING_PAYMENT', 'PAID', 'DELIVERED'] },
       }, data: { deliveryAnswer: answer } });
       if (!result.count) return false;
+      if (order.status === 'PAID' && waitingForAnswer(order)) {
+        await this.queueFulfillment(tx, { ...order, deliveryAnswer: answer }, !!order.supplierPurchase);
+      }
       await queueShopNotice(tx, botId, 'forms', 'Khách đã gửi thông tin nhận hàng cho đơn ' + orderCode + '. Xem nội dung trong chi tiết đơn hàng.');
       return true;
     });
+  }
+
+  private async queueFulfillment(tx: Prisma.TransactionClient, order: Order, supplier: boolean) {
+    const orderId = String(order.id);
+    const botUserId = String(order.botUserId);
+    const waiting = waitingForAnswer(order);
+    await tx.jobOutbox.create({ data: {
+      botId: order.botId, lane: OutboxLane.TRANSACTIONAL,
+      jobType: waiting ? 'DELIVERY_FORM' : supplier ? SUPPLIER_PURCHASE : 'DELIVER_ORDER',
+      payloadJson: !waiting && supplier ? { orderId } : { orderId, orderCode: order.orderCode, botUserId },
+    } });
   }
 
   private generateOrderCode(botId: bigint): string {
@@ -75,10 +113,8 @@ export class OrdersService {
     return `NT${botId}${rand}`;
   }
 
-  async list(actorId: bigint, params: {
+  async list(actorId: bigint, params: OrderFilters & {
     botId: bigint;
-    status?: string;
-    search?: string;
     page?: number;
     pageSize?: number;
   }) {
@@ -88,27 +124,7 @@ export class OrdersService {
 
     const where: Prisma.OrderWhereInput = {
       botId: params.botId,
-      AND: orderStatusFilter(params.status),
-      ...(params.search
-        ? {
-            OR: [
-              {
-                orderCode: {
-                  contains: params.search.trim(),
-                  mode: 'insensitive',
-                },
-              },
-              {
-                botUser: {
-                  username: {
-                    contains: params.search.trim(),
-                    mode: 'insensitive',
-                  },
-                },
-              },
-            ],
-          }
-        : {}),
+      ...salesFilter(params),
     };
 
     const [total, items] = await Promise.all([
@@ -181,11 +197,13 @@ export class OrdersService {
   }, partialVnd: bigint): Promise<OrderStatus[]> {
     if (partialVnd > 0n) return partialVnd < order.totalVnd ? ['REFUNDED'] : [];
     if (order.status === 'PENDING_PAYMENT') {
+      if ((order.productSnapshotJson as SaleSnapshot).testOnly) return ['CANCELLED'];
       return order.paymentChannelId || binanceInvoice(order) ? ['CANCELLED'] : ['PAID', 'CANCELLED'];
     }
     if (!order.paidAt || order.totalVnd <= 0n) return [];
     if (order.status !== 'DELIVERED' && order.status !== 'PAID' && order.status !== 'EXCEPTION') return [];
     const purchase = order.supplierPurchase;
+    if (waitingForAnswer(order)) return ['REFUNDED'];
     if (purchase?.status === 'QUEUED') return [];
     const active = await db.jobOutbox.findFirst({
       where: {
@@ -220,6 +238,9 @@ export class OrdersService {
       }
       if (order.status === 'PENDING_PAYMENT' && binanceInvoice(order) && ['PAID', 'DELIVERED'].includes(input.status)) {
         throw new ConflictException('Cần đối soát mã giao dịch Binance trước khi xác nhận.');
+      }
+      if ((order.productSnapshotJson as SaleSnapshot).testOnly && input.status !== order.status) {
+        throw new ConflictException('Đơn thử chỉ dùng để kiểm tra giữ kho.');
       }
       const adminStatus = input.status === order.status ? null : input.status;
       await tx.order.update({ where: { id: orderId }, data: { adminStatus } });
@@ -351,7 +372,7 @@ export class OrdersService {
       canEditStatus, binanceReceipt: receipt?.transaction.providerTxId ?? null,
       statusOptions: await this.statusOptions(this.prisma, order, partialVnd),
       partialRefundVnd: partialVnd > 0n ? String(partialVnd) : null,
-      canRetryDelivery: order.status === OrderStatus.PAID && hasAllocatedGoods && !hasActiveDelivery,
+      canRetryDelivery: order.status === OrderStatus.PAID && !waitingForAnswer(order) && hasAllocatedGoods && !hasActiveDelivery,
       supplierPurchase: purchase && {
         ...purchase, needsReconciliation: Boolean(purchase.requestedAt && !purchase.upstreamOrderId && isNastele(purchase.supplier.endpoint)),
       },
@@ -370,6 +391,65 @@ export class OrdersService {
         soldAt: a.soldAt,
       })),
     };
+  }
+
+  async preorder(botId: bigint, botUserId: bigint, productId: bigint, quantity: number) {
+    return this.prisma.$transaction(async tx => {
+      const where = { botId, botUserId, productId };
+      if (quantity === 0) {
+        await tx.restockSubscription.updateMany({
+          where: { ...where, preorderQuantity: { not: null } },
+          data: { status: 'CANCELLED', preorderQuantity: null, notifiedAt: null },
+        });
+        return { quantity: 0 };
+      }
+      await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} AND bot_id = ${botId} FOR UPDATE`;
+      const product = await tx.product.findFirst({ where: {
+        botId, id: productId, isActive: true, isArchived: false, stockMode: 'ACCOUNT_POOL', priceVnd: { gt: 0 },
+        bot: { isActive: true, botUsers: { some: { id: botUserId, adminBlocked: false, isBlocked: false } } },
+        OR: [{ categoryId: null }, { category: { isActive: true } }],
+      } });
+      const s = readProductSettings(product?.settingsJson);
+      if (!product || !s.preorder) throw new ConflictException('Sản phẩm không nhận đặt trước.');
+      if (product.availableCount >= s.minQuantity) throw new ConflictException('Hàng đã về. Hãy mở lại sản phẩm để mua.');
+      if (!Number.isSafeInteger(quantity) || quantity < s.minQuantity || quantity > product.maxQuantityPerOrder) {
+        throw new BadRequestException(`Vui lòng đặt từ ${s.minQuantity} đến ${product.maxQuantityPerOrder} sản phẩm.`);
+      }
+      const data = { preorderQuantity: quantity, status: RestockSubStatus.WAITING, notifiedAt: null };
+      await tx.restockSubscription.upsert({
+        where: { productId_botUserId: { productId, botUserId } }, update: data, create: { ...where, ...data },
+      });
+      return { quantity };
+    });
+  }
+
+  // Includes stock released by cancellation or expiry, even without a broadcast.
+  @Cron(CronExpression.EVERY_MINUTE)
+  async notifyPreorders() {
+    return this.prisma.$transaction(async tx => {
+      const ready = await tx.$queryRaw<{ id: bigint; botId: bigint; botUserId: bigint; productId: bigint; quantity: number }[]>`
+        SELECT s.id, s.bot_id AS "botId", s.bot_user_id AS "botUserId", s.product_id AS "productId", s.preorder_quantity AS quantity
+        FROM restock_subscriptions s
+        JOIN products p ON p.id = s.product_id AND p.bot_id = s.bot_id
+        JOIN bots b ON b.id = s.bot_id AND b.is_active
+        JOIN bot_users u ON u.id = s.bot_user_id AND u.bot_id = s.bot_id
+        LEFT JOIN categories c ON c.id = p.category_id
+        WHERE s.status = 'WAITING' AND s.preorder_quantity BETWEEN 1 AND LEAST(p.available_count, p.max_quantity_per_order)
+          AND p.stock_mode = 'ACCOUNT_POOL' AND p.is_active AND NOT p.is_archived AND p.price_vnd > 0
+          AND s.preorder_quantity >= COALESCE((p.settings_json->>'minQuantity')::int, 1)
+          AND p.settings_json->>'preorder' = 'true' AND (p.category_id IS NULL OR c.is_active)
+          AND NOT u.admin_blocked AND NOT u.is_blocked
+        ORDER BY s.id LIMIT 100 FOR UPDATE OF s SKIP LOCKED
+      `;
+      if (!ready.length) return 0;
+      const now = new Date();
+      await tx.restockSubscription.updateMany({ where: { id: { in: ready.map(r => r.id) } }, data: { status: 'NOTIFIED', notifiedAt: now } });
+      await tx.jobOutbox.createMany({ data: ready.map(r => ({
+        botId: r.botId, jobType: 'PREORDER_READY',
+        payloadJson: { botUserId: String(r.botUserId), subscriptionId: String(r.id), notifiedAt: now.toISOString() },
+      })) });
+      return ready.length;
+    });
   }
 
   async availableFromSupplier(product: {
@@ -395,6 +475,7 @@ export class OrdersService {
     botUserId: bigint;
     productId: bigint;
     quantity: number;
+    quotedUnitPriceVnd?: bigint;
     paymentMethod?: PaymentMethod;
     paymentChannelId?: bigint;
     qrMethod?: QrMethod;
@@ -402,12 +483,15 @@ export class OrdersService {
     source?: OrderSource;
     idempotencyKey?: string;
   }, adminId?: bigint) {
-    if (adminId !== undefined) await assertBotAccess(this.prisma, adminId, params.botId, accountingRoles);
+    if (adminId !== undefined) {
+      await assertBotAccess(this.prisma, adminId, params.botId, accountingRoles);
+      if (params.idempotencyKey) params = { ...params, idempotencyKey: 'test:' + params.idempotencyKey };
+    }
     const buyer = await this.prisma.botUser.findUnique({
       where: { id_botId: { id: params.botUserId, botId: params.botId } }, select: { id: true },
     });
     if (!buyer) throw new NotFoundException('Không tìm thấy khách hàng của bot này');
-    const quantity = Math.trunc(params.quantity);
+    const quantity = params.quantity;
     if (!Number.isSafeInteger(quantity) || quantity < 1) {
       throw new BadRequestException('Số lượng mua phải tối thiểu là 1');
     }
@@ -479,8 +563,8 @@ export class OrdersService {
           paymentChannel = channel;
         }
       }
-      const [activeBuyer] = await tx.$queryRaw<{ id: bigint }[]>`
-        SELECT id FROM bot_users WHERE id = ${params.botUserId} AND bot_id = ${params.botId}
+      const [activeBuyer] = await tx.$queryRaw<{ id: bigint; groupId: bigint | null }[]>`
+        SELECT id, group_id AS "groupId" FROM bot_users WHERE id = ${params.botUserId} AND bot_id = ${params.botId}
           AND NOT admin_blocked FOR UPDATE
       `;
       if (!activeBuyer) throw new ConflictException('Tài khoản hiện không thể đặt hàng. Vui lòng liên hệ hỗ trợ.');
@@ -511,7 +595,8 @@ export class OrdersService {
         );
       }
 
-      const unitPriceVnd = product.priceVnd;
+      const unitPriceVnd = checkoutPrice(product, activeBuyer.groupId, quantity, params.quotedUnitPriceVnd);
+      const settings = readProductSettings(product.settingsJson);
       const subtotal = unitPriceVnd * BigInt(quantity);
       if (onlineCheckout && (subtotal <= 0n ||
         (product.stockMode === StockMode.INFINITE && !product.infiniteContentEncrypted))) {
@@ -534,6 +619,14 @@ export class OrdersService {
         : this.generateOrderCode(params.botId);
       const reservedUntil = new Date(Date.now() + (checkoutSettings?.invoiceMinutes ?? this.reserveMinutes) * 60_000);
       const reserveStock = checkoutSettings?.reserveStock ?? true;
+      if (onlineCheckout && reserveStock && product.stockMode === StockMode.ACCOUNT_POOL) {
+        // Buyer row is locked and retries have already returned their original invoice.
+        const held = await tx.order.count({ where: {
+          botId: params.botId, botUserId: params.botUserId, status: 'PENDING_PAYMENT',
+          reservedUntil: { gt: new Date() }, accounts: { some: { status: 'RESERVED' } },
+        } });
+        if (held >= 5) throw new ConflictException('Bạn đang giữ kho cho 5 đơn. Vui lòng thanh toán hoặc huỷ bớt đơn.');
+      }
       if (!reserveStock && product.stockMode === StockMode.ACCOUNT_POOL && product.availableCount < quantity) {
         throw new ConflictException('Số lượng muốn mua vượt quá tồn kho hiện tại.');
       }
@@ -562,8 +655,12 @@ export class OrdersService {
             ? { create: { encrypted: product.infiniteContentEncrypted } } : undefined,
           productSnapshotJson: {
             name: product.name,
-            deliveryPrompt: readProductSettings(product.settingsJson).deliveryPrompt,
-            priceVnd: Number(product.priceVnd),
+            ...(adminId !== undefined ? { testOnly: true } : {}),
+            deliveryPrompt: settings.deliveryPrompt.trim(),
+            requireDeliveryAnswer: !!settings.deliveryPrompt.trim(),
+            customerNote: settings.customerNote.trim(),
+            basePriceVnd: Number(product.priceVnd),
+            priceVnd: Number(unitPriceVnd),
             stockMode: product.stockMode,
             warrantyCode: product.warrantyCode,
             warrantyHours: product.warrantyHours,
@@ -637,7 +734,7 @@ export class OrdersService {
     source?: OrderSource;
     idempotencyKey?: string;
   }) {
-    const quantity = Math.trunc(params.quantity);
+    const quantity = params.quantity;
     if (!Number.isSafeInteger(quantity) || quantity < 1) {
       throw new BadRequestException('Số lượng mua phải tối thiểu là 1');
     }
@@ -663,8 +760,8 @@ export class OrdersService {
         throw new ConflictException('Thanh toán bằng số dư hiện đang tạm dừng.');
       }
 
-      const [buyer] = await tx.$queryRaw<{ id: bigint; pointsBalance: bigint }[]>`
-        SELECT id, points_balance AS "pointsBalance" FROM bot_users
+      const [buyer] = await tx.$queryRaw<{ id: bigint; pointsBalance: bigint; groupId: bigint | null }[]>`
+        SELECT id, points_balance AS "pointsBalance", group_id AS "groupId" FROM bot_users
         WHERE id = ${params.botUserId} AND bot_id = ${params.botId} AND NOT admin_blocked FOR UPDATE
       `;
       if (!buyer) throw new ConflictException('Tài khoản hiện không thể đặt hàng. Vui lòng liên hệ hỗ trợ.');
@@ -690,8 +787,9 @@ export class OrdersService {
         throw new BadRequestException(`Số lượng tối đa mỗi đơn là ${product.maxQuantityPerOrder}`);
       }
 
-      const unitPriceVnd = product.priceVnd;
-      if (unitPriceVnd !== params.quotedUnitPriceVnd || unitPriceVnd <= 0n) {
+      const settings = readProductSettings(product.settingsJson);
+      const unitPriceVnd = checkoutPrice(product, buyer.groupId, quantity, params.quotedUnitPriceVnd);
+      if (unitPriceVnd <= 0n) {
         throw new ConflictException('Giá đã thay đổi. Vui lòng mở lại sản phẩm để xác nhận giá mới.');
       }
       const totalVnd = unitPriceVnd * BigInt(quantity);
@@ -714,8 +812,11 @@ export class OrdersService {
             ? { create: { encrypted: product.infiniteContentEncrypted } } : undefined,
           productSnapshotJson: {
             name: product.name,
-            deliveryPrompt: readProductSettings(product.settingsJson).deliveryPrompt,
-            priceVnd: Number(product.priceVnd),
+            deliveryPrompt: settings.deliveryPrompt.trim(),
+            requireDeliveryAnswer: !!settings.deliveryPrompt.trim(),
+            customerNote: settings.customerNote.trim(),
+            basePriceVnd: Number(product.priceVnd),
+            priceVnd: Number(unitPriceVnd),
             stockMode: product.stockMode,
             warrantyCode: product.warrantyCode,
             warrantyHours: product.warrantyHours,
@@ -762,17 +863,7 @@ export class OrdersService {
         select: { pointsBalance: true },
       });
 
-      const isSupplier = product.stockMode === StockMode.SUPPLIER_API;
-      await tx.jobOutbox.create({
-        data: {
-          botId: params.botId,
-          lane: OutboxLane.TRANSACTIONAL,
-          jobType: isSupplier ? SUPPLIER_PURCHASE : 'DELIVER_ORDER',
-          payloadJson: isSupplier
-            ? { orderId: String(order.id) }
-            : { orderId: String(order.id), orderCode: order.orderCode, botUserId: String(order.botUserId) },
-        },
-      });
+      await this.queueFulfillment(tx, order, product.stockMode === StockMode.SUPPLIER_API);
 
       return { order, remainingBalance: updatedUser.pointsBalance };
     });
@@ -843,6 +934,7 @@ export class OrdersService {
       const order = await this.lockOrderForPayment(tx, orderId);
       if (!order) throw new NotFoundException('Không tìm thấy đơn hàng');
       await assertBotAccess(tx, actorId, order.botId, accountingRoles);
+      if ((order.productSnapshotJson as SaleSnapshot).testOnly) throw new ConflictException('Đơn thử không thể thu tiền hoặc giao hàng.');
       if (order.paymentChannelId) throw new BadRequestException('Hãy đối soát giao dịch của đơn VietQR trong mục Thanh toán nội địa.');
       if (order.paymentMethod === 'BINANCE_USDT' || binanceInvoice(order)) {
         throw new BadRequestException('Hãy đối soát mã giao dịch trong chi tiết đơn Binance.');
@@ -870,6 +962,7 @@ export class OrdersService {
     order: NonNullable<Awaited<ReturnType<OrdersService['lockOrderForPayment']>>>,
     note?: string,
   ) {
+    if ((order.productSnapshotJson as SaleSnapshot).testOnly) throw new ConflictException('Đơn thử không thể giao hàng.');
     const now = new Date();
     const orderId = order.id;
     const snapshot = order.productSnapshotJson as { stockMode?: StockMode; checkout?: { reserveStock: boolean } };
@@ -921,17 +1014,7 @@ export class OrdersService {
     });
     // Queued before delivery so the buyer sees the payment receipt before the goods.
     await queuePaymentMessageCleanup(tx, order);
-    const payload = { orderId: String(orderId) };
-    await tx.jobOutbox.create({
-      data: {
-        botId: order.botId,
-        lane: OutboxLane.TRANSACTIONAL,
-        jobType: order.supplierPurchase ? SUPPLIER_PURCHASE : 'DELIVER_ORDER',
-        payloadJson: order.supplierPurchase ? payload : {
-          ...payload, orderCode: order.orderCode, botUserId: String(order.botUserId),
-        },
-      },
-    });
+    await this.queueFulfillment(tx, updatedOrder, !!order.supplierPurchase);
     return { order: updatedOrder, deliveredCount, ...(order.supplierPurchase ? { supplierQueued: true } : {}) };
   }
 
@@ -960,6 +1043,7 @@ export class OrdersService {
       if (order.status !== OrderStatus.PAID) {
         throw new ConflictException('Chỉ có thể gửi lại hàng cho đơn đã thanh toán nhưng chưa giao xong.');
       }
+      if (waitingForAnswer(order)) throw new ConflictException('Đang chờ khách gửi thông tin nhận hàng.');
       const deliveryTypes = [DELIVER_SUPPLIER_ORDER, 'DELIVER_ORDER'];
       const activeJob = await tx.jobOutbox.findFirst({
         where: {
@@ -1105,7 +1189,7 @@ export class OrdersService {
   /**
    * Cancels a PENDING_PAYMENT order and releases all RESERVED accounts back to AVAILABLE.
    */
-  async cancelOrder(orderId: bigint, actorId?: bigint) {
+  async cancelOrder(orderId: bigint, actorId?: bigint, fromWeb = false) {
     return this.prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRaw<{ id: bigint }[]>(Prisma.sql`
         SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE
@@ -1141,6 +1225,7 @@ export class OrdersService {
         data: { status: OrderStatus.CANCELLED, adminStatus: null, reservedUntil: null, paymentMessageId: null },
       });
 
+      if (fromWeb) await queuePaymentMessageCleanup(tx, order);
       if (actorId) {
         // Buyer-initiated cancels update the Telegram message in place.
         await queuePaymentMessageCleanup(tx, order);

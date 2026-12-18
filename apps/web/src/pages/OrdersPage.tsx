@@ -45,14 +45,16 @@ interface OrderListItem {
   reservedUntil: string | null;
   paidAt: string | null;
   createdAt: string;
-  productSnapshotJson: { name?: string; checkout?: { binance?: UsdtInvoice; qrMethod?: 'BANKING' | 'MOMO'; momoOffsetVnd?: number } };
+  productSnapshotJson: { name?: string; testOnly?: boolean; requireDeliveryAnswer?: boolean; checkout?: { binance?: UsdtInvoice; qrMethod?: 'BANKING' | 'MOMO'; momoOffsetVnd?: number } };
   botUser: { id: number; telegramUserId: string; username: string | null; firstName: string | null };
   product: { id: number; name: string };
   supplierPurchase: SupplierPurchase | null;
   deliveryFailed?: boolean;
+  deliveryAnswer?: string | null;
 }
 
 function invoiceMethod(order: OrderListItem) {
+  if (order.productSnapshotJson?.testOnly) return 'Đơn thử giữ kho';
   const checkout = order.productSnapshotJson?.checkout;
   if (checkout?.binance) return checkout.binance.usdtAmount + ' USDT · ' + (checkout.binance.method ? checkout.binance.network : 'Binance (cũ)');
   if (checkout?.qrMethod === 'MOMO') return `MoMo (+${checkout.momoOffsetVnd}đ)`;
@@ -202,7 +204,9 @@ function OrderStatusEditor({ order }: { order: OrderDetail }) {
           <SelectTrigger id="order-status" className="min-w-0 flex-1"><SelectValue /></SelectTrigger>
           <SelectContent className="z-[110]" onEscapeKeyDown={event => event.stopPropagation()}>
             {!(current in adminOrderStatuses) && <SelectItem disabled value={current}>{ORDER_PILL[current].label}</SelectItem>}
-            {Object.entries(adminOrderStatuses).map(([value, label]) =>
+            {Object.entries(adminOrderStatuses).filter(([value]) =>
+              !order.productSnapshotJson?.testOnly || value === current || order.statusOptions.includes(value as OrderDetail['status'])
+            ).map(([value, label]) =>
               <SelectItem key={value} value={value}>{label}</SelectItem>,
             )}
           </SelectContent>
@@ -228,6 +232,7 @@ function OrderStatusEditor({ order }: { order: OrderDetail }) {
 }
 
 function supplierStatus(order: OrderListItem) {
+  if (order.status === 'PAID' && order.productSnapshotJson?.requireDeliveryAnswer && !order.deliveryAnswer) return 'Chờ thông tin nhận hàng';
   if (!order.supplierPurchase || order.status !== 'PAID') return null;
   switch (order.supplierPurchase.status) {
     case 'QUEUED': return 'Đang lấy hàng API';
@@ -242,6 +247,10 @@ export function OrdersPage() {
   const initialStatus = searchParams.get('status') ?? '';
   const qc = useQueryClient();
 
+  const [page, setPage] = useState(1);
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [method, setMethod] = useState('all');
   const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [search, setSearch] = useState(() => searchParams.get('search') ?? '');
   const [showTestModal, setShowTestModal] = useState(false);
@@ -268,14 +277,15 @@ export function OrdersPage() {
     },
   });
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['orders', botId, statusFilter, search],
-    queryFn: () => {
-      const qs = new URLSearchParams({ bot_id: botId });
-      if (statusFilter) qs.set('status', statusFilter);
-      if (search.trim()) qs.set('search', search.trim());
-      return apiFetch<OrdersResponse>(`/admin/orders?${qs.toString()}`);
-    },
+  const qs = new URLSearchParams({ bot_id: botId });
+  if (statusFilter) qs.set('status', statusFilter);
+  if (search.trim()) qs.set('search', search.trim());
+  if (method !== 'all') qs.set('method', method);
+  if (from) qs.set('from', from);
+  if (to) qs.set('to', to);
+  const { data, isLoading, error: listError } = useQuery({
+    queryKey: ['orders', botId, qs.toString(), page],
+    queryFn: () => apiFetch<OrdersResponse>(`/admin/orders?${qs}&page=${page}`),
     enabled: Boolean(botId),
     refetchInterval: query => query.state.data?.items.some(order =>
       order.status === 'PAID' && order.supplierPurchase?.status !== 'REVIEW' && !order.deliveryFailed
@@ -412,8 +422,6 @@ export function OrdersPage() {
             <Button
               type="button"
               onClick={() => {
-                const qs = new URLSearchParams({ bot_id: botId });
-                if (statusFilter) qs.set('status', statusFilter);
                 apiDownloadCsv(
                   `/admin/exports/orders.csv?${qs.toString()}`,
                   `orders-bot-${botId}.csv`,
@@ -455,7 +463,7 @@ export function OrdersPage() {
         open={showTestModal}
         onClose={() => setShowTestModal(false)}
         title="Tạo đơn test giữ kho"
-        subtitle="Giữ kho tài khoản trong 15 phút (FOR UPDATE SKIP LOCKED) để kiểm tra luồng xác nhận và giao hàng."
+        subtitle="Chỉ kiểm tra giữ và nhả kho. Đơn thử không thể xác nhận thanh toán, giao hàng hay ghi nhận doanh thu."
         icon={<ShoppingBag className="h-4.5 w-4.5" />}
         maxWidthClass="max-w-lg"
         footer={
@@ -543,7 +551,7 @@ export function OrdersPage() {
       <SurfaceCard className="p-3.5 flex flex-wrap items-center gap-2.5">
         <select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
+          onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
           className={SELECT_CLS}
         >
           <option value="">Tất cả trạng thái</option>
@@ -553,17 +561,34 @@ export function OrdersPage() {
           <option value="EXCEPTION">Ngoại lệ</option>
           <option value="EXPIRED">Hết hạn</option>
         </select>
+        <Select value={method} onValueChange={value => { setMethod(value); setPage(1); }}>
+          <SelectTrigger aria-label="Phương thức thanh toán" className="min-w-40"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Mọi phương thức</SelectItem>
+            <SelectItem value="BANK_TRANSFER">Ngân hàng / MoMo</SelectItem>
+            <SelectItem value="POINTS">Số dư</SelectItem>
+            <SelectItem value="BINANCE_USDT">Binance / USDT</SelectItem>
+            <SelectItem value="MANUAL_DEV">Thủ công / thử</SelectItem>
+          </SelectContent>
+        </Select>
+        <label className="flex items-center gap-2 text-xs">Từ
+          <Input type="date" value={from} max={to || undefined} onChange={e => { setFrom(e.target.value); setPage(1); }} />
+        </label>
+        <label className="flex items-center gap-2 text-xs">Đến
+          <Input type="date" value={to} min={from || undefined} onChange={e => { setTo(e.target.value); setPage(1); }} />
+        </label>
         <div className="relative flex-1 min-w-[220px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9aa39f]" />
           <input
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Tìm theo mã đơn (NT...) hoặc username..."
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+            placeholder="Tìm theo mã đơn, sản phẩm hoặc username..."
             className={`${INPUT_CLS} h-8.5 pl-8.5`}
           />
         </div>
       </SurfaceCard>
 
+      {listError && <p role="alert" className="text-sm text-destructive">{listError.message}</p>}
       <SurfaceCard className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left">
@@ -616,7 +641,7 @@ export function OrdersPage() {
                       </td>
                       <td className="px-4 py-3 text-right text-[13px] font-bold text-[#1c2220] dark:text-white whitespace-nowrap">
                         {formatVnd(o.totalVnd)}
-                        {o.paymentChannelId && <div className="mt-1 text-xs font-normal text-muted-foreground">{invoiceMethod(o)}</div>}
+                        {(o.paymentChannelId || o.productSnapshotJson?.testOnly) && <div className="mt-1 text-xs font-normal text-muted-foreground">{invoiceMethod(o)}</div>}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <span
@@ -647,7 +672,7 @@ export function OrdersPage() {
                         </Button>
                         {o.status === 'PENDING_PAYMENT' && (
                           <>
-                            {!o.paymentChannelId && !o.productSnapshotJson?.checkout?.binance && <Button size="toolbar" variant="toolbarPrimary"
+                            {!o.productSnapshotJson?.testOnly && !o.paymentChannelId && !o.productSnapshotJson?.checkout?.binance && <Button size="toolbar" variant="toolbarPrimary"
                               onClick={() => confirmMutation.mutate(o.id)}
                             >
                               <CheckCircle2 className="h-3 w-3" />
@@ -670,6 +695,12 @@ export function OrdersPage() {
           </table>
         </div>
       </SurfaceCard>
+
+      {data && (page > 1 || data.pagination.totalPages > 1) && <div className="flex items-center justify-end gap-3 text-sm">
+        <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Trang trước</Button>
+        <span>Trang {page} / {Math.max(1, data.pagination.totalPages)} · {data.pagination.total} đơn</span>
+        <Button variant="outline" size="sm" disabled={page >= data.pagination.totalPages} onClick={() => setPage(page + 1)}>Trang sau</Button>
+      </div>}
 
       {/* Order Detail Animated Modal */}
       <Modal
@@ -703,6 +734,8 @@ export function OrdersPage() {
           </div>
         ) : (
           <div className="space-y-4">
+            {orderDetail.productSnapshotJson?.requireDeliveryAnswer && !orderDetail.deliveryAnswer && orderDetail.status === 'PAID' &&
+              <p className="text-sm font-medium">Đã nhận tiền, đang chờ khách gửi thông tin nhận hàng.</p>}
             {orderDetail.deliveryAnswer && <section><h3 className="text-sm font-semibold">Thông tin nhận hàng</h3><p className="mt-1 whitespace-pre-wrap break-words text-sm">{orderDetail.deliveryAnswer}</p></section>}
             {orderDetail.paymentChannelId && orderDetail.paidAt && orderDetail.status === 'EXCEPTION' && (
               <section className="space-y-2 rounded-md border border-border p-3 text-sm">

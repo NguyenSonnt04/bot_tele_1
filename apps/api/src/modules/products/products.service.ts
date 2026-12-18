@@ -109,6 +109,14 @@ export class ProductsService {
     }
   }
 
+  private validateSupplierPrices(maxCost: bigint | null, settings: ProductSettings) {
+    if (!maxCost) return;
+    const offers = [...settings.groupPrices, ...settings.wholesale, ...(settings.flash ? [settings.flash] : [])];
+    if (offers.some(offer => BigInt(offer.price.vnd) < maxCost)) {
+      throw new BadRequestException('Giá nhóm, giá sỉ và Flash sale không được thấp hơn giá vốn tối đa của nguồn hàng.');
+    }
+  }
+
   private async supplierMapping(mode: StockMode, botId: bigint, priceVnd: bigint, maxQuantity: number, input: {
     id: bigint | null; sku: string | null; minMinutes?: number; maxCost: bigint | null;
   }) {
@@ -187,6 +195,7 @@ export class ProductsService {
       minMinutes: dto.supplierMinMinutes,
       maxCost: dto.supplierMaxCostVnd ? BigInt(dto.supplierMaxCostVnd) : null,
     });
+    this.validateSupplierPrices(mapping.supplierMaxCostVnd, readProductSettings(dto.settingsJson));
     const infiniteContentEncrypted =
       stockMode === StockMode.INFINITE && dto.infiniteContent?.trim()
         ? this.crypto.encrypt(dto.infiniteContent.trim())
@@ -277,6 +286,7 @@ export class ProductsService {
         maxCost: dto.supplierMaxCostVnd === undefined ? existing.supplierMaxCostVnd : dto.supplierMaxCostVnd ? BigInt(dto.supplierMaxCostVnd) : null,
       });
 
+    this.validateSupplierPrices(mapping.supplierMaxCostVnd, readProductSettings(dto.settingsJson ?? existing.settingsJson));
     const updateData: Prisma.ProductUncheckedUpdateInput = {
         ...(dto.categoryId !== undefined
           ? { categoryId: dto.categoryId === null ? null : BigInt(dto.categoryId) }

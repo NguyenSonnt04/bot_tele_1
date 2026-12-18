@@ -214,7 +214,7 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                   })}
                 </div>
               </details>
-              <Toggle label="Flash sale" note="So sánh với giá gốc và giá theo nhóm để chọn mức thấp nhất." checked={flash} onChange={setFlash} />
+              <Toggle label="Flash sale" note="Áp dụng giá thấp nhất trong các mức giá gốc, giá nhóm, Flash sale và giá sỉ đủ điều kiện." checked={flash} onChange={setFlash} />
               {flash && <div className={grid}><Field label="Bắt đầu" name="start" type="datetime-local" required defaultValue={localTime(s.flash?.start)} />
                 <Field label="Kết thúc" name="end" type="datetime-local" required defaultValue={localTime(s.flash?.end)} />
                 <Field label="Giá Flash sale (VNĐ)" name="sale" type="number" min="1" required defaultValue={s.flash?.price.vnd} />
@@ -336,9 +336,9 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 {suppliers.isError && <Button type="button" size="toolbar" variant="toolbarSecondary" onClick={() => suppliers.refetch()}>Tải lại shop nguồn</Button>}
                 {suppliers.data?.length === 0 && <p className={hint}>Thêm kết nối trong Bán hàng → Nguồn hàng API trước khi lưu.</p>}
               </>}
-              <Toggle label="Yêu cầu khách nhập thông tin" note="Mỗi dòng là một bước khách cần điền sau khi thanh toán." checked={needsInfo} onChange={setNeedsInfo} />
+              <Toggle label="Yêu cầu khách nhập thông tin" note="Khách gửi một câu trả lời cho các mục bên dưới. Bot chờ đủ tiền và câu trả lời trước khi giao." checked={needsInfo} onChange={setNeedsInfo} />
               {needsInfo && <Textarea className="min-w-0 text-xs md:text-xs" name="prompt" aria-label="Các bước nhập thông tin" required maxLength={2000} placeholder="Ví dụ: Nhập email nhận hàng" defaultValue={s.deliveryPrompt} />}
-              {stock === 'ACCOUNT_POOL' && <Toggle label="Đặt hàng trước" note="Cho phép đặt khi hết hàng và nhận tài khoản sau khi nhập kho." checked={flags.preorder} onChange={flag('preorder')} />}
+              {stock === 'ACCOUNT_POOL' && <Toggle label="Đặt hàng trước" note="Lưu số lượng khách muốn mua. Khi đủ hàng, bot mời khách xác nhận giá và thanh toán." checked={flags.preorder} onChange={flag('preorder')} />}
               <div className={grid}><Field label="Mã bảo hành" name="warranty" defaultValue={product ? product.warrantyCode ?? '' : 'BH2D'} />
                 <Field label="Thời hạn bảo hành (giờ)" type="number" min="0" name="hours" defaultValue={product?.warrantyHours ?? 48} /></div>
             </Section>
