@@ -6,6 +6,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { internalAdminUsername } from '../../common/internal-mode';
 import { getOperationalPlan } from '../../common/plan/plan.service';
+import { isPublishedPassword } from '../../common/admin-security';
 
 @Injectable()
 export class AuthService {
@@ -17,7 +18,7 @@ export class AuthService {
 
   async login(username: string, password: string, ipAddress?: string, userAgent = '') {
     const internalUsername = internalAdminUsername();
-    if (internalUsername && username !== internalUsername) {
+    if (isPublishedPassword(password) || (internalUsername && username !== internalUsername)) {
       throw new UnauthorizedException('Sai tài khoản hoặc mật khẩu');
     }
     const admin = await this.prisma.adminUser.findUnique({
@@ -43,8 +44,15 @@ export class AuthService {
     });
 
     const { exp } = this.jwtService.decode<{ exp: number }>(accessToken);
-    await this.prisma.adminSession.create({
-      data: { id: sessionId, adminUserId: admin.id, userAgent: userAgent.slice(0, 512), expiresAt: new Date(exp * 1000) },
+    await this.prisma.$transaction(async tx => {
+      // A password reset must invalidate logins already comparing the old hash.
+      const [current] = await tx.$queryRaw<{ passwordHash: string }[]>`
+        SELECT password_hash AS "passwordHash" FROM admin_users WHERE id = ${admin.id} AND is_active FOR SHARE
+      `;
+      if (current?.passwordHash !== admin.passwordHash) throw new UnauthorizedException('Vui lòng đăng nhập lại.');
+      await tx.adminSession.create({
+        data: { id: sessionId, adminUserId: admin.id, userAgent: userAgent.slice(0, 512), expiresAt: new Date(exp * 1000) },
+      });
     });
     await this.audit.log({
       actorId: admin.id,
@@ -110,11 +118,8 @@ export class AuthService {
   }
 
   async logoutAll(adminId: bigint) {
-    await this.prisma.$transaction([
-      this.prisma.adminUser.update({ where: { id: adminId }, data: { legacySessionsDisabled: true } }),
-      this.prisma.adminSession.updateMany({
-        where: { adminUserId: adminId, revokedAt: null }, data: { revokedAt: new Date() },
-      }),
-    ]);
+    await this.prisma.adminSession.updateMany({
+      where: { adminUserId: adminId, revokedAt: null }, data: { revokedAt: new Date() },
+    });
   }
 }

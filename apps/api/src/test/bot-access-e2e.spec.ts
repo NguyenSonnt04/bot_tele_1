@@ -186,7 +186,7 @@ describe('Bot API authorization', () => {
 
   it('scopes customer reads and writes, including role-specific fields and bulk actions', async () => {
     const customer = (id: number) => `admin/users/${id}`;
-    const updates = { pointsBalance: 50, isBlocked: true };
+    const updates = { pointsBalance: 50, expectedBalance: 20, isBlocked: true };
     expect((await request('ownerA', `admin/users?bot_id=${botB}`)).status).toBe(403);
     expect((await request('ownerA', customer(customerB))).status).toBe(403);
     expect((await request('ownerA', customer(customerB), 'PATCH', updates)).status).toBe(403);
@@ -195,13 +195,69 @@ describe('Bot API authorization', () => {
     expect((await request('ownerA', 'admin/users/import-json', 'POST', { botId: botB, users: [{ id: 102 }] })).status).toBe(403);
     expect((await request('ownerA', 'admin/users/demo', 'POST', { botId: botB })).status).toBe(403);
     expect((await request('ownerA', customer(customerA), 'PATCH', updates)).status).toBe(200);
+    expect(await prisma.botUser.findUnique({ where: { id: BigInt(customerA) } }))
+      .toMatchObject({ adminBlocked: true, isBlocked: false });
+    expect(await (await request('ownerA', customer(customerA))).json())
+      .toMatchObject({ isBlocked: true, telegramBlocked: false });
     expect((await request('SUPPORT', customer(customerA), 'PATCH', { isBlocked: false })).status).toBe(200);
     expect((await request('SUPPORT', customer(customerA), 'PATCH', { pointsBalance: 75 })).status).toBe(403);
     expect((await request('ACCOUNTANT', customer(customerA), 'PATCH', updates)).status).toBe(403);
-    expect((await request('ACCOUNTANT', customer(customerA), 'PATCH', { pointsBalance: 75 })).status).toBe(200);
+    expect((await request('ACCOUNTANT', customer(customerA), 'PATCH', { pointsBalance: 75, expectedBalance: 50 })).status).toBe(200);
     expect((await request('INVENTORY', customer(customerA))).status).toBe(403);
     expect(await prisma.botUser.findUnique({ where: { id: BigInt(customerB) } })).toMatchObject({ pointsBalance: 20n, isBlocked: false });
     expect(await prisma.botUser.findUnique({ where: { id: BigInt(customerA) } })).toMatchObject({ pointsBalance: 75n, isBlocked: false });
+  });
+
+  it('rejects stale, malformed and competing wallet edits and audits only committed edits', async () => {
+    const botId = BigInt(botA);
+    const { id } = await prisma.botUser.create({ data: { botId, telegramUserId: 102n, pointsBalance: 100n } });
+    const edit = (body: unknown) => request('ACCOUNTANT', `admin/users/${id}`, 'PATCH', body);
+    for (const pointsBalance of [null, '', -1, 3.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect((await edit({ pointsBalance, expectedBalance: 100 })).status).toBe(400);
+    }
+    expect((await edit({ pointsBalance: 120 })).status).toBe(400);
+    await prisma.botUser.update({ where: { id }, data: { pointsBalance: { increment: 50n } } });
+    expect((await edit({ pointsBalance: 120, expectedBalance: 100 })).status).toBe(409);
+    const results = await Promise.all([120, 130].map(pointsBalance => edit({ pointsBalance, expectedBalance: 150 })));
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    const final = results[0].status === 200 ? 120 : 130;
+    expect((await prisma.botUser.findUniqueOrThrow({ where: { id } })).pointsBalance).toBe(BigInt(final));
+    const logs = await prisma.auditLog.findMany({ where: { botId, action: 'BOT_USER_UPDATE', targetId: String(id) } });
+    expect(logs).toHaveLength(1);
+    expect(logs[0].metadataRedacted).toMatchObject({ pointsBalance: final, expectedBalance: 150 });
+  });
+
+  it('preserves balances, deposit history and orphaned settled transactions on deletion and rematching', async () => {
+    const botId = BigInt(botA);
+    const create = (telegramUserId: bigint, pointsBalance = 0n) =>
+      prisma.botUser.create({ data: { botId, telegramUserId, pointsBalance } });
+    const funded = await create(103n, 1n);
+    const spent = await create(104n);
+    const empty = await create(105n);
+    expect((await request('ownerA', `admin/bots/${botId}`, 'DELETE')).status).toBe(400);
+    const channel = await prisma.paymentChannel.create({ data: {
+      botId, provider: 'BANK', bankBin: '970416', bankCode: 'ACB', accountNumber: '12345678', accountHolder: 'TEST',
+    } });
+    const payment = await prisma.paymentTransaction.create({ data: {
+      botId, channelId: channel.id, provider: 'BANK', providerTxId: prefix,
+      transferContent: 'deposit', occurredAt: new Date(), amountVnd: 100n, rawPayloadJson: {}, matchStatus: 'MATCHED',
+    } });
+    const match = () => request('ownerA', `admin/payments/transactions/${payment.id}/match?bot_id=${botId}`,
+      'POST', { orderCode: 'TEST123', reason: 'Already settled' });
+    expect((await match()).status).toBe(409);
+    await prisma.walletDeposit.create({ data: {
+      channelId: channel.id, botUserId: spent.id, transactionId: payment.id, amountVnd: 100n,
+    } });
+    for (const user of [funded, spent]) {
+      expect((await request('ownerA', `admin/users/${user.id}`, 'DELETE')).status).toBe(400);
+    }
+    const bulk = await request('ownerA', 'admin/users/bulk-delete', 'POST', {
+      botId: botA, ids: [funded, spent, empty].map(u => Number(u.id)),
+    });
+    expect(await bulk.json()).toMatchObject({ deleted: 1, skipped: 2 });
+    expect(await prisma.botUser.findUnique({ where: { id: empty.id } })).toBeNull();
+    expect(await prisma.walletDeposit.findUnique({ where: { transactionId: payment.id } })).toBeTruthy();
+    expect((await match()).status).toBe(409);
   });
 
   it('scopes both exports, dashboard, and audit rows and action filters', async () => {

@@ -10,7 +10,7 @@ import {
   ShoppingBag,
   XCircle,
 } from 'lucide-react';
-import { OrderStatus, formatVnd } from '@bot/shared';
+import { AdminOrderStatus, adminOrderStatuses, OrderStatus, formatVnd } from '@bot/shared';
 import { apiDownloadCsv, apiFetch } from '../lib/api';
 import {
   INPUT_CLS,
@@ -20,11 +20,19 @@ import {
   SELECT_CLS,
   SurfaceCard,
 } from '../components/ui';
+import { Input } from '../components/ui/input';
 import { Button } from '../components/ui/button';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+
+type UsdtInvoice = {
+  method?: 'UID' | 'BSC' | 'TRX' | 'ETH'; usdtAmount: string; usdtRateVnd: number;
+  network: string; payId: string; walletAddress: string;
+};
 
 type SupplierPurchase = { status: 'QUEUED' | 'ACQUIRED' | 'REVIEW'; issue: string | null };
 
 interface OrderListItem {
+  adminStatus: AdminOrderStatus | null;
   id: number;
   orderCode: string;
   quantity: number;
@@ -37,14 +45,27 @@ interface OrderListItem {
   reservedUntil: string | null;
   paidAt: string | null;
   createdAt: string;
-  productSnapshotJson: { name?: string };
+  productSnapshotJson: { name?: string; checkout?: { binance?: UsdtInvoice; qrMethod?: 'BANKING' | 'MOMO'; momoOffsetVnd?: number } };
   botUser: { id: number; telegramUserId: string; username: string | null; firstName: string | null };
   product: { id: number; name: string };
   supplierPurchase: SupplierPurchase | null;
   deliveryFailed?: boolean;
 }
 
+function invoiceMethod(order: OrderListItem) {
+  const checkout = order.productSnapshotJson?.checkout;
+  if (checkout?.binance) return checkout.binance.usdtAmount + ' USDT · ' + (checkout.binance.method ? checkout.binance.network : 'Binance (cũ)');
+  if (checkout?.qrMethod === 'MOMO') return `MoMo (+${checkout.momoOffsetVnd}đ)`;
+  if (checkout?.qrMethod === 'BANKING') return 'Ngân hàng';
+  if (checkout?.momoOffsetVnd) return `VietQR cũ (+${checkout.momoOffsetVnd}đ)`;
+  return order.paymentChannelId ? 'VietQR' : order.paymentMethod;
+}
+
 interface OrderDetail extends OrderListItem {
+  canEditStatus: boolean;
+  binanceReceipt?: string | null;
+  statusOptions: OrderStatus[];
+  partialRefundVnd: string | null;
   deliveryAnswer: string | null;
   warrantyExpiresAt: string | null;
   deliveryJob?: {
@@ -78,17 +99,24 @@ interface OrdersResponse {
   items: OrderListItem[];
 }
 
-const ORDER_PILL: Record<OrderStatus, { label: string; cls: string }> = {
+type DisplayStatus = OrderStatus | AdminOrderStatus;
+const progressColor = 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300';
+const ORDER_PILL: Record<DisplayStatus, { label: string; cls: string }> = {
+  COLLECTING_INFO: { label: adminOrderStatuses.COLLECTING_INFO, cls: progressColor },
+  PROCESSING: { label: adminOrderStatuses.PROCESSING, cls: progressColor },
+  FULFILLING: { label: adminOrderStatuses.FULFILLING, cls: progressColor },
+  PARTIALLY_DELIVERED: { label: adminOrderStatuses.PARTIALLY_DELIVERED, cls: progressColor },
+  CHECKING_PAYMENT: { label: adminOrderStatuses.CHECKING_PAYMENT, cls: progressColor },
   PENDING_PAYMENT: {
     label: 'Chờ thanh toán',
     cls: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
   },
   PAID: {
-    label: 'Đã thanh toán',
+    label: adminOrderStatuses.PAID,
     cls: 'bg-primary-50 text-primary-600 dark:bg-primary-500/15 dark:text-primary-300',
   },
   DELIVERED: {
-    label: 'Đã giao',
+    label: adminOrderStatuses.DELIVERED,
     cls: 'bg-[#e8f7ef] text-[#24945f] dark:bg-emerald-500/15 dark:text-emerald-400',
   },
   EXPIRED: {
@@ -104,10 +132,100 @@ const ORDER_PILL: Record<OrderStatus, { label: string; cls: string }> = {
     cls: 'bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-400',
   },
   REFUNDED: {
-    label: 'Đã hoàn',
+    label: 'Đã hoàn tiền',
     cls: 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400',
   },
 };
+
+function UsdtReceipt({ order, invoice }: { order: OrderDetail; invoice: UsdtInvoice }) {
+  const qc = useQueryClient();
+  const [reference, setReference] = useState('');
+  const uid = invoice.method === 'UID';
+  const confirm = useMutation({
+    mutationFn: () => apiFetch(`/admin/orders/${order.id}/confirm-binance`, {
+      method: 'POST', body: JSON.stringify({ reference: reference.trim() }),
+    }),
+    onSuccess: async () => {
+      await Promise.all(['orders', 'order-detail', 'products', 'dashboard'].map(key => qc.invalidateQueries({ queryKey: [key] })));
+    },
+  });
+  return <div className="space-y-2 rounded-lg border border-border p-3 text-sm">
+    <p className="font-semibold">{invoice.network} · {invoice.usdtAmount} USDT</p>
+    <p className="break-all font-mono text-xs">{invoice.payId || invoice.walletAddress}</p>
+    <p className="text-xs text-muted-foreground">1 USDT = {invoice.usdtRateVnd.toLocaleString('vi-VN')} VND</p>
+    {order.status === 'PENDING_PAYMENT' && order.canEditStatus && <>
+      <p className="text-xs leading-relaxed">Hệ thống luôn kiểm tra khoản thu qua Binance API. Đối chiếu người gửi với khách trước khi giao.</p>
+      <label className="grid gap-1.5 text-xs font-medium">
+        {uid ? 'Mã giao dịch Binance' : 'TxID trên blockchain'}
+        <Input className="font-mono" value={reference} maxLength={100} disabled={confirm.isPending}
+          onChange={e => { setReference(e.target.value); confirm.reset(); }} autoComplete="off" />
+      </label>
+      <Button type="button" disabled={!reference.trim() || confirm.isPending || confirm.isSuccess}
+        onClick={() => confirm.mutate()}>{confirm.isPending ? 'Đang xử lý…' : 'Kiểm tra và giao hàng'}</Button>
+      {confirm.isError && <p role="alert" className="text-xs text-destructive">{confirm.error.message}</p>}
+    </>}
+    {order.binanceReceipt && <p className="break-all text-xs">Giao dịch đã ghi nhận · {order.binanceReceipt}</p>}
+  </div>;
+}
+
+function OrderStatusEditor({ order }: { order: OrderDetail }) {
+  const qc = useQueryClient();
+  const current = order.adminStatus ?? order.status;
+  const [status, setSelected] = useState<DisplayStatus>(current);
+  const displayOnly = !order.statusOptions.some(option => option === status);
+  const recordingRefund = status === 'REFUNDED' && order.status !== 'REFUNDED';
+  const refundBlocked = recordingRefund && displayOnly;
+  const canSave = !refundBlocked && (status !== current || recordingRefund);
+  const save = useMutation({
+    mutationFn: () => {
+      const action = displayOnly ? 'admin-status' : status === 'PAID' ? 'confirm-manual' : status === 'CANCELLED' ? 'cancel' : 'status';
+      return apiFetch(`/admin/orders/${order.id}/${action}`, {
+        method: 'POST',
+        body: displayOnly ? JSON.stringify({ previousStatus: order.status, previousDisplay: current, status })
+          : action === 'status' ? JSON.stringify({
+            previousStatus: order.status, status,
+            expectedRefundVnd: recordingRefund ? order.partialRefundVnd ?? undefined : undefined,
+          }) : undefined,
+      });
+    },
+    onSettled: async () => {
+      await Promise.all(['orders', 'order-detail', 'products', 'dashboard'].map(key =>
+        qc.invalidateQueries({ queryKey: [key] }),
+      ));
+    },
+  });
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor="order-status" className="block text-xs font-medium">Cập nhật trạng thái</label>
+      <div className="flex items-center gap-2">
+        <Select value={status} disabled={save.isPending} onValueChange={value => { setSelected(value as DisplayStatus); save.reset(); }}>
+          <SelectTrigger id="order-status" className="min-w-0 flex-1"><SelectValue /></SelectTrigger>
+          <SelectContent className="z-[110]" onEscapeKeyDown={event => event.stopPropagation()}>
+            {!(current in adminOrderStatuses) && <SelectItem disabled value={current}>{ORDER_PILL[current].label}</SelectItem>}
+            {Object.entries(adminOrderStatuses).map(([value, label]) =>
+              <SelectItem key={value} value={value}>{label}</SelectItem>,
+            )}
+          </SelectContent>
+        </Select>
+        <Button size="sm" disabled={save.isPending || !canSave} onClick={() => save.mutate()}>
+          {save.isPending ? 'Đang lưu…' : recordingRefund ? 'Ghi nhận hoàn tiền' : 'Lưu'}
+        </Button>
+      </div>
+      {order.adminStatus && <p className="text-xs text-muted-foreground">Trạng thái hệ thống: {ORDER_PILL[order.status].label}</p>}
+      {refundBlocked && <p role="alert" className="text-xs text-destructive">
+        Chưa thể ghi nhận hoàn tiền. Hãy đối soát đủ tiền đã nhận và chờ các tác vụ giao hàng, bảo hành kết thúc.
+      </p>}
+      {canSave && <p className="text-xs text-muted-foreground">
+        {displayOnly ? 'Chỉ đổi trạng thái quản trị. Thanh toán, kho và tiến trình giao hàng của bot vẫn giữ nguyên.'
+          : status === 'REFUNDED' ? `Chỉ lưu khi đã hoàn ${formatVnd(BigInt(order.partialRefundVnd ?? order.totalVnd))} cho khách. Hệ thống không tự chuyển tiền hoặc cộng số dư.`
+          : status === 'DELIVERED' ? 'Chỉ lưu khi đã giao hàng thủ công. Bot sẽ không gửi lại hàng.'
+          : status === 'PAID' ? 'Xác nhận đã nhận tiền và bắt đầu giao hàng tự động.'
+          : 'Huỷ đơn sẽ trả hàng đang giữ về kho.'}
+      </p>}
+      {save.isError && <p role="alert" className="text-xs text-destructive">{save.error.message}</p>}
+    </div>
+  );
+}
 
 function supplierStatus(order: OrderListItem) {
   if (!order.supplierPurchase || order.status !== 'PAID') return null;
@@ -139,6 +257,9 @@ export function OrdersPage() {
     enabled: Boolean(detailOrderId),
     refetchInterval: query => {
       const order = query.state.data;
+      if (order?.status === 'DELIVERED' && order.paidAt && order.totalVnd > 0 && !order.statusOptions.includes('REFUNDED')) {
+        return 3000;
+      }
       return order?.status === 'PAID'
         && order.supplierPurchase?.status !== 'REVIEW'
         && order.deliveryJob?.status !== 'FAILED'
@@ -285,7 +406,7 @@ export function OrdersPage() {
     <div className="space-y-5">
       <PageHeader
         title="Đơn hàng"
-        subtitle="Chế độ trước cổng thanh toán: bấm «Xác nhận thu tiền» để test nhả tài khoản tự động."
+        subtitle="Dưới tổng tiền là phương thức tạo QR. Để xác minh tiền đã về, hãy đối chiếu giao dịch trong mục Thanh toán."
         actions={
           <>
             <Button
@@ -426,12 +547,11 @@ export function OrdersPage() {
           className={SELECT_CLS}
         >
           <option value="">Tất cả trạng thái</option>
-          <option value="PENDING_PAYMENT">Chờ thanh toán</option>
-          <option value="PAID">Đã thanh toán</option>
-          <option value="DELIVERED">Đã giao</option>
+          {Object.entries(adminOrderStatuses).map(([value, label]) =>
+            <option key={value} value={value}>{label}</option>,
+          )}
           <option value="EXCEPTION">Ngoại lệ</option>
           <option value="EXPIRED">Hết hạn</option>
-          <option value="CANCELLED">Đã huỷ</option>
         </select>
         <div className="relative flex-1 min-w-[220px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9aa39f]" />
@@ -473,7 +593,7 @@ export function OrdersPage() {
                 </tr>
               ) : (
                 data?.items.map((o) => {
-                  const pill = ORDER_PILL[o.status];
+                  const pill = ORDER_PILL[o.adminStatus ?? o.status];
                   return (
                     <tr
                       key={o.id}
@@ -496,6 +616,7 @@ export function OrdersPage() {
                       </td>
                       <td className="px-4 py-3 text-right text-[13px] font-bold text-[#1c2220] dark:text-white whitespace-nowrap">
                         {formatVnd(o.totalVnd)}
+                        {o.paymentChannelId && <div className="mt-1 text-xs font-normal text-muted-foreground">{invoiceMethod(o)}</div>}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <span
@@ -503,6 +624,9 @@ export function OrdersPage() {
                         >
                           {pill.label}
                         </span>
+                        {o.adminStatus && <div className="mt-1 text-xs text-muted-foreground">
+                          Trạng thái hệ thống: {ORDER_PILL[o.status].label}
+                        </div>}
                         {supplierStatus(o) && <div className={`mt-1 text-xs ${o.supplierPurchase?.status === 'REVIEW' ? 'text-destructive' : 'text-muted-foreground'}`}>
                           {supplierStatus(o)}
                         </div>}
@@ -523,7 +647,7 @@ export function OrdersPage() {
                         </Button>
                         {o.status === 'PENDING_PAYMENT' && (
                           <>
-                            {!o.paymentChannelId && <Button size="toolbar" variant="toolbarPrimary"
+                            {!o.paymentChannelId && !o.productSnapshotJson?.checkout?.binance && <Button size="toolbar" variant="toolbarPrimary"
                               onClick={() => confirmMutation.mutate(o.id)}
                             >
                               <CheckCircle2 className="h-3 w-3" />
@@ -606,9 +730,9 @@ export function OrdersPage() {
                 <div className="text-[10.5px] text-[#8b9490]">Trạng thái</div>
                 <div className="mt-1">
                   <span
-                    className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${ORDER_PILL[orderDetail.status].cls}`}
+                    className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${ORDER_PILL[orderDetail.adminStatus ?? orderDetail.status].cls}`}
                   >
-                    {ORDER_PILL[orderDetail.status].label}
+                    {ORDER_PILL[orderDetail.adminStatus ?? orderDetail.status].label}
                   </span>
                 </div>
               </div>
@@ -627,12 +751,23 @@ export function OrdersPage() {
                 </div>
               </div>
               <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
-                <div className="text-[10.5px] text-[#8b9490]">Phương thức</div>
+                <div className="text-[10.5px] text-[#8b9490]">Phương thức trên đơn</div>
                 <div className="mt-1 font-mono text-xs font-semibold text-[#1c2220] dark:text-white">
-                  {orderDetail.paymentMethod}
+                  {invoiceMethod(orderDetail)}
                 </div>
               </div>
             </div>
+
+            {orderDetail.productSnapshotJson?.checkout?.binance?.method && (
+              <UsdtReceipt key={orderDetail.id} order={orderDetail} invoice={orderDetail.productSnapshotJson.checkout.binance} />
+            )}
+            {orderDetail.status === 'PENDING_PAYMENT' && orderDetail.productSnapshotJson?.checkout?.binance
+              && !orderDetail.productSnapshotJson.checkout.binance.method && (
+              <p className="text-sm text-muted-foreground">Đơn Binance cũ thiếu phương thức nhận. Không thể xác minh qua API. Kiểm tra khoản thu với khách trước khi xử lý.</p>
+            )}
+            {orderDetail.canEditStatus && (
+              <OrderStatusEditor key={`${orderDetail.id}-${orderDetail.status}-${orderDetail.adminStatus}-${orderDetail.partialRefundVnd}`} order={orderDetail} />
+            )}
 
             <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 text-xs space-y-1 dark:border-white/[0.07] dark:bg-white/[0.02]">
               <div className="font-semibold text-[#1c2220] dark:text-white">

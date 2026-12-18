@@ -4,6 +4,14 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
+  build: {
+    rollupOptions: {
+      input: {
+        admin: fileURLToPath(new URL('./index.html', import.meta.url)),
+        support: fileURLToPath(new URL('./support.html', import.meta.url)),
+      },
+    },
+  },
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   plugins: [react(), tailwindcss()],
   server: {

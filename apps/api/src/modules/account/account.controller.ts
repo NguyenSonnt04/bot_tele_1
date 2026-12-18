@@ -119,11 +119,11 @@ export class AccountController {
 
   @Post('password')
   changePassword(
-    @CurrentAdmin() admin: { id: bigint },
+    @CurrentAdmin() admin: { id: bigint; sessionId: string },
     @Body() dto: ChangePasswordDto,
     @Req() req: Request,
   ) {
-    return this.accountService.changePassword(admin.id, dto, req.ip);
+    return this.accountService.changePassword(admin.id, dto, req.ip, admin.sessionId);
   }
 
   @Get('subscription')

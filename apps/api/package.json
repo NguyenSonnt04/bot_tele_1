@@ -12,7 +12,7 @@
     "test:watch": "vitest",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
-    "predb:push": "tsx prisma/prepare-referrals.ts && prisma db execute --schema prisma/schema.prisma --file prisma/prepare-recipient-threads.sql",
+    "predb:push": "tsx prisma/prepare-referrals.ts && prisma db execute --schema prisma/schema.prisma --file prisma/prepare-recipient-threads.sql && prisma db execute --schema prisma/schema.prisma --file prisma/prepare-user-blocks.sql",
     "db:push": "prisma db push",
     "postdb:push": "tsx prisma/prepare-referrals.ts",
     "db:triggers": "tsx prisma/apply-triggers.ts",

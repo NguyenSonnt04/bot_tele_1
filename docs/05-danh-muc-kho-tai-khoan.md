@@ -48,9 +48,23 @@ Màn hình quản lý danh sách SKU theo `bot_id` đang xem, hỗ trợ bộ l�
 | **Giá (`VND`)** | Số nguyên dương VND (ví dụ `2,000đ`, `45,000đ`, `120,000đ`), không dùng số thập phân. Thay đổi giá chỉ áp dụng cho đơn tạo mới |
 | **Kho hàng (`Còn lại / Đã bán`)** | Hiển thị 2 huy hiệu trực quan: huy hiệu xanh lá là số dòng `AVAILABLE` hiện tại, huy hiệu hồng/xám là tổng dòng `SOLD` thương mại của sản phẩm (hoặc ký hiệu `∞` nếu sản phẩm dùng chế độ kho vô hạn) |
 | **Ngôi sao ghim (`★` / `☆`)** | Bấm để bật/tắt ghim sản phẩm ra thẳng màn hình Menu chính của Bot ngay dưới khối Danh mục |
-| **Nút `🔔 Báo hàng về`** | Gửi thông báo sản phẩm đã có hàng lại cho tập khách đăng ký chờ của sản phẩm này. Hệ thống kiểm tra: chỉ cho phép gửi khi sản phẩm đang **Bật** và tồn `Còn lại > 0` (hoặc `∞`), hiện hộp thoại xác nhận số lượng người sẽ nhận trước khi phát lệnh |
+| **Nút `🔔 Thông báo sản phẩm`** | Mở hộp thoại soạn tin và xem trước. Chọn nhắn riêng qua bot, đăng lên kênh hoặc cả hai. Sản phẩm đang bật bán vẫn gửi được khi tồn kho bằng 0. |
 | **Nút `Tài khoản`** | Điều hướng sang `/admin/products/{id}/accounts` để quản lý kho dòng tài khoản của riêng sản phẩm đó |
 | **Nút `Sửa` / `Xoá`** | Cho phép xoá sản phẩm chỉ khi chưa phát sinh đơn hàng và kho trống; nếu đã từng có đơn bán thì chỉ cho phép **Tắt trạng thái** hoặc lưu trữ (soft-archive) để giữ nguyên báo cáo doanh thu cũ |
+
+### Soạn thông báo sản phẩm
+
+Trong danh sách sản phẩm, mở **⚙ → Thông báo sản phẩm**. Chọn một mẫu và kiểm tra bản xem trước.
+
+- **Hàng về** cho phép nhập số lượng hiển thị hoặc để trống để dùng tồn kho hiện tại. Số lượng nhập trong hộp thoại không làm thay đổi kho.
+- **Khuyến mãi** hiển thị giá ưu đãi và giá gốc nếu có giảm giá. Hãy kiểm tra giá bán thực tế trước khi gửi vì thông báo không điều chỉnh giá thanh toán.
+- **Tùy chỉnh** cho phép nhập tiêu đề và nội dung riêng, ví dụ thông tin bảo hành. Nội dung tối đa 2.000 ký tự.
+
+Chủ bot và quản trị viên hệ thống có thể dùng cả ba mẫu và thêm lời nhắn. Nhân viên kho có thể gửi mẫu hàng về với số lượng tự nhập. Chọn **Mua ngay** hoặc **Xem sản phẩm** để mở đúng sản phẩm trong bot. Nếu kho hết hàng, khách có thể đăng ký chờ.
+
+Mỗi lần bấm **Gửi thông báo** tạo một đợt riêng, kể cả khi nội dung giống nhau. Các sản phẩm khác nhau có thể gửi song song và dùng chung giới hạn tốc độ của bot. Các đợt của cùng sản phẩm được gửi lần lượt, bao gồm cả thông báo khi nhập kho. Tin riêng và bài đăng kênh của đợt trước phải xử lý xong thì đợt sau mới bắt đầu. Tin khuyến mãi và tin tùy chỉnh giữ nguyên danh sách người đăng ký chờ hàng.
+
+Mở lại **Thông báo sản phẩm** để xem 5 đợt gần nhất. Mỗi tin riêng và mỗi bài đăng kênh tính là một tin. Hệ thống tự gửi lại tối đa một lần cho nơi nhận gặp lỗi tạm thời, sau khoảng 5 giây hoặc theo thời gian Telegram yêu cầu. Khách đã chặn bot được bỏ qua. Nếu lần gửi lại vẫn lỗi, hệ thống ghi nhận thất bại và tiếp tục xử lý hàng đợi.
 
 ## Quản lý Kho tài khoản (`/admin/products/:id/accounts`)
 
@@ -73,8 +87,9 @@ $$\text{Tổng cộng} = \text{Còn lại} + \text{Đang giữ} + \text{Đã bá
 - **Tùy chọn 1 — «Kiểm tra tài khoản trùng trước khi thêm»**:
   - Khi bật: Hệ thống loại bỏ trước các dòng trùng lặp ngay bên trong chính lô vừa dán, sau đó đối chiếu mã băm `credential_hash` với các tài khoản đã tồn tại trong kho sản phẩm (kể cả tài khoản `Đã bán` hoặc `Đang giữ` để tránh nạp nhầm lại tài khoản cũ đã bán cho khách trước!).
   - Kết quả trả về thông báo rõ: *«Đã thêm thành công X tài khoản, bỏ qua Y dòng trùng và Z dòng rỗng»*.
-- **Tùy chọn 2 — «Gửi thông báo hàng về cho khách khi thêm tài khoản»**:
-  - Khi bật và số tài khoản thêm mới thành công `X > 0` trên một sản phẩm đang bật bán: hệ thống tự động tạo tác vụ hàng đợi gửi thông báo hàng về (kèm tên sản phẩm, giá, số lượng hiện có và nút **Mua ngay** mở thẳng sản phẩm đó trên Bot).
+- **Nhắn riêng qua bot** áp dụng cho cả nhập một tài khoản và nhập hàng loạt. Bật tùy chọn này để gửi tới mọi khách của bot, gồm cả người chưa đăng ký chờ. Hệ thống bỏ qua khách đã chặn bot hoặc bị quản trị viên chặn.
+- **Đăng lên kênh Telegram** lấy mặc định từ **Kênh thông báo → Tự đăng khi nhập hàng**. Có thể bật hoặc tắt riêng khi nhập kho. Mỗi lô chỉ tạo một bài đăng, dù có bao nhiêu khách nhận tin riêng.
+- Khi nhập thành công ít nhất một tài khoản cho sản phẩm đang bán, hệ thống đưa tin vào hàng đợi theo lựa chọn trên. Kết quả nhập cho biết số khách được xếp hàng gửi, trạng thái đăng kênh và lý do bỏ qua nếu có. Việc nhập toàn dòng trùng hoặc rỗng không tạo thông báo.
 
 ### Bảng Danh sách tài khoản và quyền thao tác theo trạng thái
 

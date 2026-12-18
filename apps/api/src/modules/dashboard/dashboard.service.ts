@@ -124,7 +124,7 @@ export class DashboardService {
         FROM orders
         WHERE bot_id = ${botId}
           AND status IN (${OrderStatus.PAID}::"OrderStatus", ${OrderStatus.DELIVERED}::"OrderStatus")
-          AND payment_method IN (${PaymentMethod.BANK_TRANSFER}::"PaymentMethod", ${PaymentMethod.MANUAL_DEV}::"PaymentMethod")
+          AND payment_method IN (${PaymentMethod.BANK_TRANSFER}::"PaymentMethod", ${PaymentMethod.MANUAL_DEV}::"PaymentMethod", ${PaymentMethod.BINANCE_USDT}::"PaymentMethod")
           AND paid_at >= ${utcTimestamp(earliest)} AND paid_at <= ${utcTimestamp(now)}
         GROUP BY 1
       `,

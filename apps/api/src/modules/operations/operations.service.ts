@@ -111,12 +111,12 @@ export class OperationsService {
     await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
     const [allActiveCount, blockedCount, buyersCount, recentJobs] =
       await Promise.all([
-        this.prisma.botUser.count({ where: { botId, isBlocked: false } }),
-        this.prisma.botUser.count({ where: { botId, isBlocked: true } }),
+        this.prisma.botUser.count({ where: { botId, isBlocked: false, adminBlocked: false } }),
+        this.prisma.botUser.count({ where: { botId, OR: [{ isBlocked: true }, { adminBlocked: true }] } }),
         this.prisma.botUser.count({
           where: {
             botId,
-            isBlocked: false,
+            isBlocked: false, adminBlocked: false,
             orders: { some: { botId, status: OrderStatus.DELIVERED } },
           },
         }),
@@ -204,7 +204,7 @@ export class OperationsService {
     const targets = await this.prisma.botUser.findMany({
       where: {
         botId: dto.botId,
-        isBlocked: false,
+        isBlocked: false, adminBlocked: false,
         ...(dto.audience === 'BUYERS_ONLY'
         ? { orders: { some: { botId: dto.botId, status: OrderStatus.DELIVERED } } }
           : {}),

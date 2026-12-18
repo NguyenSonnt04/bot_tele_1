@@ -18,6 +18,7 @@ import {
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { managedStaffWhere } from '../../common/guards/bot-access';
+import { passwordChangeError } from '../../common/admin-security';
 
 export type { BillingCycle, PlanCode };
 
@@ -206,6 +207,7 @@ export class AccountService {
     adminId: bigint,
     dto: { currentPassword: string; newPassword: string },
     ipAddress?: string,
+    sessionId?: string,
   ) {
     const admin = await this.prisma.adminUser.findUnique({
       where: { id: adminId },
@@ -223,9 +225,8 @@ export class AccountService {
     }
 
     const nextPwd = dto.newPassword.trim();
-    if (nextPwd.length < 6) {
-      throw new BadRequestException('Mật khẩu mới tối thiểu 6 ký tự');
-    }
+    const validationError = passwordChangeError(nextPwd);
+    if (validationError) throw new BadRequestException(validationError);
     if (nextPwd === dto.currentPassword) {
       throw new BadRequestException(
         'Mật khẩu mới phải khác với mật khẩu hiện tại',
@@ -233,9 +234,16 @@ export class AccountService {
     }
 
     const passwordHash = await bcrypt.hash(nextPwd, 10);
-    await this.prisma.adminUser.update({
-      where: { id: adminId },
-      data: { passwordHash },
+    await this.prisma.$transaction(async tx => {
+      const updated = await tx.adminUser.updateMany({
+        where: { id: adminId, passwordHash: admin.passwordHash, isActive: true },
+        data: { passwordHash },
+      });
+      if (!updated.count) throw new UnauthorizedException('Vui lòng đăng nhập lại.');
+      await tx.adminSession.updateMany({
+        where: { adminUserId: adminId, revokedAt: null, ...(sessionId ? { id: { not: sessionId } } : {}) },
+        data: { revokedAt: new Date() },
+      });
     });
 
     await this.audit.log({

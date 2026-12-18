@@ -7,6 +7,8 @@
     "apps/*"
   ],
   "scripts": {
+    "admin:reset": "tsx apps/api/prisma/reset-admin.ts",
+    "admin:sync-env": "tsx apps/api/prisma/reset-admin.ts --from-env",
     "dev": "node scripts/dev.mjs",
     "dev:api": "npm --workspace @bot/api run start:dev",
     "dev:web": "npm --workspace @bot/web run dev",

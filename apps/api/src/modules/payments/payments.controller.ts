@@ -2,7 +2,7 @@ import {
   BadRequestException, Body, Controller, Delete, Get, Header, Headers, HttpCode, NotFoundException, Param, Patch, Post, Query,
   RawBodyRequest, Req, UnsupportedMediaTypeException, UseGuards,
 } from '@nestjs/common';
-import { IsBoolean, IsISO8601, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { IsArray, IsBoolean, IsISO8601, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { Request } from 'express';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
@@ -82,11 +82,28 @@ class ShopOrderDto {
 
   @IsInt() @Min(1) @Max(2147483647)
   quantity: number;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(['BANKING', 'MOMO'])
+  qrMethod?: 'BANKING' | 'MOMO';
 }
 
 class OrderAnswerDto {
+  @Matches(/^[A-Z0-9]{3,25}$/)
+  orderCode: string;
+
   @IsString() @Matches(/\S/) @MaxLength(1000)
   answer: string;
+}
+
+class BinanceCredentialsDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @Matches(/^[A-Za-z0-9_-]{16,256}$/)
+  key?: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Matches(/^[A-Za-z0-9_+\/=-]{16,256}$/)
+  secret?: string;
 }
 
 class PaymentSettingsDto implements Partial<PaymentSettings> {
@@ -104,6 +121,10 @@ class PaymentSettingsDto implements Partial<PaymentSettings> {
   @Transform(({ obj, key }) => obj[key])
   @IsBoolean()
   binanceEnabled?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsArray()
+  binanceRoutes?: PaymentSettings['binanceRoutes'];
 
   @ValidateIf((_, value) => value !== undefined)
   @IsString() @MaxLength(80)
@@ -147,6 +168,13 @@ class PaymentSettingsDto implements Partial<PaymentSettings> {
 @UseGuards(JwtAuthGuard)
 export class PaymentsController {
   constructor(private readonly payments: PaymentsService) {}
+
+  @Post('binance/credentials')
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(200)
+  configureBinance(@Query('bot_id') botId: string, @Body() body: BinanceCredentialsDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.configureBinance(parseId(botId), admin.id, body);
+  }
 
   @Get('settings')
   settings(@Query('bot_id') botId: string, @CurrentAdmin() admin: { id: bigint }) {
@@ -239,19 +267,20 @@ export class ShopController {
 
   @Get('checkout')
   @Header('Cache-Control', 'no-store')
-  status(@Param('botId') botId: string, @Headers('authorization') authorization?: string) {
-    return this.shop.status(parseId(botId), authorization);
+  status(@Param('botId') botId: string, @Headers('authorization') authorization?: string,
+    @Query('currentOnly') currentOnly?: string) {
+    return this.shop.status(parseId(botId), authorization, currentOnly === '1');
   }
 
   @Post('checkout')
   @Header('Cache-Control', 'no-store')
   order(@Param('botId') botId: string, @Headers('authorization') authorization: string | undefined, @Body() body: ShopOrderDto) {
-    return this.shop.createOrder(parseId(botId), authorization, parseId(body.productId), body.quantity);
+    return this.shop.createOrder(parseId(botId), authorization, parseId(body.productId), body.quantity, body.qrMethod);
   }
 
   @Post('checkout/delivery-answer')
   @Header('Cache-Control', 'no-store')
   deliveryAnswer(@Param('botId') botId: string, @Headers('authorization') authorization: string | undefined, @Body() body: OrderAnswerDto) {
-    return this.shop.deliveryAnswer(parseId(botId), authorization, body.answer.trim());
+    return this.shop.deliveryAnswer(parseId(botId), authorization, body.orderCode, body.answer.trim());
   }
 }

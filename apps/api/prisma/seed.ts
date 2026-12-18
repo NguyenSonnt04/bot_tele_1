@@ -5,6 +5,7 @@ import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
 import { DEFAULT_BOT_UI_CONFIG } from '@bot/shared';
 import { CryptoService } from '../src/common/crypto/crypto.service';
+import { seedPassword } from '../src/common/admin-security';
 
 loadEnv({ path: resolve(__dirname, '../../../.env') });
 loadEnv();
@@ -13,22 +14,16 @@ const prisma = new PrismaClient();
 const crypto = new CryptoService();
 
 async function main() {
-  const username = process.env.SEED_ADMIN_USERNAME ?? 'admin';
-  const password = process.env.SEED_ADMIN_PASSWORD ?? 'Admin@123456';
-  const passwordHash = await bcrypt.hash(password, 10);
-
-  const admin = await prisma.adminUser.upsert({
-    where: { username },
-    update: {},
-    create: {
+  const username = process.env.SEED_ADMIN_USERNAME?.trim() || 'admin';
+  const admin = await prisma.adminUser.findUnique({ where: { username } }) ??
+    await prisma.adminUser.create({ data: {
       username,
-      passwordHash,
+      passwordHash: await bcrypt.hash(seedPassword(process.env.SEED_ADMIN_PASSWORD), 10),
       planCode: 'PREMIUM',
       planBillingCycle: 'MONTHLY',
       isSuperAdmin: true,
       isActive: true,
-    },
-  });
+    } });
 
   let bot = await prisma.bot.findFirst({
     where: { name: 'Nexora Hub Store' },

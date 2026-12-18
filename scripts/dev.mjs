@@ -89,7 +89,7 @@ function printBanner() {
   const filter = LOG_FILTERS[logFilterIndex];
   console.log('');
   console.log(`${COLORS.bold}${COLORS.cyan}=== Bot Telegram Platform - Dev Runner ===${COLORS.reset}`);
-  console.log(`  Web Admin : ${COLORS.green}${URLS.web}${COLORS.reset} ${COLORS.dim}(admin / Admin@123456)${COLORS.reset}`);
+  console.log(`  Web Admin : ${COLORS.green}${URLS.web}${COLORS.reset} ${COLORS.dim}(first login: see docs/admin-access.md)${COLORS.reset}`);
   console.log(`  API Health: ${COLORS.cyan}${URLS.health}${COLORS.reset}`);
   console.log(`  Log Filter: ${COLORS.magenta}${filter}${COLORS.reset}${keepDbRunning ? ` ${COLORS.dim}(--no-stop-db)${COLORS.reset}` : ''}`);
   console.log('');

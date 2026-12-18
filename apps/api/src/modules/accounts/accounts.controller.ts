@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   Patch,
   Post,
@@ -14,10 +15,11 @@ import { IsBoolean, IsOptional, IsString, MinLength } from 'class-validator';
 import { AccountStatus } from '@prisma/client';
 import { Request } from 'express';
 import { AccountsService } from './accounts.service';
+import { RestockOptionsDto } from '../products/restock-options.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 
-class AddSingleAccountDto {
+class AddSingleAccountDto extends RestockOptionsDto {
   @IsString()
   @MinLength(1)
   credential: string;
@@ -25,13 +27,9 @@ class AddSingleAccountDto {
   @IsOptional()
   @IsBoolean()
   checkDuplicate?: boolean;
-
-  @IsOptional()
-  @IsBoolean()
-  notifyRestock?: boolean;
 }
 
-class BulkImportAccountsDto {
+class BulkImportAccountsDto extends RestockOptionsDto {
   @IsString()
   @MinLength(1)
   rawText: string;
@@ -39,10 +37,6 @@ class BulkImportAccountsDto {
   @IsOptional()
   @IsBoolean()
   checkDuplicate?: boolean;
-
-  @IsOptional()
-  @IsBoolean()
-  notifyRestock?: boolean;
 }
 
 class UpdateAccountDto {
@@ -93,6 +87,7 @@ export class AccountsController {
   }
 
   @Get('accounts/:id/reveal')
+  @Header('Cache-Control', 'no-store')
   reveal(
     @Param('id') id: string,
     @CurrentAdmin() admin: { id: bigint },

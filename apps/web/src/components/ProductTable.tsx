@@ -11,6 +11,7 @@ import { apiFetch } from '../lib/api';
 import { SurfaceCard } from './ui';
 import { Button } from './ui/button';
 import { Switch } from './ui/switch';
+import { ProductNoticeDialog } from './ProductNoticeDialog';
 
 export interface ProductItem {
   id: number;
@@ -122,7 +123,7 @@ function ProductRow({ product: p, botId, sorting, selected, busy, onSelect, onEd
                   {p.isFeatured ? 'Bỏ ghim' : 'Ghim lên menu bot'}
                 </DropdownMenu.Item>
                 <DropdownMenu.Item className={menuItemClass} onSelect={() => onAction('restock')}>
-                  <Bell /> Báo hàng về
+                  <Bell /> Thông báo sản phẩm
                   {waiting > 0 && <span className="ml-auto text-xs text-muted-foreground">{waiting} chờ</span>}
                 </DropdownMenu.Item>
                 <DropdownMenu.Separator className="my-1 h-px bg-border" />
@@ -140,12 +141,14 @@ function ProductRow({ product: p, botId, sorting, selected, busy, onSelect, onEd
 
 export function ProductTable({ botId, products, loading, error, retry, filtered, onEdit, onNotice }: TableProps) {
   const qc = useQueryClient();
+  const [restockId, setRestockId] = useState<number | null>(null);
   const [selection, setSelection] = useState<number[]>([]);
   const [order, setOrder] = useState<number[] | null>(null);
   const ids = products.map(p => p.id);
   const selected = ids.filter(id => selection.includes(id));
   const allSelected = selected.length > 0 && selected.length === ids.length;
   const byId = new Map(products.map(p => [p.id, p]));
+  const restockProduct = restockId === null ? undefined : byId.get(restockId);
   const rows = order ? [...order.filter(id => byId.has(id)), ...ids.filter(id => !order.includes(id))] : ids;
   const dirty = rows.some((id, i) => id !== ids[i]);
   const sensors = useSensors(useSensor(PointerSensor), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
@@ -153,12 +156,8 @@ export function ProductTable({ botId, products, loading, error, retry, filtered,
   const showError = (err: Error) => onNotice({ msg: err.message, tone: 'error' });
 
   const rowMutation = useMutation({
-    mutationFn: async ({ p, action }: { p: ProductItem; action: RowAction }) => {
+    mutationFn: async ({ p, action }: { p: ProductItem; action: Exclude<RowAction, 'restock'> }) => {
       const path = `/admin/products/${p.id}`;
-      if (action === 'restock') {
-        const result = await apiFetch<{ message: string }>(path + '/notify-restock', { method: 'POST' });
-        return result.message;
-      }
       if (action === 'delete') {
         await apiFetch(path, { method: 'DELETE' });
         return 'Đã xoá hoặc lưu trữ sản phẩm.';
@@ -206,12 +205,17 @@ export function ProductTable({ botId, products, loading, error, retry, filtered,
   const busy = rowMutation.isPending || bulk.isPending || saveOrder.isPending;
   function act(p: ProductItem, action: RowAction) {
     if (action === 'delete' && !window.confirm(`Xoá sản phẩm “${p.name}”?`)) return;
-    if (action === 'restock' && !window.confirm(`Gửi báo hàng về cho ${p._count?.restockSubscriptions ?? 0} khách đang chờ “${p.name}”?`)) return;
+    if (action === 'restock') return setRestockId(p.id);
     rowMutation.mutate({ p, action });
   }
 
   return (
     <SurfaceCard className="relative min-w-0 overflow-hidden">
+      {restockProduct && <ProductNoticeDialog key={restockProduct.id} product={restockProduct} close={() => setRestockId(null)} onSent={result => {
+        setRestockId(null);
+        onNotice({ msg: result.message, tone: result.warning ? 'info' : 'success' });
+        void refresh();
+      }} />}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div>
           <h2 className="text-sm font-semibold">Danh sách sản phẩm <span className="ml-1 font-normal tabular-nums text-muted-foreground">({products.length})</span></h2>

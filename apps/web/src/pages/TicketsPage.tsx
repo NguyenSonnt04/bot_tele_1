@@ -31,6 +31,7 @@ interface TicketDetail {
   order: {
     id: number;
     orderCode: string;
+    status: string;
     warrantyExpiresAt: string | null;
     product: { name: string; availableCount: number; stockMode: string };
     accounts: {
@@ -38,6 +39,7 @@ interface TicketDetail {
       status: string;
       maskedCredential: string;
       defectReason: string | null;
+      warrantyDelivery: { jobId: string; ticketId: string; status: string } | null;
     }[];
   };
   messages: {
@@ -81,6 +83,9 @@ export function TicketsPage() {
       return ticket;
     },
     enabled: Boolean(selectedId),
+    refetchInterval: query => query.state.data?.order.accounts.some(acc =>
+      acc.warrantyDelivery?.status === 'PENDING' || acc.warrantyDelivery?.status === 'PROCESSING',
+    ) ? 5000 : false,
   });
 
   const replyMutation = useMutation({
@@ -108,6 +113,15 @@ export function TicketsPage() {
       qc.invalidateQueries({ queryKey: ['tickets'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
+  });
+
+  const retryWarranty = useMutation({
+    mutationFn: ({ ticketId, jobId }: { ticketId: string; jobId: string }) =>
+      apiFetch(`/admin/tickets/${ticketId}/retry-warranty/${jobId}`, { method: 'POST' }),
+    onSuccess: () => setNotice({ msg: 'Đã yêu cầu gửi lại tài khoản đã cấp. Tồn kho không thay đổi.', tone: 'success' }),
+    onError: err => setNotice({ msg: err.message, tone: 'error' }),
+    onSettled: (_result, _err, { ticketId }) =>
+      qc.invalidateQueries({ queryKey: ['ticket-detail', ticketId] }),
   });
 
   const swapMutation = useMutation({
@@ -288,8 +302,18 @@ export function TicketsPage() {
                             {acc.status}
                           </span>
                         </div>
-                        {(acc.status === 'SOLD' || acc.status === 'WARRANTY_REPLACED') && (
-                          <button
+                        {detail.order.status === 'DELIVERED' && detail.status !== 'CLOSED' &&
+                          (acc.status === 'SOLD' || acc.status === 'WARRANTY_REPLACED') && (
+                          acc.warrantyDelivery?.status === 'FAILED' ? (
+                            acc.warrantyDelivery.ticketId === selectedId ?
+                              <Button size="sm" variant="outline" disabled={retryWarranty.isPending}
+                                onClick={() => retryWarranty.mutate(acc.warrantyDelivery!)}>
+                                <Send /> Gửi lại tài khoản đã cấp
+                              </Button>
+                              : <span>Gửi lại tại ticket #{acc.warrantyDelivery.ticketId}</span>
+                          ) : acc.warrantyDelivery && acc.warrantyDelivery.status !== 'DONE' ?
+                            <span>Đang gửi tài khoản…</span> :
+                          <Button size="sm" variant="outline" disabled={swapMutation.isPending}
                             onClick={() => {
                               const reason = window.prompt(
                                 'Nhập lý do lỗi (vd: Sai mật khẩu / Die offer):',
@@ -301,11 +325,10 @@ export function TicketsPage() {
                                 });
                               }
                             }}
-                            className="inline-flex h-7 items-center gap-1 rounded-md bg-amber-500 px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-amber-600 cursor-pointer"
                           >
                             <RefreshCw className="h-3 w-3" />
                             Đổi 1-1 từ kho
-                          </button>
+                          </Button>
                         )}
                       </div>
                     ))}

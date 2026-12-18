@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatVnd } from '@bot/shared';
-import { Building2, CreditCard, Landmark, QrCode } from 'lucide-react';
+import { Building2, CreditCard, Landmark, Plus, QrCode, RefreshCw } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
@@ -17,6 +17,7 @@ type Channel = {
 type Transfer = {
   id: Id; providerTxId: string; direction: 'IN' | 'OUT'; amountVnd: Id; occurredAt: string;
   transferContent: string; matchStatus: string; allocations: { allocatedVnd: Id; order: { id: Id; orderCode: string } }[];
+  walletDeposit?: { user: { telegramUserId: Id } } | null;
 };
 type PaymentData = { channels: Channel[]; transactions: Transfer[]; next: Id | null };
 const matchLabels: Record<string, string> = {
@@ -79,18 +80,33 @@ function PaymentsForBot({ botId, method }: { botId: string; method: DomesticMeth
   }
 
   return <div className="space-y-5">
-    <PageHeader title={bank ? 'Tài khoản ngân hàng' : label}
-      subtitle={bank ? 'Nhận tiền bằng VietQR và ghi nhận giao dịch từ sao kê ngân hàng.' : `Tài khoản VietQR và đối soát tự động qua ${label}.`}
-      actions={data && <Button variant="outline" onClick={() => query.refetch()} disabled={query.isFetching}>Làm mới</Button>} />
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <p className="text-sm text-muted-foreground">{bank
+        ? 'Ghi nhận giao dịch VietQR từ sao kê ngân hàng.'
+        : `Đối soát giao dịch VietQR tự động qua ${label}.`}</p>
+      {data && <Button size="sm" variant="outline" className="border-border" onClick={() => query.refetch()} disabled={query.isFetching}>
+        <RefreshCw className={query.isFetching ? 'motion-safe:animate-spin' : ''} aria-hidden="true" />Làm mới
+      </Button>}
+    </div>
     {!botId && <p className="text-sm text-muted-foreground">Chọn bot để quản lý thanh toán.</p>}
     {query.isError && <p role="alert" className="text-sm text-destructive">{query.error.message}</p>}
     {botId && query.isPending && <div className="h-20 rounded-lg bg-muted motion-safe:animate-pulse" aria-label="Đang tải thanh toán" />}
     {data && <>
       {save.isError && <p role="alert" className="text-sm text-destructive">{save.error.message}</p>}
-      {bank && <div className="space-y-3">
-        <p className="text-sm text-muted-foreground">{data.channels.length} tài khoản · {active ? '1 đang dùng cho đơn mới' : '0 tài khoản ngân hàng đang dùng'}</p>
-        {active && <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-primary/25 bg-primary/5 px-4 py-3">
-          <div className="flex items-start gap-3">
+      <SurfaceCard className="min-w-0 space-y-4 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Tài khoản nhận tiền</h2>
+            <p className="mt-1 text-sm text-muted-foreground">{data.channels.length} tài khoản · {active ? 'Đã chọn tài khoản cho đơn mới' : 'Chưa chọn tài khoản cho đơn mới'}</p>
+          </div>
+          <Button variant={adding ? 'outline' : 'toolbarPrimary'} size="sm" disabled={save.isPending} onClick={() => {
+            save.reset();
+            setRotating(null);
+            setAdding(open => !open);
+          }}>{adding ? 'Đóng biểu mẫu' : <><Plus aria-hidden="true" />Thêm tài khoản</>}</Button>
+        </div>
+        {bank && active && <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-primary/25 bg-primary/5 px-4 py-3">
+          <div className="flex min-w-0 items-start gap-3 wrap-anywhere">
             <Landmark className="mt-0.5 size-5 text-primary" aria-hidden="true" />
             <div>
               <h2 className="text-sm font-semibold">Đang dùng cho VietQR</h2>
@@ -101,16 +117,6 @@ function PaymentsForBot({ botId, method }: { botId: string; method: DomesticMeth
             <QrCode className="size-4" /> Kiểm tra mã QR
           </a></Button>
         </div>}
-      </div>}
-      <SurfaceCard className="space-y-4 p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-semibold">Tài khoản nhận tiền</h2>
-          <Button variant="outline" size="sm" disabled={save.isPending} onClick={() => {
-            save.reset();
-            setRotating(null);
-            setAdding(open => !open);
-          }}>{adding ? 'Đóng biểu mẫu' : bank ? 'Thêm tài khoản ngân hàng' : 'Thêm tài khoản'}</Button>
-        </div>
         {!data.channels.length && <p className="text-sm text-muted-foreground">{bank
           ? 'Thêm tài khoản ngân hàng để nhận tiền bằng VietQR.'
           : `Thêm tài khoản đã liên kết với ${label}.`}</p>}
@@ -152,7 +158,7 @@ function PaymentsForBot({ botId, method }: { botId: string; method: DomesticMeth
         {!bank && data.channels.map(channel => <div key={channel.id} className="space-y-3 border-t border-border pt-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="font-medium">{channel.bankCode} · {channel.accountNumber}</p>
+              <p className="break-all font-medium">{channel.bankCode} · {channel.accountNumber}</p>
               <p className="mt-1 text-sm text-muted-foreground">{channel.accountHolder} · Tiền tố {channel.memoPrefix} · {channel.isActive ? 'Đang nhận đơn mới' : 'Đang tắt'}</p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -238,14 +244,15 @@ function PaymentsForBot({ botId, method }: { botId: string; method: DomesticMeth
             </thead>
             <tbody className="divide-y divide-border">
               {data.transactions.map(row => {
-                const unallocated = BigInt(row.amountVnd) - row.allocations.reduce((sum, item) => sum + BigInt(item.allocatedVnd), 0n);
+                const unallocated = row.walletDeposit ? 0n : BigInt(row.amountVnd) - row.allocations.reduce((sum, item) => sum + BigInt(item.allocatedVnd), 0n);
                 return <tr key={row.id}>
                   <td className="whitespace-nowrap px-3 py-3"><div>{transferTime.format(new Date(row.occurredAt))}</div>
                     <div className="text-xs text-muted-foreground">#{row.providerTxId.split(':').at(-1)}</div></td>
                   <td className="whitespace-nowrap px-3 py-3 font-medium tabular-nums">{row.direction === 'IN' ? '+' : '−'}{formatVnd(row.amountVnd)}</td>
                   <td className="max-w-64 break-words px-3 py-3">{row.transferContent || '—'}</td>
                   <td className="px-3 py-3">
-                    <div>{row.direction === 'OUT' ? 'Tiền ra' : matchLabels[row.matchStatus] ?? row.matchStatus}</div>
+                    <div>{row.walletDeposit ? 'Đã nạp ví' : row.direction === 'OUT' ? 'Tiền ra' : matchLabels[row.matchStatus] ?? row.matchStatus}</div>
+                    {row.walletDeposit && <div className="text-xs text-muted-foreground">Telegram {row.walletDeposit.user.telegramUserId}</div>}
                     {row.allocations.map((part, index) => <div key={index} className="text-xs text-muted-foreground">
                       {part.order.orderCode} · {formatVnd(part.allocatedVnd)}</div>)}
                     {row.direction === 'IN' && unallocated > 0n && <div className="text-xs text-muted-foreground">Còn {formatVnd(unallocated)} chưa gán</div>}
@@ -275,19 +282,22 @@ export function PaymentsPage() {
   const requested = params.get('method');
   const methods = Object.keys(domesticMethods) as DomesticMethod[];
   const current = methods.find(method => method === requested) ?? 'SEPAY';
-  return <Tabs value={current} onValueChange={method => {
-    setParams(previous => {
-      const next = new URLSearchParams(previous);
-      next.set('method', method);
-      return next;
-    }, { replace: true });
-  }} className="space-y-4">
-    <TabsList aria-label="Phương thức thanh toán nội địa" className="max-w-full flex-wrap justify-start group-data-[orientation=horizontal]/tabs:h-auto">
-      {methods.map(method => <TabsTrigger key={method} value={method}>
-        {method === 'BANK' ? <Building2 className="size-4" /> : <CreditCard className="size-4" />}
-        {domesticMethods[method]}
-      </TabsTrigger>)}
-    </TabsList>
-    <TabsContent value={current}><PaymentsForBot key={botId + ':' + current} botId={botId} method={current} /></TabsContent>
-  </Tabs>;
+  return <div className="@container mx-auto max-w-7xl space-y-5 text-foreground">
+    <PageHeader title="Thanh toán nội địa" subtitle="Quản lý tài khoản nhận VND và đối soát giao dịch theo từng nguồn." />
+    <Tabs value={current} onValueChange={method => {
+      setParams(previous => {
+        const next = new URLSearchParams(previous);
+        next.set('method', method);
+        return next;
+      }, { replace: true });
+    }} className="min-w-0 gap-4">
+      <TabsList aria-label="Phương thức thanh toán nội địa" className="grid w-full grid-cols-2 gap-1 group-data-[orientation=horizontal]/tabs:h-auto @xl:w-fit @xl:grid-cols-4">
+        {methods.map(method => <TabsTrigger key={method} value={method}>
+          {method === 'BANK' ? <Building2 className="size-4" /> : <CreditCard className="size-4" />}
+          {domesticMethods[method]}
+        </TabsTrigger>)}
+      </TabsList>
+      <TabsContent className="min-w-0" value={current}><PaymentsForBot key={botId + ':' + current} botId={botId} method={current} /></TabsContent>
+    </Tabs>
+  </div>;
 }

@@ -1,4 +1,4 @@
-import { assertBotAccess, inventoryRoles } from '../../common/guards/bot-access';
+import { assertBotAccess, hasBotAccess, inventoryRoles, supportRoles } from '../../common/guards/bot-access';
 import {
   BadRequestException,
   Injectable,
@@ -11,10 +11,10 @@ import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { PlanService } from '../../common/plan/plan.service';
 import { ProductsService } from '../products/products.service';
-
-import { queueRestock } from '../telegram/community';
+import type { RestockOptionsDto } from '../products/restock-options.dto';
 
 const BULK_CHUNK_SIZE = 1000;
+const inventoryStatuses: AccountStatus[] = ['AVAILABLE', 'RESERVED'];
 
 @Injectable()
 export class AccountsService {
@@ -55,6 +55,7 @@ export class AccountsService {
     });
     if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
     await assertBotAccess(this.prisma, actorId, product.botId, inventoryRoles);
+    const canViewSold = await hasBotAccess(this.prisma, actorId, product.botId, supportRoles);
 
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 50));
@@ -62,8 +63,10 @@ export class AccountsService {
     const where: Prisma.ProductAccountWhereInput = {
       productId: params.productId,
       ...(params.status ? { status: params.status } : {}),
-      ...(params.search
+      ...(params.search?.trim()
         ? {
+            // Legacy search hints can contain a whole key. Prevent probing sold inventory.
+            ...(!canViewSold ? { AND: { status: { in: inventoryStatuses } } } : {}),
             searchHint: {
               contains: params.search.trim().toLowerCase(),
               mode: 'insensitive',
@@ -82,7 +85,6 @@ export class AccountsService {
         select: {
           id: true,
           status: true,
-          searchHint: true,
           credentialEncrypted: true,
           orderId: true,
           reservedUntil: true,
@@ -99,7 +101,7 @@ export class AccountsService {
       return {
         id: row.id,
         status: row.status,
-        searchHint: row.searchHint,
+        canReveal: canViewSold || inventoryStatuses.includes(row.status),
         maskedCredential: this.crypto.maskCredential(plain),
         orderId: row.orderId,
         orderCode: row.order?.orderCode ?? null,
@@ -144,10 +146,9 @@ export class AccountsService {
 
   async addSingle(
     productId: bigint,
-    dto: {
+    dto: RestockOptionsDto & {
       credential: string;
       checkDuplicate?: boolean;
-      notifyRestock?: boolean;
     },
     actorId: bigint,
   ) {
@@ -170,18 +171,14 @@ export class AccountsService {
       : false;
 
     const hash = this.crypto.hashCredential(normalized);
-    if (effectiveCheckDuplicate) {
-      const exists = await this.prisma.productAccount.findFirst({
+    const { account, notice } = await this.prisma.$transaction(async tx => {
+      await this.assertLocalImport(tx, productId);
+      if (effectiveCheckDuplicate && await tx.productAccount.findFirst({
         where: { productId, credentialHash: hash },
         select: { id: true },
-      });
-      if (exists) {
+      })) {
         throw new BadRequestException('Tài khoản này đã tồn tại trong kho sản phẩm');
       }
-    }
-
-    const created = await this.prisma.$transaction(async tx => {
-      await this.assertLocalImport(tx, productId);
       const account = await tx.productAccount.create({
         data: {
           botId: product.botId,
@@ -191,10 +188,10 @@ export class AccountsService {
           searchHint: this.crypto.extractSearchHint(normalized),
           status: AccountStatus.AVAILABLE,
         },
-        select: { id: true, status: true, searchHint: true, createdAt: true },
+        select: { id: true, status: true, createdAt: true },
       });
-      await queueRestock(tx, productId, 1);
-      return account;
+      const notice = await this.productsService.queueRestock(tx, productId, actorId, dto, 1);
+      return { account, notice };
     });
 
     await this.audit.log({
@@ -202,36 +199,28 @@ export class AccountsService {
       botId: product.botId,
       action: 'ACCOUNT_ADD_SINGLE',
       targetType: 'product_accounts',
-      targetId: created.id,
+      targetId: account.id,
       metadataRedacted: { productId: Number(productId) },
     });
-
-    let notifyQueuedCount = 0;
-    if (dto.notifyRestock && product.isActive) {
-      try {
-        const res = await this.productsService.notifyRestock(productId, actorId);
-        notifyQueuedCount = res.queuedCount;
-      } catch {
-        // Cooldown or no subscribers shouldn't fail the stock insert
-      }
-    }
 
     return {
       added: 1,
       skippedDuplicates: 0,
       skippedEmpty: 0,
-      notifyQueued: notifyQueuedCount > 0,
-      notifyQueuedCount,
-      account: created,
+      notifyQueued: notice.queuedCount > 0,
+      notifyQueuedCount: notice.queuedCount,
+      channelQueued: notice.channelQueued,
+      warning: notice.warning,
+      message: ['Đã thêm 1 tài khoản mới vào kho.', notice.message].join(' ').trim(),
+      account,
     };
   }
 
   async addBulk(
     productId: bigint,
-    dto: {
+    dto: RestockOptionsDto & {
       rawText: string;
       checkDuplicate?: boolean;
-      notifyRestock?: boolean;
     },
     actorId: bigint,
   ) {
@@ -255,6 +244,9 @@ export class AccountsService {
         skippedDuplicates: parsed.intraBatchDuplicateCount,
         skippedEmpty: parsed.emptyCount,
         notifyQueued: false,
+        notifyQueuedCount: 0,
+        channelQueued: false,
+        warning: false,
         message: `Đã thêm thành công 0 tài khoản, bỏ qua ${parsed.intraBatchDuplicateCount} dòng trùng và ${parsed.emptyCount} dòng rỗng`,
       };
     }
@@ -262,7 +254,7 @@ export class AccountsService {
     let dbDuplicateCount = 0;
     let totalAdded = 0;
 
-    await this.prisma.$transaction(async tx => {
+    const notice = await this.prisma.$transaction(async tx => {
       await this.assertLocalImport(tx, productId);
       for (let i = 0; i < parsed.uniqueLines.length; i += BULK_CHUNK_SIZE) {
         const chunk = parsed.uniqueLines.slice(i, i + BULK_CHUNK_SIZE);
@@ -306,7 +298,7 @@ export class AccountsService {
           totalAdded += res.count;
         }
       }
-      await queueRestock(tx, productId, totalAdded);
+      return this.productsService.queueRestock(tx, productId, actorId, dto, totalAdded);
     }, { timeout: 120_000 });
 
     const totalDuplicates = parsed.intraBatchDuplicateCount + dbDuplicateCount;
@@ -324,51 +316,41 @@ export class AccountsService {
       },
     });
 
-    let notifyQueuedCount = 0;
-    if (dto.notifyRestock && totalAdded > 0 && product.isActive) {
-      try {
-        const res = await this.productsService.notifyRestock(productId, actorId);
-        notifyQueuedCount = res.queuedCount;
-      } catch {
-        // Cooldown shouldn't fail bulk import
-      }
-    }
-
     return {
       added: totalAdded,
       skippedDuplicates: totalDuplicates,
       skippedEmpty: parsed.emptyCount,
-      notifyQueued: notifyQueuedCount > 0,
-      notifyQueuedCount,
-      message: `Đã thêm thành công ${totalAdded} tài khoản, bỏ qua ${totalDuplicates} dòng trùng và ${parsed.emptyCount} dòng rỗng`,
+      notifyQueued: notice.queuedCount > 0,
+      notifyQueuedCount: notice.queuedCount,
+      channelQueued: notice.channelQueued,
+      warning: notice.warning,
+      message: [`Đã thêm thành công ${totalAdded} tài khoản, bỏ qua ${totalDuplicates} dòng trùng và ${parsed.emptyCount} dòng rỗng.`, notice.message].join(' ').trim(),
     };
   }
 
   async reveal(accountId: bigint, actorId: bigint, ipAddress?: string) {
-    const account = await this.prisma.productAccount.findUnique({
-      where: { id: accountId },
-    });
-    if (!account) throw new NotFoundException('Không tìm thấy tài khoản');
-    await assertBotAccess(this.prisma, actorId, account.botId, inventoryRoles);
-
-    await this.audit.log({
-      actorId,
-      botId: account.botId,
-      action: 'ACCOUNT_REVEAL',
-      targetType: 'product_accounts',
-      targetId: account.id,
-      metadataRedacted: {
-        productId: Number(account.productId),
+    return this.prisma.$transaction(async tx => {
+      const [account] = await tx.$queryRaw<{
+        id: bigint; botId: bigint; productId: bigint; status: AccountStatus; credentialEncrypted: string;
+      }[]>`
+        SELECT id, bot_id AS "botId", product_id AS "productId", status::text AS status,
+               credential_encrypted AS "credentialEncrypted"
+        FROM product_accounts WHERE id = ${accountId} FOR SHARE
+      `;
+      if (!account) throw new NotFoundException('Không tìm thấy tài khoản');
+      const roles = inventoryStatuses.includes(account.status) ? inventoryRoles : supportRoles;
+      await assertBotAccess(tx, actorId, account.botId, roles);
+      await tx.auditLog.create({ data: {
+        actorId, botId: account.botId, action: 'ACCOUNT_REVEAL', targetType: 'product_accounts',
+        targetId: String(account.id), metadataRedacted: { productId: String(account.productId), status: account.status },
+        ipAddress,
+      } });
+      return {
+        id: account.id,
         status: account.status,
-      },
-      ipAddress,
+        credential: this.crypto.decrypt(account.credentialEncrypted),
+      };
     });
-
-    return {
-      id: account.id,
-      status: account.status,
-      credential: this.crypto.decrypt(account.credentialEncrypted),
-    };
   }
 
   async updateCredential(
@@ -394,26 +376,27 @@ export class AccountsService {
     }
 
     const hash = this.crypto.hashCredential(normalized);
-    const duplicate = await this.prisma.productAccount.findFirst({
-      where: {
-        productId: account.productId,
-        credentialHash: hash,
-        id: { not: account.id },
-      },
-      select: { id: true },
-    });
-    if (duplicate) {
-      throw new BadRequestException('Nội dung tài khoản mới bị trùng trong kho sản phẩm');
-    }
-
-    const updated = await this.prisma.productAccount.update({
-      where: { id: accountId, status: AccountStatus.AVAILABLE },
-      data: {
-        credentialEncrypted: this.crypto.encrypt(normalized),
-        credentialHash: hash,
-        searchHint: this.crypto.extractSearchHint(normalized),
-      },
-      select: { id: true, status: true, searchHint: true, updatedAt: true },
+    const updated = await this.prisma.$transaction(async tx => {
+      await this.assertLocalImport(tx, account.productId);
+      const duplicate = await tx.productAccount.findFirst({
+        where: { productId: account.productId, credentialHash: hash, id: { not: account.id } },
+        select: { id: true },
+      });
+      if (duplicate) {
+        throw new BadRequestException('Nội dung tài khoản mới bị trùng trong kho sản phẩm');
+      }
+      const changes = await tx.productAccount.updateMany({
+        where: { id: accountId, productId: account.productId, status: AccountStatus.AVAILABLE },
+        data: {
+          credentialEncrypted: this.crypto.encrypt(normalized),
+          credentialHash: hash,
+          searchHint: this.crypto.extractSearchHint(normalized),
+        },
+      });
+      if (!changes.count) throw new BadRequestException('Tài khoản không còn khả dụng.');
+      return tx.productAccount.findUniqueOrThrow({
+        where: { id: accountId }, select: { id: true, status: true, updatedAt: true },
+      });
     });
 
     await this.audit.log({

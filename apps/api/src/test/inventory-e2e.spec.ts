@@ -292,23 +292,92 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
       },
     ]);
 
-    const swapRes = await ticketsService.swapWarrantyAccount(
-      ticket.id,
-      soldAcc.id,
-      'Checkpoint tu nguon',
-      adminId,
-    );
-    expect(swapRes.swapped).toBe(true);
+    const swap = (accountId: bigint) => ticketsService.swapWarrantyAccount(ticket.id, accountId, 'Checkpoint tu nguon', adminId);
+    const refund = () => ordersService.recordStatus(thirdOrder.id, adminId, 'DELIVERED', 'REFUNDED');
+    const setExpiry = (warrantyExpiresAt: Date | null) => prisma.order.update({
+      where: { id: thirdOrder.id }, data: { warrantyExpiresAt },
+    });
+    await setExpiry(new Date(ticket.createdAt.getTime() - 1));
+    await expect(swap(soldAcc.id)).rejects.toThrow('hết hạn bảo hành');
+    expect(await prisma.productAccount.count({ where: { orderId: thirdOrder.id, status: 'SOLD' } })).toBe(1);
+
+    // The customer reported in time but the agent is handling the ticket after expiry.
+    const now = Date.now();
+    await prisma.order.update({ where: { id: thirdOrder.id }, data: { deliveredAt: new Date(now - 240_000) } });
+    await prisma.productAccount.update({ where: { id: soldAcc.id }, data: { soldAt: new Date(now - 240_000) } });
+    await prisma.ticketMessage.updateMany({ where: { ticketId: ticket.id }, data: { createdAt: new Date(now - 120_000) } });
+    await setExpiry(new Date(now - 60_000));
+    const swaps = await Promise.allSettled([swap(soldAcc.id), swap(soldAcc.id)]);
+    expect(swaps.filter(s => s.status === 'fulfilled')).toHaveLength(1);
+    expect(await prisma.productAccount.count({ where: { replacedFromId: soldAcc.id } })).toBe(1);
+    const jobs = await prisma.jobOutbox.findMany({ where: { botId: testBotId, jobType: 'DELIVER_WARRANTY_SWAP' } });
+    expect(jobs).toHaveLength(1);
+    const replacement = await prisma.productAccount.findFirstOrThrow({ where: { replacedFromId: soldAcc.id } });
+    await expect(swap(replacement.id)).rejects.toThrow('hết hạn bảo hành');
+    await setExpiry(null);
+    await expect(swap(replacement.id)).rejects.toThrow('đang được gửi');
+    await expect(refund()).rejects.toMatchObject({ status: 409 });
+
+    // Pre-upgrade outbox payloads used numbers rather than strings.
+    const oldPayload = {
+      ticketId: Number(ticket.id), orderId: Number(thirdOrder.id), botUserId: Number(testUserId),
+      orderCode: thirdOrder.orderCode, newAccountId: Number(replacement.id),
+    };
+    const oldJob = await prisma.jobOutbox.update({
+      where: { id: jobs[0].id }, data: { payloadJson: oldPayload, nextRunAt: new Date(0) },
+    });
+    await expect(refund()).rejects.toMatchObject({ status: 409 });
+    sendMessage.mockReset().mockRejectedValueOnce({ error_code: 403 });
+    await worker['processOne'](oldJob);
+    const failed = await ticketsService.getById(ticket.id, adminId);
+    expect(failed.order.accounts.find(a => a.id === replacement.id)?.warrantyDelivery)
+      .toMatchObject({ jobId: String(oldJob.id), status: 'FAILED' });
+    await expect(swap(replacement.id)).rejects.toThrow('gửi lại tài khoản đã cấp');
+    const retry = (id: bigint) => ticketsService.retryWarranty(ticket.id, id, adminId);
+    await setExpiry(new Date(now - 60_000));
+    const retries = await Promise.allSettled([retry(oldJob.id), retry(oldJob.id)]);
+    expect(retries.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    await expect(refund()).rejects.toMatchObject({ status: 409 });
+    const latest = () => prisma.jobOutbox.findFirstOrThrow({
+      where: { botId: testBotId, jobType: oldJob.jobType }, orderBy: { id: 'desc' },
+    });
+    const nextJob = await latest();
+    expect(nextJob.payloadJson).toMatchObject({ newAccountId: String(replacement.id) });
+    sendMessage.mockRejectedValueOnce({ error_code: 403 });
+    await worker['processOne'](nextJob);
+    await expect(retry(oldJob.id)).rejects.toMatchObject({ status: 409 });
+    await retry(nextJob.id);
+    const retryJob = await latest();
+    sendMessage.mockReset().mockImplementation(async () => {
+      await expect(refund()).rejects.toMatchObject({ status: 409 });
+    });
+    await worker['processOne'](retryJob);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(await latest()).toMatchObject({ status: 'DONE', payloadJson: { newAccountId: String(replacement.id) } });
+    await expect(retry(nextJob.id)).rejects.toMatchObject({ status: 409 });
+    expect(await prisma.productAccount.count({ where: { replacedFromId: replacement.id } })).toBe(0);
+    await refund();
+    await expect(swap(replacement.id)).rejects.toThrow('chưa giao');
+    // A stale worker must not disclose an account if a legacy refund already committed.
+    const stale = await prisma.jobOutbox.create({ data: {
+      botId: testBotId, jobType: oldJob.jobType, payloadJson: oldPayload, nextRunAt: new Date(0),
+    } });
+    await worker['processOne'](stale);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(await prisma.jobOutbox.findUniqueOrThrow({ where: { id: stale.id } })).toMatchObject({ status: 'FAILED' });
+    await expect(retry(stale.id)).rejects.toThrow('chưa giao');
 
     const finalProd = await prisma.product.findUniqueOrThrow({
       where: { id: k02ProductId },
     });
-    // Conservation equation: available(1) + reserved(2) + sold(0) + warrantyReplaced(1) + defective(1) = 5
+    // Conservation equation: available(1) + reserved(2) + sold(0) + warrantyReplaced(0) + defective(2) = 5
     expect(finalProd.availableCount).toBe(1);
     expect(finalProd.reservedCount).toBe(2);
     expect(finalProd.soldCount).toBe(0);
-    expect(finalProd.warrantyReplacedCount).toBe(1);
-    expect(finalProd.defectiveCount).toBe(1);
+    expect(finalProd.warrantyReplacedCount).toBe(0);
+    expect(finalProd.defectiveCount).toBe(2);
+    expect(await prisma.productAccount.findUnique({ where: { id: replacement.id } }))
+      .toMatchObject({ status: 'DEFECTIVE', orderId: thirdOrder.id });
     expect(
       finalProd.availableCount +
         finalProd.reservedCount +

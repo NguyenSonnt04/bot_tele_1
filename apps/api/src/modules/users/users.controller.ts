@@ -14,11 +14,13 @@ import {
   IsArray,
   IsBoolean,
   IsInt,
-  IsNumber,
+  Max,
   IsOptional,
   IsString,
   Min,
+  ValidateIf,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { ImportUserEntry, UsersService } from './users.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
@@ -37,14 +39,20 @@ class CreateDemoUserDto {
 }
 
 class UpdateUserDto {
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key])
   @IsBoolean()
   isBlocked?: boolean;
 
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key])
+  @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER)
   pointsBalance?: number;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key])
+  @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER)
+  expectedBalance?: number;
 }
 
 class ImportUsersJsonDto {

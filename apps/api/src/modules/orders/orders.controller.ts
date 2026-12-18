@@ -8,8 +8,10 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsEnum, IsIn, IsInt, IsOptional, IsString, Matches, Min } from 'class-validator';
 import { OrderStatus } from '@prisma/client';
+import { AdminOrderStatus } from '@bot/shared';
+import { editableStatuses, visibleStatuses } from './admin-status';
 import { OrdersService } from './orders.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
@@ -33,6 +35,33 @@ class CreateTestOrderDto {
   idempotencyKey?: string;
 }
 
+class RecordStatusDto {
+  @IsEnum(OrderStatus)
+  previousStatus: OrderStatus;
+
+  @IsIn(['DELIVERED', 'REFUNDED'])
+  status: 'DELIVERED' | 'REFUNDED';
+
+  @IsOptional() @Matches(/^[1-9]\d{0,18}$/)
+  expectedRefundVnd?: string;
+}
+
+class AdminStatusDto {
+  @IsEnum(OrderStatus)
+  previousStatus: OrderStatus;
+
+  @IsIn(visibleStatuses)
+  previousDisplay: string;
+
+  @IsIn(editableStatuses)
+  status: AdminOrderStatus;
+}
+
+class ConfirmBinanceDto {
+  @Matches(/^[A-Za-z0-9_-]{4,100}$/)
+  reference: string;
+}
+
 class ConfirmManualDto {
   @IsOptional()
   @IsString()
@@ -48,7 +77,7 @@ export class OrdersController {
   list(
     @CurrentAdmin() admin: { id: bigint },
     @Query('bot_id') botIdRaw?: string,
-    @Query('status') status?: OrderStatus,
+    @Query('status') status?: string,
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
@@ -79,6 +108,11 @@ export class OrdersController {
     }, admin.id);
   }
 
+  @Post(':id/confirm-binance')
+  confirmBinance(@Param('id') id: string, @Body() dto: ConfirmBinanceDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.ordersService.confirmBinancePayment(BigInt(id), admin.id, dto.reference);
+  }
+
   @Post(':id/confirm-manual')
   confirmManual(
     @Param('id') id: string,
@@ -90,6 +124,16 @@ export class OrdersController {
       admin.id,
       dto.note,
     );
+  }
+
+  @Post(':id/admin-status')
+  adminStatus(@Param('id') id: string, @Body() dto: AdminStatusDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.ordersService.setAdminStatus(BigInt(id), admin.id, dto);
+  }
+
+  @Post(':id/status')
+  recordStatus(@Param('id') id: string, @Body() dto: RecordStatusDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.ordersService.recordStatus(BigInt(id), admin.id, dto.previousStatus, dto.status, dto.expectedRefundVnd);
   }
 
   @Post(':id/cancel')

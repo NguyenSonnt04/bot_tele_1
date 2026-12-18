@@ -101,7 +101,9 @@ Trên màn hình `Thêm tài khoản hàng loạt`, quản trị viên có thể
   - **Làn ưu tiên cao (Transactional)**: gửi mã VietQR, trả tài khoản sau khi thu tiền, phản hồi bảo hành — luôn được xử lý trước.
   - **Làn thông báo hàng loạt (Broadcast / Restock)**: gửi `🔔 Báo hàng về` và chiến dịch thông báo khách hàng, giới hạn tốc độ tối đa **20–25 tin/giây/bot**.
 - Nếu Telegram trả lỗi `429 Too Many Requests`, đọc trường `parameters.retry_after` để tạm dừng đúng số giây yêu cầu. Nếu trả `403 Forbidden` (khách đã chặn bot), tự động cập nhật `bot_users.is_blocked = true` để các lần `Báo hàng về` sau bỏ qua ngay, giữ sạch tỷ lệ gửi.
-- Áp đặt thời gian chờ tối thiểu (ví dụ 10 phút trên mỗi sản phẩm) cho nút `🔔 Báo hàng về` để tránh nhân viên bấm nhầm nhiều lần gửi thông báo lặp cho khách.
+- Mỗi lần gửi thông báo sản phẩm tạo một `batchId` chung cho tin riêng và bài đăng kênh. Thao tác nhập kho và gửi thủ công cùng khóa dòng sản phẩm khi ghi vào `job_outbox`. Với mỗi cặp bot và sản phẩm, worker chỉ lấy các tin đến hạn thuộc đợt đầu tiên còn `PENDING` hoặc `PROCESSING` theo ID tăng dần.
+- Worker chia lượt lấy tin giữa các sản phẩm trước khi áp dụng giới hạn 15 tin mỗi lượt. Các sản phẩm chạy song song và dùng chung giới hạn tốc độ gửi. Khi một sản phẩm đang đợi Telegram phản hồi, lượt quét tiếp theo vẫn có thể bắt đầu gửi cho sản phẩm khác.
+- Lỗi tạm thời được tự gửi lại một lần sau 5 giây, hoặc sau `retry_after` cộng 1 giây khi Telegram giới hạn tốc độ. Mỗi tin có bộ đếm riêng. Khi mọi tin đã gửi, bị bỏ qua hoặc thất bại hẳn, worker có thể lấy đợt tiếp theo.
 
 ### 5. Bảo mật kho tài khoản `user:pass` và dữ liệu nhạy cảm
 

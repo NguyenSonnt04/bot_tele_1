@@ -13,7 +13,8 @@ import { DEFAULT_BOT_UI_CONFIG, BotUiConfig, formatVnd } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { TelegramManagerService } from './telegram-manager.service';
-import { allocateRewards, AwaitingStock, markRewardSent, referralPost } from './community';
+import { allocateRewards, AwaitingStock, markRewardSent, productChannelJobs, productNoticeJobs, referralPost } from './community';
+import { dueProductNoticeIds } from './product-notice-queue';
 import { queueShopNotice } from './shop-notices';
 import { ORDER_PAYMENT_UI, withIcon } from './payment-message';
 import { supplierHasEnoughTime } from '../suppliers/supplier-api';
@@ -22,6 +23,9 @@ import { DELIVER_SUPPLIER_ORDER, SUPPLIER_PURCHASE } from '../suppliers/supplier
 class DeliveryError extends Error {}
 
 const jobLeaseMs = 300_000;
+const pollLimit = 15;
+const maxNoticeAttempts = 2; // Initial send plus one automatic retry per recipient.
+const orderJobs = [ORDER_PAYMENT_UI, 'DELIVER_ORDER', DELIVER_SUPPLIER_ORDER, 'DELIVER_WARRANTY_SWAP'];
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -37,7 +41,9 @@ function isDefaultDeliveryTemplate(template: string): boolean {
 @Injectable()
 export class OutboxWorker {
   private readonly logger = new Logger(OutboxWorker.name);
-  private processing = false;
+  private readonly processing = new Set<'orders' | 'other'>();
+  private readonly busyProducts = new Set<string>();
+  private nextBroadcastAt = 0;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -45,31 +51,76 @@ export class OutboxWorker {
     private readonly telegramManager: TelegramManagerService,
   ) {}
 
-  @Cron('*/3 * * * * *')
+  @Cron('* * * * * *')
   async pollOutbox() {
-    if (this.processing) return;
-    this.processing = true;
+    await Promise.all([this.pollGroup('orders'), this.pollGroup('other'), this.pollProductNotices()]);
+  }
+
+  // Reserve slots before awaiting so all broadcasts share ~20 starts/sec per worker.
+  private async waitForBroadcastSlot() {
+    const now = Date.now();
+    const slot = Math.max(now, this.nextBroadcastAt);
+    this.nextBroadcastAt = slot + 50;
+    if (slot > now) await new Promise(resolve => setTimeout(resolve, slot - now));
+  }
+
+  private async pollProductNotices(botId?: bigint) {
+    const capacity = pollLimit - this.busyProducts.size;
+    if (capacity <= 0) return;
+    const now = new Date();
+    const ids = await dueProductNoticeIds(this.prisma, now, capacity, botId, [...this.busyProducts]);
+    if (!ids.length) return;
+    const jobs = await this.prisma.jobOutbox.findMany({
+      where: { id: { in: ids }, status: { in: ['PENDING', 'PROCESSING'] }, nextRunAt: { lte: now } },
+      orderBy: [{ lane: 'asc' }, { id: 'asc' }],
+    });
+    const groups = new Map<string, JobOutbox[]>();
+    for (const job of jobs) {
+      const productId = String((job.payloadJson as Prisma.JsonObject).productId);
+      const group = groups.get(productId);
+      if (group) group.push(job);
+      else groups.set(productId, [job]);
+    }
+    // A slow Telegram response holds only its own product, even across cron ticks.
+    await Promise.all([...groups].map(async ([productId, group]) => {
+      if (this.busyProducts.has(productId) || this.busyProducts.size >= pollLimit) return;
+      this.busyProducts.add(productId);
+      try {
+        for (const job of group) {
+          await this.waitForBroadcastSlot();
+          await this.processOne(job);
+        }
+      } finally {
+        this.busyProducts.delete(productId);
+      }
+    }));
+  }
+
+  private async pollGroup(group: 'orders' | 'other') {
+    if (this.processing.has(group)) return;
+    this.processing.add(group);
     try {
-      // High-priority TRANSACTIONAL lane first, then BROADCAST lane (rate-limited)
+      // Preserve receipt/delivery order without waiting for broadcasts or shop notices.
+      const now = new Date();
+      const filter: Prisma.JobOutboxWhereInput = group === 'orders'
+        ? { jobType: { in: orderJobs } }
+        : { jobType: { notIn: [SUPPLIER_PURCHASE, ...orderJobs, ...productNoticeJobs] } };
       const jobs = await this.prisma.jobOutbox.findMany({
         where: {
-          nextRunAt: { lte: new Date() },
+          nextRunAt: { lte: now },
           status: { in: [OutboxStatus.PENDING, OutboxStatus.PROCESSING] },
-          jobType: { not: SUPPLIER_PURCHASE },
+          ...filter,
         },
         orderBy: [{ lane: 'asc' }, { id: 'asc' }],
-        take: 15,
+        take: pollLimit,
       });
 
       for (const job of jobs) {
+        if (job.lane === OutboxLane.BROADCAST) await this.waitForBroadcastSlot();
         await this.processOne(job);
-        if (job.lane === OutboxLane.BROADCAST) {
-          // ~20 messages/sec max on broadcast lane
-          await new Promise((r) => setTimeout(r, 50));
-        }
       }
     } finally {
-      this.processing = false;
+      this.processing.delete(group);
     }
   }
 
@@ -85,7 +136,19 @@ export class OutboxWorker {
   }
 
   private async processOne(candidate: JobOutbox) {
+    // A worker may have stopped after claiming the final attempt.
+    if (productNoticeJobs.includes(candidate.jobType) && candidate.attempts >= maxNoticeAttempts) {
+      await this.prisma.jobOutbox.updateMany({
+        where: {
+          id: candidate.id, attempts: candidate.attempts, nextRunAt: { lte: new Date() },
+          status: { in: ['PENDING', 'PROCESSING'] },
+        },
+        data: { status: 'FAILED', lastError: 'Không xác nhận được kết quả sau khi gửi lại.' },
+      });
+      return;
+    }
     const supplierDelivery = candidate.jobType === DELIVER_SUPPLIER_ORDER;
+    const warrantyDelivery = candidate.jobType === 'DELIVER_WARRANTY_SWAP';
     const orderDelivery = supplierDelivery || candidate.jobType === 'DELIVER_ORDER';
     const leaseUntil = new Date(Date.now() + jobLeaseMs);
     const claimed = await this.prisma.jobOutbox.updateMany({
@@ -137,9 +200,12 @@ export class OutboxWorker {
       const user = await this.prisma.botUser.findFirst({
         where: { id: botUserId, botId: job.botId },
       });
-      if (!user || user.isBlocked) {
-        if (orderDelivery) throw new DeliveryError('Khách đã chặn bot hoặc không còn trong danh sách.');
-        await this.updateClaimed(this.prisma, job, { status: OutboxStatus.DONE, lastError: 'User blocked or missing' });
+      if (!user || user.isBlocked || (job.jobType === 'RESTOCK_ALERT' && user.adminBlocked)) {
+        if (orderDelivery || warrantyDelivery) throw new DeliveryError('Khách đã chặn bot hoặc không còn trong danh sách.');
+        await this.updateClaimed(this.prisma, job, {
+          status: OutboxStatus.DONE,
+          lastError: job.jobType === 'RESTOCK_ALERT' ? 'Khách bị chặn hoặc không còn trong danh sách.' : 'User blocked or missing',
+        });
         return;
       }
 
@@ -149,13 +215,8 @@ export class OutboxWorker {
       let sentOrder: Awaited<ReturnType<OutboxWorker['deliverOrder']>> | undefined;
       if (orderDelivery) {
         sentOrder = await this.deliverOrder(bot, chatId, BigInt(String(payload.orderId)), job.botId, user.id, !!payload.referralId, supplierDelivery);
-      } else if (job.jobType === 'DELIVER_WARRANTY_SWAP') {
-        await this.deliverWarrantySwap(
-          bot,
-          chatId,
-          String(payload.orderCode ?? ''),
-          BigInt(Number(payload.newAccountId)),
-        );
+      } else if (warrantyDelivery) {
+        await this.deliverWarrantySwap(bot, chatId, job.botId, user.id, payload);
       } else if (job.jobType === 'TICKET_ADMIN_REPLY') {
         await bot.api.sendMessage(
           chatId,
@@ -163,30 +224,51 @@ export class OutboxWorker {
           { parse_mode: 'HTML' },
         );
       } else if (job.jobType === 'RESTOCK_ALERT') {
-        await this.sendRestockAlert(
+        const sent = await this.sendRestockAlert(
           bot,
           chatId,
-          BigInt(Number(payload.productId)),
+          job.botId,
+          BigInt(String(payload.productId)),
+          typeof payload.text === 'string' ? payload.text : undefined,
+          typeof payload.buttonLabel === 'string' ? payload.buttonLabel : undefined,
         );
+        await this.updateClaimed(this.prisma, job, {
+          status: 'DONE', lastError: sent ? null : 'Sản phẩm đã ngừng bán.',
+        });
+        return;
       } else if (job.jobType === 'PAYMENT_NOTICE') {
-        if (payload.kind === 'PARTIAL' && typeof payload.orderId === 'string' && /^\d+$/.test(payload.orderId)) {
-          const currentOrder = await this.prisma.order.findFirst({
-            where: { id: BigInt(payload.orderId), botId: job.botId },
-            select: { status: true },
+        if (payload.kind === 'PARTIAL') {
+          const currentOrder = typeof payload.orderId === 'string' && /^\d+$/.test(payload.orderId) && await this.prisma.order.findFirst({
+            where: {
+              id: BigInt(payload.orderId), botId: job.botId, botUserId: user.id,
+              status: 'PENDING_PAYMENT', reservedUntil: { gt: new Date() },
+            },
+            select: {
+              orderCode: true,
+              allocations: { orderBy: { id: 'desc' }, take: 1, select: { id: true } },
+            },
           });
-          if (!currentOrder || currentOrder.status !== 'PENDING_PAYMENT') {
+          if (!currentOrder || !currentOrder.allocations.length
+            || (payload.allocationId != null && String(currentOrder.allocations[0].id) !== payload.allocationId)) {
             await this.updateClaimed(this.prisma, job, { status: OutboxStatus.DONE, lastError: 'Skipped stale partial notice' });
             return;
           }
+          // A balance embedded in a message (including older queued messages)
+          // can become stale while Telegram retries. Open the live invoice instead.
+          await bot.api.sendMessage(chatId,
+            `Đơn ${currentOrder.orderCode} đã nhận một phần tiền. Kiểm tra số tiền còn thiếu trước khi chuyển tiếp. Không dùng lại mã QR cũ.`,
+            { reply_markup: new InlineKeyboard().text('Kiểm tra thanh toán', `ord:chk:${payload.orderId}`) },
+          );
+        } else {
+          const helpOrderId = typeof payload.helpOrderId === 'string' && /^\d+$/.test(payload.helpOrderId)
+            ? payload.helpOrderId
+            : undefined;
+          await bot.api.sendMessage(
+            chatId,
+            String(payload.text),
+            helpOrderId ? { reply_markup: new InlineKeyboard().text('💬 Liên hệ hỗ trợ', `ord:help:${helpOrderId}`) } : undefined,
+          );
         }
-        const helpOrderId = typeof payload.helpOrderId === 'string' && /^\d+$/.test(payload.helpOrderId)
-          ? payload.helpOrderId
-          : undefined;
-        await bot.api.sendMessage(
-          chatId,
-          String(payload.text),
-          helpOrderId ? { reply_markup: new InlineKeyboard().text('💬 Liên hệ hỗ trợ', `ord:help:${helpOrderId}`) } : undefined,
-        );
       } else if (job.jobType === ORDER_PAYMENT_UI) {
         await this.updatePaymentMessage(bot, chatId, job.botId, payload);
       } else if (job.jobType === 'BROADCAST_MESSAGE') {
@@ -210,7 +292,7 @@ export class OutboxWorker {
         const delivered = await tx.order.updateMany({
           where: { id: sentOrder.id, botId: job.botId, status: 'PAID' },
           data: {
-            status: 'DELIVERED', deliveredAt: sentOrder.deliveredAt, warrantyExpiresAt: sentOrder.warrantyExpiresAt,
+            status: 'DELIVERED', adminStatus: null, deliveredAt: sentOrder.deliveredAt, warrantyExpiresAt: sentOrder.warrantyExpiresAt,
             paymentMessageId: null,
           },
         });
@@ -221,9 +303,16 @@ export class OutboxWorker {
         }
       });
     } catch (err) {
-      if (orderDelivery) {
+      if (orderDelivery || warrantyDelivery) {
         await this.handleDeliveryError(job, err, supplierDelivery);
       } else if (err instanceof AwaitingStock) {
+        if (err.blocked) {
+          await this.updateClaimed(this.prisma, job, {
+            status: 'PENDING', nextRunAt: new Date(Date.now() + 300_000),
+            attempts: { decrement: 1 }, lastError: 'Tạm dừng cấp quà vì có thành viên bị chặn.',
+          });
+          return;
+        }
         await this.prisma.$transaction(async tx => {
           const payload = job.payloadJson as { newcomerId: string; notified?: boolean };
           const owned = await this.updateClaimed(tx, job, {
@@ -248,11 +337,12 @@ export class OutboxWorker {
     });
     if (!settings.channelChat || settings.channelChat !== payload.channelChat) return { skipped: 'Kênh đã thay đổi.' };
     let text: string, label: string, target: string;
-    if (type === 'CHANNEL_RESTOCK' && settings.postRestocks) {
+    if (productChannelJobs.includes(type) && (payload.explicit === true || (type === 'CHANNEL_RESTOCK' && settings.postRestocks))) {
       const product = await this.prisma.product.findFirst({ where: { id: BigInt(String(payload.productId)), botId, isActive: true, isArchived: false } });
       if (!product) return { skipped: 'Sản phẩm đã ngừng bán.' };
       text = String(payload.text);
-      label = '🛒 Mua ngay';
+      const soldOut = product.stockMode === StockMode.ACCOUNT_POOL && product.availableCount === 0;
+      label = typeof payload.buttonLabel === 'string' ? payload.buttonLabel : soldOut ? 'Xem sản phẩm' : '🛒 Mua ngay';
       target = 'product_' + product.id;
     } else if (type === 'CHANNEL_REFERRAL' && settings.postReferrals && settings.enableReferrals) {
       const ref = await this.prisma.referral.findFirstOrThrow({ where: { id: BigInt(String(payload.referralId)), newcomer: { botId }, status: 'COMPLETED' },
@@ -284,6 +374,7 @@ export class OutboxWorker {
       include: {
         bot: { select: { uiConfigJson: true } },
         product: true,
+        deliveryContent: true,
         supplierPurchase: true,
         accounts: {
           where: { status: AccountStatus.SOLD },
@@ -322,9 +413,8 @@ export class OutboxWorker {
     const infinite = !reward && !supplierDelivery && (snap.stockMode ?? order.product.stockMode) === StockMode.INFINITE;
     let creds: string[] = [];
     if (infinite) {
-      if (order.product.infiniteContentEncrypted) {
-        creds = [this.crypto.decrypt(order.product.infiniteContentEncrypted)];
-      }
+      const encrypted = order.deliveryContent?.encrypted ?? order.product.infiniteContentEncrypted;
+      if (encrypted) creds = [this.crypto.decrypt(encrypted)];
     } else {
       creds = order.accounts.map((a) =>
         this.crypto.decrypt(a.credentialEncrypted),
@@ -430,20 +520,29 @@ export class OutboxWorker {
       await bot.api.deleteMessage(chatId, messageId).catch(() =>
         bot.api.editMessageReplyMarkup(chatId, messageId, { reply_markup: new InlineKeyboard() }).catch(() => undefined));
     }
+    if (payload.purpose === 'removeOnly') return;
     const order = await this.prisma.order.findFirst({
-      where: { id: BigInt(String(payload.orderId)), botId },
-      include: { bot: { select: { uiConfigJson: true } }, supplierPurchase: { select: { orderId: true } } },
+      where: { id: BigInt(String(payload.orderId)), botId, botUserId: BigInt(String(payload.botUserId)) },
+      include: {
+        bot: { select: { uiConfigJson: true } }, supplierPurchase: { select: { orderId: true } },
+        allocations: { select: { allocatedVnd: true } },
+      },
     });
-    if (!order) return;
+    if (!order || (payload.purpose === 'expiry' && order.status !== 'EXPIRED')) return;
     const ui: BotUiConfig = { ...DEFAULT_BOT_UI_CONFIG, ...((order.bot.uiConfigJson as Partial<BotUiConfig>) ?? {}) };
     const code = order.orderCode;
     const kb = new InlineKeyboard();
     let text: string;
     if (order.status === 'EXPIRED' || order.status === 'CANCELLED') {
-      text = order.status === 'EXPIRED'
-        ? `⌛ Đơn ${code} đã hết hạn thanh toán, mã QR đã được gỡ.\nNếu bạn đã chuyển khoản, bấm Liên hệ hỗ trợ để shop kiểm tra.`
-        : `Đơn ${code} đã được shop huỷ, mã QR không còn hiệu lực.`;
-      kb.text('🔁 Mua lại', `buy:${order.productId}:${order.quantity}`).row();
+      const paid = order.allocations.reduce((sum, row) => sum + row.allocatedVnd, 0n);
+      if (order.status === 'EXPIRED' && paid > 0n) {
+        text = `⌛ Đơn ${code} đã hết hạn thanh toán. Shop đã nhận một phần tiền (${formatVnd(paid)}).\nKhông chuyển thêm tiền. Bấm Liên hệ hỗ trợ và gửi biên lai để shop kiểm tra.`;
+      } else {
+        text = order.status === 'EXPIRED'
+          ? `⌛ Đơn ${code} đã hết hạn thanh toán, mã QR đã được gỡ.\nNếu bạn đã chuyển khoản, bấm Liên hệ hỗ trợ để shop kiểm tra.`
+          : `Đơn ${code} đã được shop huỷ, mã QR không còn hiệu lực.`;
+        kb.text('🔁 Mua lại', `buy:${order.productId}:${order.quantity}`).row();
+      }
       kb.text('💬 Liên hệ hỗ trợ', `ord:help:${order.id}`).row();
     } else if (order.status === 'PAID' && order.supplierPurchase) {
       // Local orders deliver immediately with the unified payment-success message.
@@ -472,8 +571,22 @@ export class OutboxWorker {
       });
       if (!owned.count || !terminal) return;
       if (blocked) await tx.botUser.updateMany({ where: { id: BigInt(botUserId), botId: job.botId }, data: { isBlocked: true } });
-      const order = await tx.order.findFirst({ where: { id: BigInt(orderId), botId: job.botId, status: 'PAID' } });
+      const warranty = job.jobType === 'DELIVER_WARRANTY_SWAP';
+      const order = await tx.order.findFirst({ where: {
+        id: BigInt(orderId), botId: job.botId, botUserId: BigInt(botUserId), status: warranty ? 'DELIVERED' : 'PAID',
+      } });
       if (!order) return;
+      if (warranty) {
+        const ticketId = BigInt(String((job.payloadJson as Prisma.JsonObject).ticketId));
+        const ticket = await tx.ticket.updateMany({
+          where: { id: ticketId, botId: job.botId, orderId: order.id, botUserId: order.botUserId },
+          data: { isUrgent: true, status: 'NEED_REPLY', closedAt: null },
+        });
+        if (ticket.count) await tx.ticketMessage.create({ data: {
+          ticketId, senderType: 'SYSTEM',
+          content: 'Chưa gửi được tài khoản đổi qua Telegram. ' + issue + ' Kiểm tra giao hàng trước khi cấp đổi tiếp.',
+        } });
+      }
       if (supplierDelivery) {
         await tx.supplierPurchase.updateMany({
           where: { orderId: order.id, status: 'ACQUIRED' }, data: { status: 'REVIEW', issue },
@@ -486,14 +599,29 @@ export class OutboxWorker {
   private async deliverWarrantySwap(
     bot: Awaited<ReturnType<TelegramManagerService['getOrCreateBot']>>,
     chatId: number,
-    orderCode: string,
-    newAccountId: bigint,
+    botId: bigint,
+    botUserId: bigint,
+    payload: Record<string, unknown>,
   ) {
-    const acc = await this.prisma.productAccount.findUnique({
-      where: { id: newAccountId },
+    const acc = await this.prisma.productAccount.findFirst({
+      where: {
+        id: BigInt(String(payload.newAccountId)), botId, status: AccountStatus.WARRANTY_REPLACED,
+        orderId: BigInt(String(payload.orderId)),
+        order: {
+          botId, botUserId, orderCode: String(payload.orderCode), status: 'DELIVERED',
+          tickets: { some: { id: BigInt(String(payload.ticketId)), botId, botUserId } },
+        },
+      },
+      select: { credentialEncrypted: true },
     });
-    if (!acc) return;
+    if (!acc) throw new DeliveryError('Tài khoản đổi không còn khớp với đơn hàng đã giao.');
     const plain = this.crypto.decrypt(acc.credentialEncrypted);
+    const orderCode = String(payload.orderCode);
+    if (plain.length > 3800) {
+      await bot.api.sendDocument(chatId, new InputFile(Buffer.from(plain, 'utf8'), `warranty_${orderCode}.txt`),
+        { caption: `Tài khoản đổi bảo hành đơn ${orderCode}` });
+      return;
+    }
     await bot.api.sendMessage(
       chatId,
       `Bảo hành đơn ${orderCode}: shop đã cấp tài khoản đổi mới cho bạn:\n\n${plain}`,
@@ -503,21 +631,26 @@ export class OutboxWorker {
   private async sendRestockAlert(
     bot: Awaited<ReturnType<TelegramManagerService['getOrCreateBot']>>,
     chatId: number,
+    botId: bigint,
     productId: bigint,
+    text?: string,
+    buttonLabel?: string,
   ) {
-    const prod = await this.prisma.product.findUnique({
-      where: { id: productId }, include: { bot: { select: { uiConfigJson: true } } },
+    const prod = await this.prisma.product.findFirst({
+      where: { id: productId, botId, isActive: true, isArchived: false }, include: { bot: { select: { uiConfigJson: true } } },
     });
-    if (!prod || !prod.isActive) return;
+    if (!prod) return;
 
-    const kb = new InlineKeyboard().text('Mua ngay', `prod:${prod.id}`);
+    const soldOut = prod.stockMode === StockMode.ACCOUNT_POOL && prod.availableCount === 0;
+    const heading = soldOut ? '🔔 Thông báo hàng về' : 'Hàng đã về kho.';
+    const kb = new InlineKeyboard().text(buttonLabel ?? (soldOut ? 'Xem sản phẩm' : 'Mua ngay'), `prod:${prod.id}`);
     const stockText =
       prod.stockMode === StockMode.INFINITE
         ? 'Còn ∞'
-        : `Còn ${prod.availableCount}`;
-    await bot.api.sendMessage(
+        : prod.stockMode === StockMode.SUPPLIER_API ? 'Theo nhà cung cấp' : `Còn ${prod.availableCount}`;
+    return bot.api.sendMessage(
       chatId,
-      `Hàng đã về kho.\n\nSản phẩm: ${prod.name}\nGiá: ${formatVnd(prod.priceVnd, (prod.bot.uiConfigJson as Partial<BotUiConfig>)?.currencyLabel)}\nTồn kho: ${stockText}`,
+      text ?? `${heading}\n\nSản phẩm: ${prod.name}\nGiá: ${formatVnd(prod.priceVnd, (prod.bot.uiConfigJson as Partial<BotUiConfig>)?.currencyLabel)}\nTồn kho: ${stockText}`,
       { reply_markup: kb },
     );
   }
@@ -537,13 +670,39 @@ export class OutboxWorker {
     if (errObj?.error_code === 403 && (job.payloadJson as Record<string, unknown>)?.botUserId) {
       const payload = job.payloadJson as Record<string, unknown>;
       await this.prisma.$transaction(async tx => {
-        const owned = await this.updateClaimed(tx, job, { status: OutboxStatus.DONE, lastError: '403 Blocked by user' });
+        const owned = await this.updateClaimed(tx, job, {
+          status: OutboxStatus.DONE,
+          lastError: job.jobType === 'RESTOCK_ALERT' ? '403 · Khách đã chặn bot.' : '403 Blocked by user',
+        });
         if (!owned.count) return;
         await tx.botUser.updateMany({
           where: { id: BigInt(String(payload.botUserId)), botId: job.botId },
           data: { isBlocked: true },
         });
       });
+      return;
+    }
+
+    if (productNoticeJobs.includes(job.jobType)) {
+      const code = errObj?.error_code;
+      const limited = code === 429;
+      const permanent = code !== undefined && code >= 400 && code < 500 && !limited && code !== 408;
+      const final = permanent || job.attempts >= maxNoticeAttempts;
+      const retryAfter = Number(errObj?.parameters?.retry_after);
+      const delay = limited && Number.isFinite(retryAfter) && retryAfter > 0
+          ? (retryAfter + 1) * 1000 : 5000;
+      // Keep raw errors (which may contain bot tokens or customer data) out of the status UI.
+      const reason = limited ? 'Telegram giới hạn tốc độ gửi.'
+        : code === 403 ? 'Bot không có quyền đăng lên kênh.'
+        : code === 401 ? 'Telegram từ chối mã truy cập của bot.'
+        : code === 400 ? 'Telegram từ chối nội dung hoặc địa chỉ nhận.'
+        : code ? `Telegram trả lỗi ${code}.` : 'Không gửi được thông báo qua Telegram.';
+      const lastError = final ? `${reason} Đã dừng sau ${job.attempts} lần gửi.` : reason;
+      await this.updateClaimed(this.prisma, job, {
+        status: final ? 'FAILED' : 'PENDING', lastError,
+        ...(!final && { nextRunAt: new Date(Date.now() + delay) }),
+      });
+      this.logger.warn(`Product notice #${job.id} attempt ${job.attempts}: ${lastError}`);
       return;
     }
 

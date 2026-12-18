@@ -9,6 +9,21 @@ export type AccountStatus =
   | 'WARRANTY_REPLACED'
   | 'DEFECTIVE';
 
+export const adminOrderStatuses = {
+  PENDING_PAYMENT: 'Chờ thanh toán',
+  COLLECTING_INFO: 'Đang lấy thông tin',
+  PROCESSING: 'Đang xử lý',
+  PAID: 'Đã thanh toán - chờ hàng',
+  FULFILLING: 'Đang cấp hàng',
+  DELIVERED: 'Hoàn thành',
+  PARTIALLY_DELIVERED: 'Đã giao một phần',
+  CHECKING_PAYMENT: 'Đang kiểm tra giao dịch',
+  CANCELLED: 'Đã huỷ',
+  REFUNDED: 'Đã hoàn tiền',
+} as const;
+
+export type AdminOrderStatus = keyof typeof adminOrderStatuses;
+
 export type OrderStatus =
   | 'PENDING_PAYMENT'
   | 'PAID'
@@ -18,7 +33,7 @@ export type OrderStatus =
   | 'EXCEPTION'
   | 'REFUNDED';
 
-export type PaymentMethod = 'BANK_TRANSFER' | 'POINTS' | 'MANUAL_DEV';
+export type PaymentMethod = 'BANK_TRANSFER' | 'POINTS' | 'MANUAL_DEV' | 'BINANCE_USDT';
 export type OrderSource = 'DIRECT' | 'MARKETPLACE';
 
 export type TicketStatus = 'NEED_REPLY' | 'WAITING_CUSTOMER' | 'CLOSED';
@@ -323,6 +338,60 @@ export function formatVnd(amount: number | bigint | string, label: BotUiConfig['
   const numeric = typeof amount === 'bigint' ? Number(amount) : Number(amount);
   const value = Number.isFinite(numeric) ? Math.trunc(numeric) : 0;
   return value.toLocaleString('en-US') + (label === 'VND' || label === 'VNĐ' ? ' ' + label : 'đ');
+}
+
+export const productNoticeTypes = ['RESTOCK', 'SALE', 'CUSTOM'] as const;
+export type ProductNoticeType = typeof productNoticeTypes[number];
+export interface ProductNotice {
+  noticeType?: ProductNoticeType;
+  quantity?: number;
+  salePriceVnd?: number;
+  title?: string;
+  message?: string;
+}
+
+export function validateProductNotice(notice: ProductNotice, priceVnd: number | bigint) {
+  const kind = notice.noticeType ?? 'RESTOCK';
+  if (!productNoticeTypes.includes(kind)) return 'Loại thông báo không hợp lệ.';
+  if (notice.quantity !== undefined && (kind !== 'RESTOCK' || !Number.isSafeInteger(notice.quantity) || notice.quantity < 0)) {
+    return 'Số lượng hàng về phải là số nguyên từ 0 trở lên.';
+  }
+  if (kind === 'SALE') {
+    const price = notice.salePriceVnd;
+    if (price === undefined || !Number.isSafeInteger(price) || price <= 0) return 'Nhập giá khuyến mãi nguyên dương.';
+    if (price > priceVnd) return 'Giá khuyến mãi không được cao hơn giá sản phẩm.';
+  } else if (notice.salePriceVnd !== undefined) return 'Chỉ nhập giá ưu đãi cho tin khuyến mãi.';
+  if (notice.title && (kind !== 'CUSTOM' || notice.title.length > 100 || /[\r\n]/.test(notice.title))) {
+    return 'Tiêu đề tùy chỉnh chỉ được có một dòng, tối đa 100 ký tự.';
+  }
+  if (kind === 'CUSTOM' && !notice.message?.trim()) return 'Nhập nội dung thông báo.';
+  if ((notice.message?.length ?? 0) > 2000) return 'Nội dung tối đa 2.000 ký tự.';
+  return '';
+}
+
+export function productNoticeText(
+  product: { name: string; priceVnd: number | bigint; stockMode: StockMode; availableCount: number },
+  notice: ProductNotice,
+  currency?: BotUiConfig['currencyLabel'],
+) {
+  const price = formatVnd(product.priceVnd, currency);
+  const name = `Sản phẩm: ${product.name}`;
+  let lines: string[];
+  if (notice.noticeType === 'CUSTOM') {
+    lines = [notice.title?.trim() || '📢 Thông báo', '', name];
+  } else if (notice.noticeType === 'SALE') {
+    const sale = notice.salePriceVnd!;
+    lines = ['🔥 Khuyến mãi', '', name];
+    if (sale < product.priceVnd) lines.push(`Giá gốc: ${price}`);
+    lines.push(`Giá ưu đãi: ${formatVnd(sale, currency)}`);
+  } else {
+    const stock = product.stockMode === 'INFINITE' ? '∞' : product.stockMode === 'SUPPLIER_API' ? 'Theo nhà cung cấp' : product.availableCount;
+    const quantity = notice.quantity ?? stock;
+    lines = [quantity === 0 ? '🔔 Thông báo hàng về' : '📦 Có hàng mới', '', name, `Giá: ${price}`,
+      notice.quantity === undefined ? `Còn lại: ${stock}` : `Số lượng: ${notice.quantity.toLocaleString('vi-VN')}`];
+  }
+  if (notice.message?.trim()) lines.push('', notice.message.trim());
+  return lines.join('\n');
 }
 
 // ---------------------------------------------------------------------------

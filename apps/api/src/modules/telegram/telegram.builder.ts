@@ -1,5 +1,13 @@
+import { iconLookup, premiumIcons } from './premium-icons';
+import { orderListPage } from './order-list';
+import { quickMenu } from './quick-menu';
 import { Bot, Context, GrammyError, InlineKeyboard, InputFile, InputMediaBuilder } from 'grammy';
 import QRCode from 'qrcode';
+import { reserveMomoDeposit } from '../payments/momo-amount';
+import { BinanceMethod, binanceLabels } from '../payments/binance-routes';
+import { binanceCredentials, binanceInvoice } from '../payments/binance-history';
+import { acbBankBin } from '../payments/payment-settings';
+
 import { renderVietQrCard } from './vietqr-card';
 import { localBannerPath } from '../categories/category-banner';
 import { communityFields, getShortInviteCode, joinPrompt, qualifyReferral, rememberStart } from './community';
@@ -11,14 +19,16 @@ import {
   TicketSenderType,
   TicketStatus,
 } from '@prisma/client';
-import { BotUiButtonIconKey, BotUiConfig, buildVietQrPayload, categoryHeaderParts, DEFAULT_PREMIUM_BUTTON_ICONS, formatVnd, matchDefaultPremiumIcons, mergeBotUiConfig, productDetailParts, readProductSettings } from '@bot/shared';
+import { BotUiConfig, buildVietQrPayload, categoryHeaderParts, formatVnd, matchDefaultPremiumIcons, mergeBotUiConfig, productDetailParts, readProductSettings } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { OrdersService } from '../orders/orders.service';
 import { TicketsService } from '../tickets/tickets.service';
 import { linkShopCheckout, telegramCheckoutCode } from '../payments/shop-checkout';
-import { BinanceCheckoutSnapshot, domesticChannelWhere, formatUsdtAmount, isBinanceReady, paymentSettings, vietQrPaymentDetails } from '../payments/payment-settings';
+import { domesticChannelWhere, formatUsdtAmount, isBinanceReady, momoAmountsEnabled, paymentSettings, vietQrPaymentDetails } from '../payments/payment-settings';
 import { withIcon } from './payment-message';
+
+const depositAmounts = [10000, 20000, 50000, 100000, 200000, 500000];
 
 export interface TelegramBotDeps {
   prisma: PrismaService;
@@ -29,9 +39,8 @@ export interface TelegramBotDeps {
 
 const pendingTicketOrderByUser = new Map<string, bigint>();
 const pendingQtyProductByUser = new Map<string, { productId: bigint; maxQty: number }>();
-const premiumUnsupportedUntilByBot = new Map<string, number>();
 const lastUiMessageIdByChat = new Map<string, number>();
-let defaultPremiumIconsCache: { expiresAt: number; icons: Partial<Record<BotUiButtonIconKey, string>> } | null = null;
+let defaultPremiumIconsCache: { expiresAt: number; stickers: Awaited<ReturnType<Bot['api']['getForumTopicIconStickers']>> } | null = null;
 
 function chunkArray<T>(arr: T[], size: number): T[][] {
   const out: T[][] = [];
@@ -55,56 +64,22 @@ async function acknowledgeCallback(ctx: Context, options?: Parameters<Context['a
   }
 }
 
-function stripKeyboardIcons(replyMarkup: InlineKeyboard) {
-  return {
-    inline_keyboard: replyMarkup.inline_keyboard.map((row) =>
-      row.map((btn) => {
-        if ('icon_custom_emoji_id' in btn) {
-          const copy = { ...btn };
-          delete (copy as { icon_custom_emoji_id?: string }).icon_custom_emoji_id;
-          return copy;
-        }
-        return btn;
-      }),
-    ),
-  };
-}
-
-function isCustomEmojiError(err: unknown) {
-  if (!(err instanceof GrammyError) || err.error_code !== 400) return false;
-  return /icon_custom_emoji_id|custom.?emoji|document_invalid|premium/i.test(err.description);
-}
-
 async function safeEditOrReply(
   ctx: Context,
   text: string,
-  replyMarkup: InlineKeyboard | ((usePremium: boolean) => InlineKeyboard),
+  replyMarkup: InlineKeyboard,
   isRefresh = false,
-  premiumBotKey?: string,
 ) {
-  const link_preview_options = { is_disabled: true };
-  const tryPremium =
-    !premiumBotKey || (premiumUnsupportedUntilByBot.get(premiumBotKey) ?? 0) <= Date.now();
-  const primaryMarkup =
-    typeof replyMarkup === 'function' ? replyMarkup(tryPremium) : replyMarkup;
-  const fallbackMarkup = () =>
-    typeof replyMarkup === 'function' ? replyMarkup(false) : stripKeyboardIcons(primaryMarkup);
-
-  const markPremiumUnsupported = () => {
-    if (premiumBotKey) {
-      premiumUnsupportedUntilByBot.set(premiumBotKey, Date.now() + 10 * 60 * 1000);
-    }
+  const options = {
+    reply_markup: replyMarkup,
+    parse_mode: 'HTML' as const,
+    link_preview_options: { is_disabled: true },
   };
-
   const chatKey = ctx.chat?.type === 'private' ? `${ctx.me.id}:${ctx.chat.id}` : null;
 
   if (ctx.callbackQuery?.message) {
     try {
-      await ctx.editMessageText(text, {
-        reply_markup: primaryMarkup,
-        parse_mode: 'HTML',
-        link_preview_options,
-      });
+      await ctx.editMessageText(text, options);
       if (chatKey) lastUiMessageIdByChat.set(chatKey, ctx.callbackQuery.message.message_id);
       await acknowledgeCallback(
         ctx,
@@ -112,24 +87,6 @@ async function safeEditOrReply(
       );
       return;
     } catch (err) {
-      if (isCustomEmojiError(err)) {
-        markPremiumUnsupported();
-        try {
-          await ctx.editMessageText(text, {
-            reply_markup: fallbackMarkup(),
-            parse_mode: 'HTML',
-            link_preview_options,
-          });
-          if (chatKey) lastUiMessageIdByChat.set(chatKey, ctx.callbackQuery.message.message_id);
-          await acknowledgeCallback(
-            ctx,
-            isRefresh ? { text: 'Đã cập nhật mới nhất' } : undefined,
-          );
-          return;
-        } catch {
-          // Fall through to reply
-        }
-      }
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('message is not modified')) {
         if (chatKey) lastUiMessageIdByChat.set(chatKey, ctx.callbackQuery.message.message_id);
@@ -140,22 +97,7 @@ async function safeEditOrReply(
   }
   const previousTrackedId = chatKey ? lastUiMessageIdByChat.get(chatKey) : undefined;
   const callbackMsgId = ctx.callbackQuery?.message?.message_id;
-  let sent;
-  try {
-    sent = await ctx.reply(text, {
-      reply_markup: primaryMarkup,
-      parse_mode: 'HTML',
-      link_preview_options,
-    });
-  } catch (err) {
-    if (!isCustomEmojiError(err)) throw err;
-    markPremiumUnsupported();
-    sent = await ctx.reply(text, {
-      reply_markup: fallbackMarkup(),
-      parse_mode: 'HTML',
-      link_preview_options,
-    });
-  }
+  const sent = await ctx.reply(text, options);
   if (chatKey && sent?.message_id) {
     lastUiMessageIdByChat.set(chatKey, sent.message_id);
     if (previousTrackedId && previousTrackedId !== sent.message_id && previousTrackedId !== callbackMsgId && ctx.chat) {
@@ -189,16 +131,10 @@ function addCategoryButton(
   const rawIcon = category.iconEmoji?.trim() || '';
   const custom = rawIcon.match(/^\{\{(\d{1,20})\}\}$/);
   const isDefaultIcon = !rawIcon || /^[📁📂🛒]\uFE0F?$/u.test(rawIcon);
-  if (custom) {
-    kb.text(category.name.slice(0, 32), `cat:${category.id}`).icon(custom[1]);
-    return;
-  }
-  if (isDefaultIcon && defaultPremiumIconId) {
-    kb.text(category.name.slice(0, 32), `cat:${category.id}`).icon(defaultPremiumIconId);
-    return;
-  }
-  const icon = isDefaultIcon ? '🛒' : rawIcon;
+  const icon = custom || isDefaultIcon ? '🛒' : rawIcon;
+  const id = custom?.[1] ?? (isDefaultIcon ? defaultPremiumIconId : undefined);
   kb.text(`${icon} ${category.name}`.slice(0, 32), `cat:${category.id}`);
+  if (id) kb.icon(id);
 }
 
 function categoryHtml(text: string) {
@@ -215,11 +151,7 @@ function parseMenuButton(label: string, configuredIconId?: string) {
     configuredIconId && /^\d{1,20}$/.test(configuredIconId.trim())
       ? configuredIconId.trim()
       : inlineMatch?.[1];
-  let clean = label.replace(/\{\{\d{1,20}\}\}/g, '').trim();
-  if (iconId) {
-    // Strip leading standard emoji so Premium custom emoji replaces it cleanly
-    clean = clean.replace(/^(?:\p{Extended_Pictographic}|\uFE0F|\u200D)+\s*/u, '').trim() || clean;
-  }
+  const clean = label.replace(/\{\{\d{1,20}\}\}/g, '').trim();
   return { text: (clean || label).slice(0, 62), iconId };
 }
 
@@ -270,16 +202,19 @@ export function createShopBot(
     });
   };
 
+  let recentConfig: { ui: BotUiConfig; expiresAt: number } | undefined;
   const getBotConfig = async (): Promise<BotUiConfig> => {
     const row = await deps.prisma.bot.findUnique({
       where: { id: botId },
       select: { uiConfigJson: true },
     });
-    return mergeBotUiConfig(
+    const ui = mergeBotUiConfig(
       row?.uiConfigJson && typeof row.uiConfigJson === 'object'
         ? (row.uiConfigJson as Partial<BotUiConfig>)
         : null,
     );
+    recentConfig = { ui, expiresAt: Date.now() + 30_000 };
+    return ui;
   };
 
   const usesEnglish = async (ctx: Context) => {
@@ -329,25 +264,28 @@ export function createShopBot(
     return `${value.toLocaleString('en-US')} ${currencyLabel}`;
   };
 
-  // Fetch official Telegram custom emoji icons (cached for 6 hours)
-  const getDefaultPremiumIcons = async (): Promise<Partial<Record<BotUiButtonIconKey, string>>> => {
+  const getStickers = async () => {
     if (defaultPremiumIconsCache && defaultPremiumIconsCache.expiresAt > Date.now()) {
-      return defaultPremiumIconsCache.icons;
+      return defaultPremiumIconsCache.stickers;
     }
-    try {
-      const stickers = await bot.api.getForumTopicIconStickers();
-      const icons = matchDefaultPremiumIcons(stickers);
-      if (Object.keys(icons).length > 0) {
-        defaultPremiumIconsCache = { expiresAt: Date.now() + 6 * 60 * 60 * 1000, icons };
-      }
-      return icons;
-    } catch {
-      return { ...DEFAULT_PREMIUM_BUTTON_ICONS };
-    }
+    const result = await bot.api.getForumTopicIconStickers().catch(() => []);
+    const stickers = Array.isArray(result) ? result : [];
+    defaultPremiumIconsCache = {
+      stickers,
+      expiresAt: Date.now() + (stickers.length ? 6 * 60 * 60 * 1000 : 30_000),
+    };
+    return stickers;
   };
 
+  bot.api.config.use(premiumIcons(async () => {
+    const ui = recentConfig && recentConfig.expiresAt > Date.now()
+      ? recentConfig.ui
+      : await getBotConfig().catch(() => null);
+    return iconLookup(await getStickers(), ui?.buttonIcons ?? {});
+  }));
+
   const renderMainMenu = async (ctx: Context, isRefresh = false) => {
-    const [ui, botRow, user, english, defaultIcons] = await Promise.all([
+    const [ui, botRow, user, english, stickers] = await Promise.all([
       getBotConfig(),
       deps.prisma.bot.findUniqueOrThrow({
         where: { id: botId },
@@ -355,7 +293,7 @@ export function createShopBot(
       }),
       ctx.chat?.type === 'private' ? upsertUser(ctx) : Promise.resolve(null),
       usesEnglish(ctx),
-      getDefaultPremiumIcons(),
+      getStickers(),
     ]);
 
     const isPrivate = ctx.chat?.type === 'private';
@@ -363,11 +301,9 @@ export function createShopBot(
       (b) => b.label.trim() && /^https?:\/\//i.test(b.url.trim()),
     );
 
-    const buildMainKeyboard = (usePremium: boolean) => {
+    const buildMainKeyboard = () => {
       const kb = new InlineKeyboard();
-      const icons: Partial<Record<BotUiButtonIconKey, string>> = usePremium
-        ? { ...defaultIcons, ...(ui.buttonIcons ?? {}) }
-        : {};
+      const icons = { ...matchDefaultPremiumIcons(stickers), ...ui.buttonIcons };
 
       // Row 1: Mua Hàng | Đơn hàng của tôi
       addMenuButton(kb, english ? '🛒 Shop' : ui.shopBtnLabel, 'menu:shop', icons.shop);
@@ -424,7 +360,7 @@ export function createShopBot(
             kb,
             btn.label.trim().slice(0, 32),
             btn.url.trim(),
-            usePremium ? btn.iconEmojiId : undefined,
+            btn.iconEmojiId,
           );
         }
         kb.row();
@@ -466,11 +402,11 @@ export function createShopBot(
       );
     }
 
-    await safeEditOrReply(ctx, sections.join('\n\n'), buildMainKeyboard, isRefresh, String(botId));
+    await safeEditOrReply(ctx, sections.join('\n\n'), buildMainKeyboard(), isRefresh);
   };
 
-  const renderShopMenu = async (ctx: Context, isRefresh = false) => {
-    const [ui, botRow, categories, featured, english, defaultIcons] = await Promise.all([
+  const renderShopMenu = async (ctx: Context, isRefresh = false, preserveInvoice = false) => {
+    const [ui, botRow, categories, featured, english, stickers] = await Promise.all([
       getBotConfig(),
       deps.prisma.bot.findUnique({ where: { id: botId }, select: { channelUrl: true } }),
       deps.prisma.category.findMany({
@@ -485,7 +421,7 @@ export function createShopBot(
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       }),
       usesEnglish(ctx),
-      getDefaultPremiumIcons(),
+      getStickers(),
     ]);
 
     const visibleFeatured = featured.filter((prod) => {
@@ -494,11 +430,9 @@ export function createShopBot(
       return true;
     });
 
-    const buildShopKeyboard = (usePremium: boolean) => {
+    const buildShopKeyboard = () => {
       const kb = new InlineKeyboard();
-      const icons: Partial<Record<BotUiButtonIconKey, string>> = usePremium
-        ? { ...defaultIcons, ...(ui.buttonIcons ?? {}) }
-        : {};
+      const icons = { ...matchDefaultPremiumIcons(stickers), ...ui.buttonIcons };
 
       for (const row of chunkArray(categories, ui.mainMenuColumns)) {
         for (const cat of row) {
@@ -512,13 +446,12 @@ export function createShopBot(
         const rawEmoji = settings.emoji?.trim() || '';
         const customEmoji = rawEmoji.match(/^\{\{(\d{1,20})\}\}$/)?.[1];
         const baseLabel = formatProductBtn(ui, prod, prod.isFeatured ? ui.featuredPrefix : '');
-        if (usePremium && (customEmoji || (!rawEmoji && icons.shop))) {
-          kb.text(baseLabel, `prod:${prod.id}`).icon(customEmoji || icons.shop!).row();
-        } else {
-          const prefixEmoji = customEmoji ? '🛍️' : rawEmoji || '🛍️';
-          const label = baseLabel.startsWith(prefixEmoji) ? baseLabel : `${prefixEmoji} ${baseLabel}`.slice(0, 62);
-          kb.text(label, `prod:${prod.id}`).row();
-        }
+        const iconId = customEmoji || (!rawEmoji ? icons.shop : undefined);
+        const prefix = customEmoji || !rawEmoji ? '🛍️' : rawEmoji;
+        const label = baseLabel.startsWith(prefix) ? baseLabel : `${prefix} ${baseLabel}`;
+        kb.text(label.slice(0, 62), `prod:${prod.id}`);
+        if (iconId) kb.icon(iconId);
+        kb.row();
       }
 
       if (ui.showRefreshBtn) addMenuButton(kb, withIcon('🔄', ui.refreshBtnLabel), 'menu:shop:refresh', icons.refresh);
@@ -545,25 +478,29 @@ export function createShopBot(
         english ? 'No products are currently available.' : 'Hiện chưa có sản phẩm nào đang mở bán.',
       );
     }
-    await safeEditOrReply(ctx, sections.join('\n\n'), buildShopKeyboard, isRefresh, String(botId));
+    if (preserveInvoice) {
+      await ctx.reply(sections.join('\n\n'), {
+        parse_mode: 'HTML', reply_markup: buildShopKeyboard(), link_preview_options: { is_disabled: true },
+      });
+      return;
+    }
+    await safeEditOrReply(ctx, sections.join('\n\n'), buildShopKeyboard(), isRefresh);
   };
 
   const renderDeposit = async (ctx: Context) => {
     const user = await upsertUser(ctx);
     if (!user || !ctx.from) return;
-    const [ui, botRow, channel, english] = await Promise.all([
+    if (user.adminBlocked) return ctx.reply('Tài khoản hiện không thể nạp tiền. Vui lòng liên hệ hỗ trợ.');
+    const [ui, channel, english] = await Promise.all([
       getBotConfig(),
-      deps.prisma.bot.findUnique({ where: { id: botId }, select: { paymentSettingsJson: true } }),
       deps.prisma.paymentChannel.findFirst({
         where: { botId, ...domesticChannelWhere(), isActive: true },
         orderBy: { id: 'desc' },
-        select: { bankCode: true, accountNumber: true, accountHolder: true },
+        select: { id: true, provider: true, bankBin: true, bankCode: true, accountNumber: true, accountHolder: true },
       }),
       usesEnglish(ctx),
     ]);
 
-    const payConfig = paymentSettings(botRow?.paymentSettingsJson ?? null, 10);
-    const binanceReady = isBinanceReady(payConfig);
     const balance = escapeHtml(formatBalance(user.pointsBalance, ui.currencyLabel));
     const memo = `NAP ${ctx.from.id}`;
 
@@ -584,17 +521,8 @@ export function createShopBot(
       );
     }
 
-    if (binanceReady) {
-      lines.push('', '🟡 <b>Binance / USDT:</b>');
-      if (payConfig.binancePayId) lines.push(`🆔 Binance Pay ID: <code>${escapeHtml(payConfig.binancePayId)}</code>`);
-      if (payConfig.binanceAccountName) lines.push(`${english ? 'Account' : 'Tên tài khoản'}: ${escapeHtml(payConfig.binanceAccountName)}`);
-      if (payConfig.binanceWalletAddress) {
-        lines.push(`💼 ${english ? 'Wallet' : 'Địa chỉ ví'} (${escapeHtml(payConfig.binanceNetwork)}): <code>${escapeHtml(payConfig.binanceWalletAddress)}</code>`);
-      }
-      lines.push(`${english ? 'Note' : 'Ghi chú'}: <code>${escapeHtml(memo)}</code>`);
-    }
-
-    if (!channel && !binanceReady) {
+    // Wallet deposits have no USDT invoice or reliable buyer reference.
+    if (!channel) {
       lines.push('', escapeHtml(ui.supportContact));
     } else {
       lines.push(
@@ -605,8 +533,17 @@ export function createShopBot(
       );
     }
 
-    const kb = new InlineKeyboard()
-      .text(english ? '💁 Support' : ui.supportBtnLabel, 'menu:support')
+    const kb = new InlineKeyboard();
+    if (channel && momoAmountsEnabled(channel)) {
+      lines.push('', english
+        ? 'MoMo may remove the memo. Choose an amount below and pay the exact QR total. The extra 1–99đ is credited too.'
+        : 'MoMo có thể mất nội dung chuyển khoản. Chọn mức nạp bên dưới và chuyển đúng số tiền trên QR. Ví nhận cả 1–99đ định danh.');
+      depositAmounts.forEach((amount, index) => {
+        kb.text('MoMo ' + formatVnd(amount), 'deposit:momo:' + amount);
+        if (index % 2) kb.row();
+      });
+    }
+    kb.text(english ? '💁 Support' : ui.supportBtnLabel, 'menu:support')
       .text(withIcon('🏠', ui.homeBtnLabel), 'menu:home');
     await safeEditOrReply(ctx, lines.join('\n'), kb);
   };
@@ -626,7 +563,7 @@ export function createShopBot(
       return renderMainMenu(ctx, true);
     }
 
-    const [subCategories, rawProducts, defaultIcons] = await Promise.all([
+    const [subCategories, rawProducts, stickers] = await Promise.all([
       deps.prisma.category.findMany({
         where: { botId, parentId: category.id, isActive: true },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
@@ -640,7 +577,7 @@ export function createShopBot(
         },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       }),
-      getDefaultPremiumIcons(),
+      getStickers(),
     ]);
 
     const products = ui.hideOutOfStock
@@ -649,11 +586,9 @@ export function createShopBot(
         )
       : rawProducts;
 
-    const buildCategoryKeyboard = (usePremium: boolean) => {
+    const buildCategoryKeyboard = () => {
       const kb = new InlineKeyboard();
-      const icons: Partial<Record<BotUiButtonIconKey, string>> = usePremium
-        ? { ...defaultIcons, ...(ui.buttonIcons ?? {}) }
-        : {};
+      const icons = { ...matchDefaultPremiumIcons(stickers), ...ui.buttonIcons };
 
       for (const row of chunkArray(subCategories, ui.subCategoryColumns)) {
         for (const sub of row) {
@@ -667,27 +602,25 @@ export function createShopBot(
         const rawEmoji = settings.emoji?.trim() || '';
         const customEmoji = rawEmoji.match(/^\{\{(\d{1,20})\}\}$/)?.[1];
         const baseLabel = formatProductBtn(ui, prod);
-        if (usePremium && (customEmoji || (!rawEmoji && icons.shop))) {
-          kb.text(baseLabel, `prod:${prod.id}`).icon(customEmoji || icons.shop!).row();
-        } else {
-          const prefixEmoji = customEmoji ? '🛍️' : rawEmoji || '🛍️';
-          const label = baseLabel.startsWith(prefixEmoji) ? baseLabel : `${prefixEmoji} ${baseLabel}`.slice(0, 62);
-          kb.text(label, `prod:${prod.id}`).row();
-        }
+        const iconId = customEmoji || (!rawEmoji ? icons.shop : undefined);
+        const prefix = customEmoji || !rawEmoji ? '🛍️' : rawEmoji;
+        const label = baseLabel.startsWith(prefix) ? baseLabel : `${prefix} ${baseLabel}`;
+        kb.text(label.slice(0, 62), `prod:${prod.id}`);
+        if (iconId) kb.icon(iconId);
+        kb.row();
       }
 
       if (category.parentId) {
-        kb.text(ui.backCategoryLabel, `cat:${category.parentId}`);
+        kb.text(withIcon('⬅️', ui.backCategoryLabel), `cat:${category.parentId}`);
       } else {
-        kb.text(ui.backCategoryLabel, 'menu:shop');
+        kb.text(withIcon('⬅️', ui.backCategoryLabel), 'menu:shop');
       }
       if (ui.showRefreshBtn) addMenuButton(kb, withIcon('🔄', ui.refreshBtnLabel), `cat:${category.id}`, icons.refresh);
       addMenuButton(kb, withIcon('🏠', ui.homeBtnLabel), 'menu:home', icons.home);
       return kb;
     };
 
-    const tryPremium = (premiumUnsupportedUntilByBot.get(String(botId)) ?? 0) <= Date.now();
-    const kb = buildCategoryKeyboard(tryPremium);
+    const kb = buildCategoryKeyboard();
 
     const headerRendered = categoryHeaderParts(ui.categoryHeaderTemplate, category.name, category.iconEmoji)
       .map(part => part.bold ? `<b>${categoryHtml(part.text)}</b>` : categoryHtml(part.text)).join('');
@@ -714,7 +647,7 @@ export function createShopBot(
           : await ctx.replyWithPhoto(media, options);
       } catch (err) {
         if (!(err instanceof GrammyError && err.error_code === 400) && (err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
-        return safeEditOrReply(ctx, bodyText, buildCategoryKeyboard, false, String(botId));
+        return safeEditOrReply(ctx, bodyText, kb);
       }
       const sentText = !shortCaption
         ? await ctx.reply(bodyText, { parse_mode: 'HTML', reply_markup: kb })
@@ -732,13 +665,13 @@ export function createShopBot(
       }
       return;
     }
-    await safeEditOrReply(ctx, bodyText, buildCategoryKeyboard, false, String(botId));
+    await safeEditOrReply(ctx, bodyText, kb);
   };
 
   const getCheckoutChannel = () => deps.prisma.paymentChannel.findFirst({
     where: { botId, ...domesticChannelWhere(), isActive: true },
     orderBy: { id: 'desc' },
-    select: { id: true, bot: { select: { paymentSettingsJson: true } } },
+    select: { id: true, provider: true, bankBin: true, bot: { select: { paymentSettingsJson: true } } },
   });
 
   const renderProduct = async (ctx: Context, productId: bigint, chooseQuantity = false) => {
@@ -751,7 +684,7 @@ export function createShopBot(
       getCheckoutChannel(),
     ]);
 
-    if (!prod) {
+    if (!prod || prod.category?.isActive === false) {
       await ctx.reply('Sản phẩm hiện tạm ngưng giao dịch.');
       return renderMainMenu(ctx, true);
     }
@@ -777,12 +710,13 @@ export function createShopBot(
       where: { id: botId }, select: { paymentSettingsJson: true },
     });
     const payConfig = paymentSettings(botPaySettings?.paymentSettingsJson ?? null, 10);
-    const hasAnyPayment = payConfig.walletEnabled || isBinanceReady(payConfig) || (payConfig.vietQrEnabled && Boolean(channel));
+    const hasAnyPayment = payConfig.walletEnabled || (isBinanceReady(payConfig)
+      && !!binanceCredentials(botId, botPaySettings?.paymentSettingsJson, deps.crypto)) || (payConfig.vietQrEnabled && Boolean(channel));
 
     const kb = new InlineKeyboard();
     const checkoutNotice = !hasAnyPayment
       ? 'Thanh toán hiện đang tạm dừng.'
-      : channel && (prod.priceVnd <= 0n || prod.category?.isActive === false)
+      : prod.priceVnd <= 0n || (prod.stockMode === StockMode.INFINITE && !prod.infiniteContentEncrypted)
         ? 'Sản phẩm hiện chưa mở bán.' : '';
     const canBuy = !isOutOfStock && !checkoutNotice;
     if (canBuy && chooseQuantity && ctx.chat?.type !== 'private') {
@@ -831,10 +765,10 @@ export function createShopBot(
     }).join('');
 
     const buyLabel = ui.buyButtonPrefix === 'Mua' ? '💳 Mua ngay' : ui.buyButtonPrefix || '💳 Mua ngay';
-    if (isOutOfStock && isSupplier) kb.text('Kiểm tra lại', `prod:${prod.id}`).row();
-    else if (isOutOfStock) kb.text(ui.restockButtonLabel, `restock:${prod.id}`).row();
+    if (isOutOfStock && isSupplier) kb.text('🔄 Kiểm tra lại', `prod:${prod.id}`).row();
+    else if (isOutOfStock) kb.text(withIcon('🔔', ui.restockButtonLabel), `restock:${prod.id}`).row();
     else if (canBuy) kb.text(buyLabel, `qty:${prod.id}`).row();
-    if (prod.categoryId !== null) kb.text(ui.backCategoryLabel === 'Quay lại' ? '⬅️ Quay lại' : ui.backCategoryLabel, `cat:${prod.categoryId}`);
+    if (prod.categoryId !== null) kb.text(withIcon('⬅️', ui.backCategoryLabel), `cat:${prod.categoryId}`);
     kb.text(ui.homeBtnLabel === 'Menu chính' ? '🏠 Menu chính' : ui.homeBtnLabel, 'menu:home');
     await safeEditOrReply(ctx, [html, checkoutNotice].filter(Boolean).join('\n\n'), kb);
   };
@@ -869,11 +803,20 @@ export function createShopBot(
     await safeEditOrReply(ctx, message, new InlineKeyboard().url('Chia sẻ link mời', 'https://t.me/share/url?url=' + encodeURIComponent(link)).row().text(withIcon('🏠', ui.homeBtnLabel), 'menu:home'));
   };
 
+  const sendQuickMenu = async (ctx: Context) => {
+    const [ui, english] = await Promise.all([getBotConfig(), usesEnglish(ctx)]);
+    await ctx.reply(english ? 'Choose an option below 👇' : 'Chọn chức năng bên dưới 👇', {
+      reply_markup: quickMenu(ui, english).keyboard,
+      disable_notification: true,
+    });
+  };
+
   const enter = async (ctx: Context) => {
     const user = await upsertUser(ctx);
     if (!user) return;
     await deps.prisma.botUser.update({ where: { id: user.id }, data: { needsStart: false, pendingTarget: null } });
     if (await qualifyReferral(deps.prisma, botId, user.id)) await ctx.reply('🎁 Đã ghi nhận lượt mời. Shop sẽ gửi quà cho hai bạn khi kho có đủ hàng.');
+    await sendQuickMenu(ctx);
     if (user.pendingTarget?.startsWith('product_')) return renderProduct(ctx, BigInt(user.pendingTarget.slice(8)));
     if (user.pendingTarget === 'invite') return shareInvitation(ctx);
     if (user.pendingTarget === 'deposit') return renderDeposit(ctx);
@@ -906,7 +849,14 @@ export function createShopBot(
   bot.command('start', async (ctx, next) => {
     if (ctx.chat.type !== 'private' || !ctx.match.startsWith('web_')) return next();
     const code = ctx.match.slice(4);
-    const user = telegramCheckoutCode.test(code) ? await upsertUser(ctx) : null;
+    if (!telegramCheckoutCode.test(code)) return ctx.reply('Liên kết không hợp lệ. Hãy kiểm tra lại trên trình duyệt.');
+    // Web deep links run before the normal shop membership middleware.
+    const settings = await deps.prisma.bot.findUniqueOrThrow({ where: { id: botId }, select: communityFields });
+    if (settings.requireMembership && !await joinPrompt(ctx, settings)) {
+      return ctx.reply('Sau khi tham gia kênh, hãy mở lại liên kết xác nhận từ trang thanh toán.');
+    }
+    const user = await upsertUser(ctx);
+    if (user?.adminBlocked) return ctx.reply('Tài khoản hiện không thể đặt hàng. Vui lòng liên hệ hỗ trợ.');
     const linked = user && await linkShopCheckout(deps.prisma, botId, user.id, code);
     await ctx.reply(linked
       ? 'Đã xác nhận tài khoản nhận hàng. Bạn có thể quay lại trình duyệt.'
@@ -956,6 +906,7 @@ export function createShopBot(
     if (ctx.chat?.type !== 'private') return acknowledgeCallback(ctx);
     const user = await upsertUser(ctx);
     if (user) await deps.prisma.botUser.update({ where: { id: user.id }, data: { menuLanguage: ctx.match[1] } });
+    await sendQuickMenu(ctx);
     return renderMainMenu(ctx);
   });
 
@@ -983,6 +934,12 @@ export function createShopBot(
     await renderShopMenu(ctx, false);
   });
 
+  bot.callbackQuery('ord:new', async ctx => {
+    clearPendingQty(ctx);
+    await acknowledgeCallback(ctx, { text: 'Đơn cũ vẫn được giữ đến hạn thanh toán.' });
+    await renderShopMenu(ctx, false, true);
+  });
+
   bot.callbackQuery('menu:shop:refresh', async (ctx) => {
     clearPendingQty(ctx);
     await upsertUser(ctx);
@@ -995,6 +952,40 @@ export function createShopBot(
       return acknowledgeCallback(ctx, { text: 'Mở chat riêng với bot để nạp tiền.', show_alert: true });
     }
     await renderDeposit(ctx);
+  });
+
+  bot.callbackQuery(/^deposit:momo:(\d+)$/, async ctx => {
+    const amount = Number(ctx.match[1]);
+    if (ctx.chat?.type !== 'private' || !depositAmounts.includes(amount)) return acknowledgeCallback(ctx);
+    await acknowledgeCallback(ctx);
+    const user = await upsertUser(ctx);
+    if (!user) return;
+    if (user.adminBlocked) return ctx.reply('Tài khoản hiện không thể nạp tiền. Vui lòng liên hệ hỗ trợ.');
+    const english = await usesEnglish(ctx);
+    const invoice = await deps.prisma.$transaction(async tx => {
+      const channel = await tx.paymentChannel.findFirst({
+        where: { botId, isActive: true, provider: 'THUEAPIBANK', bankBin: acbBankBin },
+        select: { id: true, provider: true, bankBin: true, accountNumber: true, bankCode: true },
+      });
+      if (!channel || !momoAmountsEnabled(channel)) return;
+      const deposit = await reserveMomoDeposit(tx, channel, user.id, BigInt(amount));
+      if (deposit?.expiresAt) return { channel, deposit, deadline: deposit.expiresAt };
+    });
+    if (!invoice) return ctx.reply(english ? 'MoMo unavailable. Choose another amount or contact support.'
+      : 'Chưa tạo được QR MoMo. Vui lòng chọn mức khác hoặc liên hệ hỗ trợ.');
+    const { channel, deposit, deadline } = invoice;
+    const memo = 'NAP ' + ctx.from.id;
+    const payload = buildVietQrPayload({ ...channel, amountVnd: deposit.amountVnd, memo });
+    const png = await QRCode.toBuffer(payload, { width: 480, margin: 4 });
+    const time = deadline.toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+    const total = formatVnd(deposit.amountVnd);
+    const caption = [
+      english ? 'MoMo wallet top-up' : 'Nạp ví qua MoMo',
+      channel.bankCode + ' • ' + channel.accountNumber, memo,
+      english ? `Send exactly ${total} once before ${time} (GMT+7). Your wallet receives the full amount.`
+        : `Chuyển đúng ${total} một lần trước ${time} (giờ Việt Nam). Ví sẽ được cộng đủ ${total}.`,
+    ].join('\n');
+    await ctx.replyWithPhoto(new InputFile(png, 'momo.png'), { caption });
   });
 
   bot.callbackQuery('menu:language', async (ctx) => {
@@ -1038,7 +1029,7 @@ export function createShopBot(
       kb.text(english ? '📝 Report & Warranty' : ui.warrantyBtnLabel, 'tickets:help');
     }
     if (botRow?.channelUrl) {
-      kb.url(ui.channelBtnLabel, botRow.channelUrl);
+      kb.url(withIcon('📣', ui.channelBtnLabel), botRow.channelUrl);
     }
     kb.row().text(withIcon('🏠', ui.homeBtnLabel), 'menu:home');
     await safeEditOrReply(
@@ -1104,6 +1095,8 @@ export function createShopBot(
     user: { id: bigint; pointsBalance: bigint },
     productId: bigint,
     quantity: number,
+    preserveReceipt = false,
+    chooseUsdt = false,
   ) {
     clearPendingQty(ctx);
     const [ui, prod, botRow, channel] = await Promise.all([
@@ -1115,7 +1108,8 @@ export function createShopBot(
       deps.prisma.bot.findUnique({ where: { id: botId }, select: { paymentSettingsJson: true } }),
       getCheckoutChannel(),
     ]);
-    if (!prod || (channel && prod.category?.isActive === false)) {
+    if (!prod || prod.category?.isActive === false || prod.priceVnd <= 0n
+      || (prod.stockMode === StockMode.INFINITE && !prod.infiniteContentEncrypted)) {
       if (ctx.callbackQuery) return acknowledgeCallback(ctx, { text: 'Sản phẩm không còn tồn tại.', show_alert: true });
       return ctx.reply('Sản phẩm hiện tạm ngưng giao dịch hoặc không tồn tại.');
     }
@@ -1136,18 +1130,36 @@ export function createShopBot(
 
     const totalVnd = prod.priceVnd * BigInt(quantity);
     const settings = paymentSettings(botRow?.paymentSettingsJson ?? null, 10);
-    const binanceReady = isBinanceReady(settings);
+    const binanceReady = isBinanceReady(settings) && !!binanceCredentials(botId, botRow?.paymentSettingsJson, deps.crypto);
     const usdt = binanceReady ? formatUsdtAmount(totalVnd, settings.usdtRateVnd!) : null;
     const kb = new InlineKeyboard();
+    if (chooseUsdt) {
+      if (!usdt) return acknowledgeCallback(ctx, { text: 'Thanh toán USDT đang tạm dừng.', show_alert: true });
+      for (const route of settings.binanceRoutes.filter(r => r.enabled)) {
+        kb.text((route.method === 'UID' ? '🟡 ' : 'USDT · ') + binanceLabels[route.method],
+          `buy:${prod.id}:${quantity}:${route.method}`).row();
+      }
+      kb.text('⬅️ Quay lại', `pay:${prod.id}:${quantity}`);
+      return safeEditOrReply(ctx, [
+        '🟡 <b>Chọn cách thanh toán USDT</b>', '',
+        `${escapeHtml(prod.name)} × ${quantity}`,
+        `Tổng tiền: <b>${usdt} USDT</b> (${formatVnd(totalVnd, ui.currencyLabel)})`,
+        '', 'Binance ID dùng để chuyển nội bộ. Nếu chuyển từ ví, chọn đúng mạng gửi.',
+      ].join('\n'), kb);
+    }
     let methodCount = 0;
 
     if (settings.walletEnabled) {
-      kb.text(`💰 Số dư (${formatVnd(user.pointsBalance, ui.currencyLabel)})`, `buy:${prod.id}:${quantity}:bal`).row();
+      kb.text(`💰 Số dư (${formatVnd(user.pointsBalance, ui.currencyLabel)})`, `buy:${prod.id}:${quantity}:bal:${prod.priceVnd}`).row();
       methodCount++;
     }
     if (settings.vietQrEnabled && channel) {
       kb.text('🏦 Chuyển khoản ngân hàng (VietQR)', `buy:${prod.id}:${quantity}:qr`).row();
       methodCount++;
+      if (momoAmountsEnabled(channel)) {
+        kb.text('🟣 MoMo (+1–99đ)', `buy:${prod.id}:${quantity}:momo`).row();
+        methodCount++;
+      }
     }
     if (binanceReady && usdt) {
       kb.text(`🟡 Binance / USDT (${usdt} USDT)`, `buy:${prod.id}:${quantity}:binance`).row();
@@ -1166,32 +1178,48 @@ export function createShopBot(
       lines.push(`<b>Số dư hiện tại:</b> ${escapeHtml(formatVnd(user.pointsBalance, ui.currencyLabel))}`);
     }
     if (usdt) lines.push(`<b>Quy đổi USDT:</b> ~${usdt} USDT`);
+    if (settings.vietQrEnabled && channel && momoAmountsEnabled(channel)) {
+      lines.push('Chuyển khoản ngân hàng giữ nguyên giá. MoMo cộng 1–99đ để nhận diện đơn. Chuyển đúng số tiền trên QR.');
+    }
     if (methodCount === 0) lines.push('', '⚠️ Hiện shop chưa bật phương thức thanh toán nào.');
 
+    if (preserveReceipt) {
+      await acknowledgeCallback(ctx);
+      await ctx.reply(lines.join('\n'), { parse_mode: 'HTML', reply_markup: kb });
+      return;
+    }
     await safeEditOrReply(ctx, lines.join('\n'), kb);
   }
 
-  bot.callbackQuery(/^pay:(\d+):(\d+)$/, async (ctx) => {
+  // Existing “Mua lại” buttons carry the product and quantity only.
+  bot.callbackQuery(/^(?:pay|buy):(\d+):(\d+)$/, async (ctx) => {
     const user = await upsertUser(ctx);
     if (!user) return;
-    await renderPaymentMethods(ctx, user, BigInt(ctx.match[1]), Number(ctx.match[2]));
+    await renderPaymentMethods(ctx, user, BigInt(ctx.match[1]), Number(ctx.match[2]), ctx.match[0].startsWith('buy:'));
   });
 
-  bot.callbackQuery(/^buy:(\d+):(\d+)(?::(qr|bal|binance))?$/, async (ctx) => {
+  bot.callbackQuery(/^buy:(\d+):(\d+):(qr|momo|bal|binance|UID|BSC|TRX|ETH)(?::(\d+))?$/, async (ctx) => {
     clearPendingQty(ctx);
     const productId = BigInt(ctx.match[1]);
     const user = await upsertUser(ctx);
     if (!user) return;
 
     const quantity = Number(ctx.match[2]);
-    const method = (ctx.match[3] as 'qr' | 'bal' | 'binance' | undefined) ?? 'qr';
-    // 5-second bucket idempotency key prevents double-tap duplicate lock
-    const bucket = Math.floor(Date.now() / 5000);
-    const idempotencyKey = `tg:${user.id}:${productId}:${quantity}:${method}:${bucket}`;
+    const method = ctx.match[3] as 'qr' | 'momo' | 'bal' | 'binance' | BinanceMethod;
+    if (method === 'binance') return renderPaymentMethods(ctx, user, productId, quantity, false, true);
+    const binance = method === 'qr' || method === 'momo' || method === 'bal' ? undefined : method;
+    const isQr = method === 'qr' || method === 'momo';
+    // A new picker can place the same order immediately. Repeated taps on one
+    // picker must still resolve to the same checkout, even across time buckets.
+    const pickerId = ctx.callbackQuery.message?.message_id ?? ctx.callbackQuery.id;
+    const idempotencyKey = `tg:${user.id}:${productId}:${quantity}:${isQr ? 'qr' : binance ? 'binance' : method}:msg:${pickerId}`;
 
     try {
       if (method === 'bal') {
+        // Pre-upgrade buttons have no quote. Show a fresh price before charging.
+        if (!ctx.match[4]) return renderPaymentMethods(ctx, user, productId, quantity, false);
         const { order } = await deps.ordersService.createAndPayWithBalance({
+          quotedUnitPriceVnd: BigInt(ctx.match[4]),
           botId,
           botUserId: user.id,
           productId,
@@ -1211,8 +1239,8 @@ export function createShopBot(
         return;
       }
 
-      const channel = method === 'qr' ? await getCheckoutChannel() : null;
-      if (method === 'qr' && !channel) {
+      const channel = isQr ? await getCheckoutChannel() : null;
+      if (isQr && !channel) {
         await acknowledgeCallback(ctx, {
           text: 'Thanh toán chuyển khoản (VietQR) hiện tạm gián đoạn. Vui lòng thử lại sau hoặc chọn phương thức khác.',
           show_alert: true,
@@ -1225,7 +1253,8 @@ export function createShopBot(
         productId,
         quantity,
         paymentChannelId: channel?.id,
-        binance: method === 'binance',
+        qrMethod: isQr ? (method === 'momo' ? 'MOMO' : 'BANKING') : undefined,
+        binance,
         idempotencyKey,
       });
 
@@ -1246,8 +1275,9 @@ export function createShopBot(
     order.status === OrderStatus.PENDING_PAYMENT && (!order.reservedUntil || order.reservedUntil > new Date());
   const paidSoFar = (order: { allocations: { allocatedVnd: bigint }[] }) =>
     order.allocations.reduce((sum, a) => sum + a.allocatedVnd, 0n);
-  const navigationRow = (kb: InlineKeyboard, ui: BotUiConfig) =>
-    kb.text(withIcon('📦', ui.ordersBtnLabel), 'orders:list').text(withIcon('🏠', ui.homeBtnLabel), 'menu:home');
+  const navigationRow = (kb: InlineKeyboard, ui: BotUiConfig, page = 1) =>
+    kb.text(withIcon('📦', ui.ordersBtnLabel), page > 1 ? `orders:page:${page}` : 'orders:list')
+      .text(withIcon('🏠', ui.homeBtnLabel), 'menu:home');
 
   bot.callbackQuery(/^ord:chk:(\d+)$/, async (ctx) => {
     const user = await upsertUser(ctx);
@@ -1256,14 +1286,19 @@ export function createShopBot(
     const order = await findOwnedOrder(user.id, orderId);
     if (!order) return acknowledgeCallback(ctx, { text: 'Không tìm thấy đơn hàng' });
     // A QR that never reached the buyer is re-sent instead of only reporting the status.
-    const qrDelivered = !order.paymentChannelId || order.paymentMessageId !== null;
+    const usdt = binanceInvoice(order);
+    const qrDelivered = (!order.paymentChannelId && !(usdt?.method && usdt.walletAddress)) || order.paymentMessageId !== null;
+    if (usdt && awaitingPayment(order) && qrDelivered) {
+      return acknowledgeCallback(ctx, { show_alert: true,
+        text: 'Shop chưa xác nhận đơn ' + order.orderCode + '. Nếu đã chuyển, gửi mã giao dịch qua Liên hệ hỗ trợ. Không chuyển lại.' });
+    }
     if (awaitingPayment(order) && paidSoFar(order) === 0n && qrDelivered) {
       const minutes = order.reservedUntil
         ? Math.max(1, Math.ceil((order.reservedUntil.getTime() - Date.now()) / 60_000)) : null;
       return acknowledgeCallback(ctx, {
         show_alert: true,
-        text: [`⏳ Chưa nhận được tiền cho đơn ${order.orderCode}.`,
-          'Bot tự xác nhận 1–2 phút sau khi bạn chuyển đúng số tiền và nội dung.',
+        text: [`⏳ Chưa nhận được tiền khớp với đơn ${order.orderCode}.`,
+          'Nếu đã bị trừ tiền, đừng chuyển lại. Bấm Liên hệ hỗ trợ và gửi biên lai.',
           minutes ? `Còn ${minutes} phút để thanh toán.` : ''].filter(Boolean).join('\n'),
       });
     }
@@ -1283,7 +1318,9 @@ export function createShopBot(
     const kb = new InlineKeyboard()
       .text('✅ Xác nhận huỷ', `ord:cancelok:${order.id}`)
       .text('↩️ Không huỷ', `ord:view:${order.id}`);
-    const prompt = `Bạn chắc chắn muốn huỷ đơn ${order.orderCode}?\nSau khi huỷ, mã QR hết hiệu lực. Vui lòng không chuyển khoản cho đơn này nữa.`;
+    const prompt = binanceInvoice(order)
+      ? `Huỷ đơn ${order.orderCode}? Nếu đã gửi USDT, hãy giữ đơn và liên hệ hỗ trợ. Huỷ đơn không thể thu hồi tiền đã chuyển.`
+      : `Bạn chắc chắn muốn huỷ đơn ${order.orderCode}?\nSau khi huỷ, mã QR hết hiệu lực. Vui lòng không chuyển khoản cho đơn này nữa.`;
     if (isPhotoCallback(ctx)) {
       try {
         await ctx.editMessageCaption({ caption: prompt, reply_markup: kb });
@@ -1332,50 +1369,60 @@ export function createShopBot(
       `💬 <b>Hỗ trợ đơn ${escapeHtml(order.orderCode)}</b>`,
       escapeHtml(ui.supportContact),
       '',
-      'Đã chuyển khoản nhưng chưa nhận được hàng? Bấm <b>Gửi yêu cầu hỗ trợ</b> rồi nhắn thời gian, số tiền và ngân hàng bạn đã chuyển.',
+      binanceInvoice(order)
+        ? 'Bấm <b>Gửi yêu cầu hỗ trợ</b> rồi gửi mã giao dịch Binance hoặc TxID, mạng, số USDT và thời gian chuyển. Không gửi mật khẩu hoặc khóa ví.'
+        : 'Đã chuyển khoản nhưng chưa nhận được hàng? Bấm <b>Gửi yêu cầu hỗ trợ</b> rồi nhắn thời gian, số tiền và ngân hàng bạn đã chuyển.',
     ].join('\n'), {
       parse_mode: 'HTML',
       reply_markup: new InlineKeyboard().text('📝 Gửi yêu cầu hỗ trợ', `ticket:open:${order.id}`),
     });
   });
 
-  bot.callbackQuery('orders:list', async (ctx) => {
+  bot.callbackQuery(/^orders:(?:list|page:(\d+))$/, ctx => renderOrders(ctx, Number(ctx.match[1] ?? 1)));
+
+  async function renderOrders(ctx: Context, requestedPage = 1) {
     const user = await upsertUser(ctx);
     if (!user) return;
 
-    const [ui, orders] = await Promise.all([
+    const where = { botId, botUserId: user.id };
+    const [ui, total] = await Promise.all([
       getBotConfig(),
-      deps.prisma.order.findMany({
-        where: { botId, botUserId: user.id },
-        orderBy: { id: 'desc' },
-        take: 10,
-      }),
+      deps.prisma.order.count({ where }),
     ]);
+    const { page, pages, skip, take, navigation } = orderListPage(total, requestedPage);
+    const orders = await deps.prisma.order.findMany({
+      where, skip, take,
+      orderBy: { id: 'desc' },
+      select: { id: true, orderCode: true, productSnapshotJson: true, status: true },
+    });
 
     const kb = new InlineKeyboard();
     for (const o of orders) {
       const snap = o.productSnapshotJson as { name?: string };
       kb.text(
         `${o.orderCode} · ${snap.name ?? ''} (${o.status})`.slice(0, 60),
-        `ord:view:${o.id}`,
+        `ord:view:${o.id}${page > 1 ? ':' + page : ''}`,
       ).row();
     }
+    for (const button of navigation) kb.text(button.label, button.data);
+    if (navigation.length) kb.row();
     kb.text(ui.homeBtnLabel, 'menu:home');
 
     const text =
       orders.length > 0
-        ? '<b>10 đơn hàng gần nhất của bạn</b>\nBấm vào đơn để xem chi tiết hoặc lấy lại tài khoản:'
+        ? `<b>Đơn hàng của bạn${pages > 1 ? ' · Trang ' + page + '/' + pages : ''}</b>\nBấm vào đơn để xem chi tiết hoặc lấy lại tài khoản:`
         : 'Bạn chưa có đơn hàng nào.';
     await safeEditOrReply(ctx, text, kb);
-  });
+  }
 
-  async function renderOrder(ctx: Context, botUserId: bigint, orderId: bigint) {
+  async function renderOrder(ctx: Context, botUserId: bigint, orderId: bigint, page = 1) {
     const [ui, order] = await Promise.all([
       getBotConfig(),
       deps.prisma.order.findFirst({
         where: { id: orderId, botId, botUserId },
         include: {
           product: true,
+          deliveryContent: true,
           paymentChannel: { select: { bankBin: true, bankCode: true, accountNumber: true, accountHolder: true } },
           allocations: { select: { allocatedVnd: true } },
           supplierPurchase: { select: { status: true, expiresAt: true } },
@@ -1400,7 +1447,7 @@ export function createShopBot(
     const status = order.status === OrderStatus.PAID
       ? purchase?.status === 'REVIEW' ? 'Đã thanh toán · Shop đang kiểm tra' : 'Đã thanh toán · Chờ giao hàng'
       : expired || order.status === OrderStatus.EXPIRED ? 'Hết hạn thanh toán'
-        : pending ? 'Chờ thanh toán' : order.status;
+        : pending ? 'Chờ thanh toán' : order.status === 'REFUNDED' ? 'Đã hoàn tiền' : order.status;
     let lines = [
       `<b>Đơn hàng ${escapeHtml(order.orderCode)}</b>`,
       `Sản phẩm: ${escapeHtml(snap.name ?? order.product.name)} × ${order.quantity}`,
@@ -1417,18 +1464,22 @@ export function createShopBot(
     const kb = new InlineKeyboard();
     const invoice = order.paymentChannel && vietQrPaymentDetails(order);
     const bank = invoice?.payable ? order.paymentChannel : null;
-    const binance = pending && !expired
-      ? (order.productSnapshotJson as { checkout?: { binance?: BinanceCheckoutSnapshot } }).checkout?.binance
-      : undefined;
+    // The MoMo identifier is valid only for the original total. A partial
+    // payment needs a bank transfer with the order code for the remainder.
+    const momoOffset = invoice?.paidVnd === 0n ? invoice.momoOffsetVnd : 0;
+    const binance = pending && !expired ? binanceInvoice(order) : undefined;
     if (bank && invoice) {
       const due = escapeHtml(formatVnd(invoice.dueVnd, ui.currencyLabel));
       lines = [
-        '🏦 <b>Thanh toán QR Code</b>',
+        momoOffset ? '🟣 <b>Thanh toán MoMo</b>' : '🏦 <b>Chuyển khoản ngân hàng (VietQR)</b>',
         '',
         `Mã đơn: <b>#${escapeHtml(order.orderCode)}</b>`,
         `Sản phẩm: ${escapeHtml(snap.name ?? order.product.name)}`,
         `Số lượng: ${order.quantity}`,
-        `Số tiền: <b>${escapeHtml(formatVnd(order.totalVnd, ui.currencyLabel))}</b>`,
+        ...(invoice.paidVnd > 0n ? [
+          `Tổng đơn: ${escapeHtml(formatVnd(order.totalVnd, ui.currencyLabel))}`,
+          `Đã nhận: ${escapeHtml(formatVnd(invoice.paidVnd, ui.currencyLabel))}`,
+        ] : []),
         '',
         'ℹ️ <b>Thông tin chuyển khoản:</b>',
         `🏦 Ngân hàng: ${escapeHtml(bank.bankCode)}`,
@@ -1448,10 +1499,14 @@ export function createShopBot(
         '',
         'ℹ️ <b>Thông tin nhận USDT:</b>',
       ];
-      if (binance.payId) lines.push(`🆔 Binance Pay ID: <code>${escapeHtml(binance.payId)}</code>`);
+      if (binance.payId) lines.push(`🆔 ${binance.method ? 'Binance ID' : 'Binance Pay ID (cũ)'}: <code>${escapeHtml(binance.payId)}</code>`);
       if (binance.accountName) lines.push(`👤 Tên tài khoản: ${escapeHtml(binance.accountName)}`);
       if (binance.walletAddress) lines.push(`💼 Địa chỉ ví (${escapeHtml(binance.network)}): <code>${escapeHtml(binance.walletAddress)}</code>`);
-      lines.push(`📝 Ghi chú / Nội dung: <code>${escapeHtml(order.orderCode)}</code>`);
+      if (binance.method && binance.walletAddress) {
+        lines.push('⚠️ Chỉ gửi USDT trên đúng mạng ghi trên hóa đơn. Phí rút do người gửi trả. Kiểm tra số tiền thực nhận sau phí.');
+      } else {
+        lines.push(`📝 Ghi chú / Nội dung: <code>${escapeHtml(order.orderCode)}</code>`);
+      }
     } else if (pending && !expired && !order.paymentChannelId) {
       lines.push('', escapeHtml(ui.paymentGuide));
     }
@@ -1460,19 +1515,24 @@ export function createShopBot(
     if ((bank || binance) && deadline && order.reservedUntil) {
       const remainingMinutes = Math.max(1, Math.ceil((order.reservedUntil.getTime() - Date.now()) / 60_000));
       lines.push('', `🔴 Đơn hàng sẽ hết hạn sau ${remainingMinutes} phút.`);
-      if (binance) lines.push('Sau khi chuyển xong, bấm Liên hệ hỗ trợ hoặc chờ shop xác nhận.');
+      if (binance) lines.push('Sau khi chuyển, gửi ' + (binance.walletAddress ? 'TxID' : 'mã giao dịch Binance')
+        + ' kèm mã đơn qua Liên hệ hỗ trợ để shop đối soát. Không chuyển lại.');
     }
     else if (deadline) lines.push(deadline);
     const sourceIsPhoto = isPhotoCallback(ctx);
-    const renderQr = bank && invoice;
-    if (bank) lines.push('Quét mã QR bên dưới để thanh toán (nội dung đã được điền sẵn).');
+    const usdtAddress = binance?.method && binance.walletAddress;
+    const renderQr = (bank && invoice) || usdtAddress;
+    if (bank && momoOffset) {
+      lines.push(`Tổng tiền đã bao gồm ${momoOffset}đ định danh đơn. Quét QR bằng MoMo, chuyển đúng số tiền và không làm tròn.`);
+    } else if (bank) {
+      lines.push('Quét mã QR bên dưới bằng ứng dụng ngân hàng. Giữ nguyên mã đơn trong nội dung chuyển khoản để bot tự giao hàng. Ví điện tử có thể làm mất mã đơn.');
+    }
 
     if (order.status === OrderStatus.DELIVERED) {
       if (purchase?.expiresAt) lines.push('Hạn sớm nhất: ' + purchase.expiresAt.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }));
       if ((snap.stockMode ?? order.product.stockMode) === StockMode.INFINITE) {
-        const content = order.product.infiniteContentEncrypted
-          ? deps.crypto.decrypt(order.product.infiniteContentEncrypted)
-          : '(Trống)';
+        const encrypted = order.deliveryContent?.encrypted ?? order.product.infiniteContentEncrypted;
+        const content = encrypted ? deps.crypto.decrypt(encrypted) : '(Trống)';
         lines.push('', `» <b>Nội dung:</b>\n<pre><code class="language-chép">${escapeHtml(content)}</code></pre>`);
       } else {
         const credentials = order.accounts.length <= 10
@@ -1490,7 +1550,11 @@ export function createShopBot(
     } else if (pending && !expired) {
       kb.text('🔄 Kiểm tra thanh toán', `ord:chk:${order.id}`);
       if (!invoice || invoice.paidVnd === 0n) kb.text('❌ Huỷ đơn', `ord:cancel:${order.id}`);
+      if (binance?.method) {
+        kb.row().text(binance.method === 'UID' ? '📝 Gửi mã giao dịch Binance' : '📝 Gửi TxID', `ticket:open:${order.id}`);
+      }
       kb.row().text('💬 Liên hệ hỗ trợ', `ord:help:${order.id}`).row();
+      kb.text('🛒 Mua đơn mới', 'ord:new').row();
     } else if (order.status === OrderStatus.PAID) {
       kb.text('🔄 Kiểm tra lại', `ord:view:${order.id}`).row();
     } else if (expired || order.status === OrderStatus.EXPIRED || order.status === OrderStatus.CANCELLED) {
@@ -1501,48 +1565,70 @@ export function createShopBot(
     if (snap.deliveryPrompt && !order.deliveryAnswer && ['PENDING_PAYMENT', 'PAID', 'DELIVERED'].includes(order.status)) {
       kb.text('Gửi thông tin nhận hàng', 'form:' + order.id).row();
     }
-    navigationRow(kb, ui);
+    navigationRow(kb, ui, page);
     if (!sourceIsPhoto || !renderQr) {
       await safeEditOrReply(ctx, lines.join('\n'), renderQr ? new InlineKeyboard() : kb);
       if (sourceIsPhoto && !renderQr) await ctx.deleteMessage().catch(() => undefined);
     }
-    if (renderQr && bank && invoice) {
+    if (usdtAddress || (bank && invoice)) {
       try {
-        const payload = buildVietQrPayload({ ...bank, amountVnd: invoice.dueVnd, memo: invoice.transferContent });
-        let png: Buffer;
-        try {
-          png = renderVietQrCard(payload, bank.bankCode);
-        } catch {
-          png = await QRCode.toBuffer(payload, { width: 480, margin: 4 });
-        }
-        const photo = new InputFile(png, 'vietqr.png');
-        const caption = [`Đơn #${order.orderCode} · ${invoice.paidVnd > 0n ? 'Còn phải trả' : 'Số tiền'}: ${formatVnd(invoice.dueVnd, ui.currencyLabel)}`,
-          invoice.transferContent, deadline].filter(Boolean).join('\n');
+        let photo: InputFile;
+        let caption: string;
+        if (usdtAddress && binance) {
+          photo = new InputFile(await QRCode.toBuffer(usdtAddress, { width: 480, margin: 4 }), 'usdt.png');
+          caption = [`Đơn #${order.orderCode} · ${binance.usdtAmount} USDT`,
+            binance.network, usdtAddress, 'QR chỉ chứa địa chỉ ví. Kiểm tra mạng và số tiền thực nhận sau phí.',
+            deadline, 'Gửi TxID và mã đơn qua Liên hệ hỗ trợ sau khi chuyển.'].join('\n');
+        } else if (bank && invoice) {
+          const payload = buildVietQrPayload({ ...bank, amountVnd: invoice.dueVnd, memo: invoice.transferContent });
+          let png: Buffer;
+          try {
+            png = renderVietQrCard(payload, bank.bankCode);
+          } catch {
+            png = await QRCode.toBuffer(payload, { width: 480, margin: 4 });
+          }
+          photo = new InputFile(png, 'vietqr.png');
+          caption = [`Đơn #${order.orderCode} · ${invoice.paidVnd > 0n ? 'Còn phải trả' : 'Số tiền'}: ${formatVnd(invoice.dueVnd, ui.currencyLabel)}`,
+            invoice.transferContent, momoOffset
+              ? `MoMo đã gồm ${momoOffset}đ định danh. Chuyển đúng số tiền một lần trước khi hết hạn. Không dùng lại QR cũ.`
+              : invoice.paidVnd > 0n
+                ? 'Chỉ chuyển phần còn thiếu bằng ứng dụng ngân hàng. Giữ nguyên mã đơn và không dùng lại QR cũ.'
+                : 'Dùng ứng dụng ngân hàng và giữ nguyên mã đơn. MoMo có thể làm mất mã đơn.', deadline].filter(Boolean).join('\n');
+        } else return;
         let messageId: number;
-        if (sourceIsPhoto) {
+        if (sourceIsPhoto && (!invoice?.paidVnd || order.paymentMessageId === ctx.callbackQuery?.message?.message_id)) {
           const edited = await ctx.editMessageMedia(InputMediaBuilder.photo(photo, { caption }), { reply_markup: kb });
           messageId = edited === true ? ctx.callbackQuery!.message!.message_id : edited.message_id;
-          await acknowledgeCallback(ctx, { text: 'Đã cập nhật mã VietQR' }).catch(() => undefined);
+          await acknowledgeCallback(ctx, { text: 'Đã cập nhật mã QR' }).catch(() => undefined);
         } else {
           messageId = (await ctx.replyWithPhoto(photo, { caption, reply_markup: kb })).message_id;
         }
-        // Keep a single live QR per order so the outbox can remove it once payment settles.
-        if (order.paymentMessageId && order.paymentMessageId !== messageId && ctx.chat) {
-          await ctx.api.deleteMessage(ctx.chat.id, order.paymentMessageId).catch(() => undefined);
-        }
-        await deps.prisma.order.updateMany({
-          where: { id: order.id, status: OrderStatus.PENDING_PAYMENT },
-          data: { paymentMessageId: messageId },
+        // A transfer can settle while Telegram uploads the photo. Recheck the
+        // amount under the same order lock as allocation before keeping a QR.
+        const obsolete = await deps.prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order.id} FOR UPDATE`;
+          const current = await tx.order.findUnique({
+            where: { id: order.id },
+            select: {
+              status: true, reservedUntil: true, paymentMessageId: true,
+              allocations: { select: { allocatedVnd: true } },
+            },
+          });
+          if (!current || current.status !== 'PENDING_PAYMENT' || !current.reservedUntil
+            || current.reservedUntil <= new Date() || paidSoFar(current) !== (invoice?.paidVnd ?? 0n)) return messageId;
+          await tx.order.update({ where: { id: order.id }, data: { paymentMessageId: messageId } });
+          return current.paymentMessageId !== messageId ? current.paymentMessageId : null;
         });
+        if (obsolete && ctx.chat) await ctx.api.deleteMessage(ctx.chat.id, obsolete).catch(() => undefined);
       } catch (err) {
         if (sourceIsPhoto) {
           const unchanged = err instanceof GrammyError && err.description.includes('message is not modified');
           await acknowledgeCallback(ctx, {
-            text: unchanged ? 'Mã VietQR đã mới nhất' : 'Chưa cập nhật được mã VietQR. Vui lòng thử lại.',
+            text: unchanged ? 'Mã QR đã mới nhất' : 'Chưa cập nhật được mã QR. Vui lòng thử lại.',
           }).catch(() => undefined);
           return;
         }
-        await ctx.reply('Chưa gửi được ảnh VietQR. Bạn có thể chuyển khoản theo thông tin ở trên, hoặc bấm Kiểm tra thanh toán để tải lại mã QR.', {
+        await ctx.reply('Chưa xác nhận được mã QR. Hãy bấm Kiểm tra thanh toán trước khi chuyển tiền.', {
           reply_markup: kb,
         });
       }
@@ -1550,9 +1636,9 @@ export function createShopBot(
   }
 
   // `ord:qr` stays for QR buttons on messages sent before the QR was shown automatically.
-  bot.callbackQuery(/^ord:(view|qr):(\d+)$/, async (ctx) => {
+  bot.callbackQuery(/^ord:(view|qr):(\d+)(?::(\d+))?$/, async (ctx) => {
     const user = await upsertUser(ctx);
-    if (user) await renderOrder(ctx, user.id, BigInt(ctx.match[2]));
+    if (user) await renderOrder(ctx, user.id, BigInt(ctx.match[2]), Number(ctx.match[3] ?? 1));
   });
 
   bot.callbackQuery(/^form:(\d+)$/, async ctx => {
@@ -1599,8 +1685,21 @@ export function createShopBot(
     await acknowledgeCallback(ctx);
   });
 
-  bot.callbackQuery('tickets:help', async (ctx) => {
+  bot.callbackQuery('tickets:help', renderWarranty);
+
+  async function renderWarranty(ctx: Context) {
     const ui = await getBotConfig();
+    const origin = process.env.SUPPORT_WEB_ORIGIN?.trim();
+    if (origin && /^https:\/\/[a-z0-9.-]+(:\d+)?\/?$/i.test(origin) && ctx.chat?.type === 'private') {
+      await upsertUser(ctx);
+      const url = new URL('/support.html', origin);
+      url.searchParams.set('bot', String(botId));
+      return safeEditOrReply(
+        ctx,
+        '<b>📝 Báo lỗi &amp; Bảo hành</b>\n\nNhấn nút bên dưới để mở trung tâm hỗ trợ và trao đổi trực tiếp với quản trị viên.',
+        new InlineKeyboard().webApp('📝 Mở Báo lỗi & Bảo hành', url.href),
+      );
+    }
     const kb = new InlineKeyboard()
       .text('Chọn đơn cần bảo hành', 'orders:list')
       .row()
@@ -1610,19 +1709,25 @@ export function createShopBot(
       `<b>Hỗ trợ & Bảo hành</b>\n${escapeHtml(ui.supportContact)}\n\nĐể gửi yêu cầu bảo hành, hãy mở <b>${escapeHtml(ui.ordersBtnLabel)}</b> và bấm <b>Báo lỗi / Bảo hành</b> trên đơn cần hỗ trợ.`,
       kb,
     );
-  });
+  }
 
   bot.callbackQuery(/^ticket:open:(\d+)$/, async (ctx) => {
     const user = await upsertUser(ctx);
     if (!user || !ctx.from) return;
     const orderId = BigInt(ctx.match[1]);
     const order = await deps.prisma.order.findFirst({
-      where: { id: orderId, botId, botUserId: user.id }, select: { orderCode: true, status: true },
+      where: { id: orderId, botId, botUserId: user.id }, select: { orderCode: true, status: true, productSnapshotJson: true },
     });
     if (!order) return acknowledgeCallback(ctx, { text: 'Không tìm thấy đơn hàng' });
+    clearPendingQty(ctx);
     pendingTicketOrderByUser.set(`${botId}:${ctx.from.id}`, orderId);
 
     await acknowledgeCallback(ctx);
+    const invoice = binanceInvoice(order);
+    if (invoice?.method && order.status !== OrderStatus.DELIVERED) {
+      await ctx.reply(`Gửi ${invoice.method === 'UID' ? 'mã giao dịch Binance' : 'TxID'} của khoản ${invoice.usdtAmount} USDT (${invoice.network}) cho đơn ${order.orderCode}. Shop sẽ kiểm tra trước khi giao. Không gửi mật khẩu hoặc khóa ví.`);
+      return;
+    }
     await ctx.reply(order.status === OrderStatus.DELIVERED
       ? 'Vui lòng nhắn mô tả lỗi bạn gặp phải (tài khoản sai mật khẩu, checkpoint, hết hạn...) để mở ticket bảo hành ngay:'
       : `Vui lòng nhắn nội dung cần hỗ trợ cho đơn ${order.orderCode} (thời gian chuyển khoản, số tiền, ngân hàng...):`);
@@ -1644,6 +1749,18 @@ export function createShopBot(
     }
 
     const mapKey = `${botId}:${ctx.from.id}`;
+    const ui = await getBotConfig();
+    const action = quickMenu(ui, false).actions.get(text) ?? quickMenu(ui, true).actions.get(text);
+    if (action) {
+      pendingQtyProductByUser.delete(mapKey);
+      pendingTicketOrderByUser.delete(mapKey);
+      switch (action) {
+        case 'shop': return renderShopMenu(ctx);
+        case 'orders': return renderOrders(ctx);
+        case 'deposit': return renderDeposit(ctx);
+        case 'warranty': return renderWarranty(ctx);
+      }
+    }
     const pendingQty = pendingQtyProductByUser.get(mapKey);
     if (pendingQty) {
       if (/^\d+$/.test(text)) {

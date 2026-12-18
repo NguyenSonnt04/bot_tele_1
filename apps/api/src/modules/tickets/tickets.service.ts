@@ -183,7 +183,6 @@ export class TicketsService {
               select: {
                 id: true,
                 status: true,
-                searchHint: true,
                 credentialEncrypted: true,
                 defectReason: true,
                 replacedFromId: true,
@@ -203,6 +202,7 @@ export class TicketsService {
     if (!ticket) throw new NotFoundException('Không tìm thấy ticket');
     await assertBotAccess(this.prisma, actorId, ticket.botId, supportRoles);
 
+    const deliveries = await this.warrantyDeliveries(this.prisma, ticket.botId, ticket.orderId);
     if (ticket.hasUnreadCustomerMsg) {
       await this.prisma.ticket.update({
         where: { id: ticketId },
@@ -222,7 +222,7 @@ export class TicketsService {
         accounts: ticket.order.accounts.map((a) => ({
           id: a.id,
           status: a.status,
-          searchHint: a.searchHint,
+          warrantyDelivery: deliveries.get(String(a.id)) ?? null,
           maskedCredential: this.crypto.maskCredential(
             this.crypto.decrypt(a.credentialEncrypted),
           ),
@@ -340,6 +340,87 @@ export class TicketsService {
     });
   }
 
+  private async warrantyDeliveries(db: Prisma.TransactionClient, botId: bigint, orderId: bigint) {
+    const jobs = await db.jobOutbox.findMany({
+      where: {
+        botId, jobType: 'DELIVER_WARRANTY_SWAP',
+        OR: [
+          { payloadJson: { path: ['orderId'], equals: String(orderId) } },
+          { payloadJson: { path: ['orderId'], equals: Number(orderId) } },
+        ],
+      },
+      orderBy: { id: 'desc' },
+      select: { id: true, status: true, payloadJson: true },
+    });
+    const latest = new Map<string, { jobId: string; ticketId: string; status: string }>();
+    for (const job of jobs) {
+      const data = job.payloadJson as Prisma.JsonObject;
+      const account = String(data.newAccountId);
+      // Any live send takes precedence over historical failures.
+      if (!latest.has(account) || job.status === 'PENDING' || job.status === 'PROCESSING') {
+        latest.set(account, { jobId: String(job.id), ticketId: String(data.ticketId), status: job.status });
+      }
+    }
+    return latest;
+  }
+
+  private async lockWarrantyTicket(tx: Prisma.TransactionClient, ticketId: bigint, actorId: bigint) {
+    // Serialize refunds, replacements on different tickets and delivery retries.
+    await tx.$queryRaw`
+      SELECT o.id FROM orders o JOIN tickets t ON t.order_id = o.id
+      WHERE t.id = ${ticketId} FOR UPDATE OF o, t
+    `;
+    const ticket = await tx.ticket.findUnique({
+      where: { id: ticketId },
+      include: { order: { include: { product: { select: { stockMode: true } } } } },
+    });
+    if (!ticket) throw new NotFoundException('Không tìm thấy ticket');
+    await assertBotAccess(tx, actorId, ticket.botId, supportRoles);
+    if (ticket.status === TicketStatus.CLOSED) throw new ConflictException('Yêu cầu đã đóng.');
+    if (ticket.order.botId !== ticket.botId || ticket.order.botUserId !== ticket.botUserId) {
+      throw new ConflictException('Đơn hàng không khớp với yêu cầu.');
+    }
+    if (ticket.order.status !== 'DELIVERED') throw new BadRequestException('Đơn hàng chưa giao thành công.');
+    const snapshot = ticket.order.productSnapshotJson as { stockMode?: StockMode };
+    if ((snapshot.stockMode ?? ticket.order.product.stockMode) !== StockMode.ACCOUNT_POOL) {
+      throw new BadRequestException('Chỉ tài khoản kho nội bộ mới có thể đổi 1-1.');
+    }
+    return ticket;
+  }
+
+  async retryWarranty(ticketId: bigint, jobId: bigint, actorId: bigint) {
+    return this.prisma.$transaction(async tx => {
+      const ticket = await this.lockWarrantyTicket(tx, ticketId, actorId);
+      const { botId, botUserId, orderId, order } = ticket;
+      const deliveries = await this.warrantyDeliveries(tx, botId, orderId);
+      const accountId = [...deliveries].find(([, delivery]) =>
+        delivery.ticketId === String(ticketId) && delivery.jobId === String(jobId) && delivery.status === 'FAILED',
+      )?.[0];
+      if (!accountId || !/^[1-9]\d{0,18}$/.test(accountId) || !await tx.productAccount.findFirst({
+        where: { id: BigInt(accountId), botId, orderId, productId: order.productId, status: 'WARRANTY_REPLACED' },
+        select: { id: true },
+      })) throw new ConflictException('Lần gửi đã được xử lý hoặc tài khoản không còn thuộc đơn.');
+      // The original swap already established entitlement, even if the warranty has since expired.
+      await tx.botUser.updateMany({ where: { id: botUserId, botId, isBlocked: true }, data: { isBlocked: false } });
+      const job = await tx.jobOutbox.create({ data: {
+        botId, jobType: 'DELIVER_WARRANTY_SWAP', lane: OutboxLane.TRANSACTIONAL,
+        payloadJson: {
+          ticketId: String(ticketId), orderId: String(orderId), orderCode: order.orderCode,
+          botUserId: String(botUserId), newAccountId: accountId,
+        },
+      } });
+      await tx.ticketMessage.create({ data: {
+        ticketId, senderType: 'SYSTEM', senderAdminId: actorId,
+        content: `Đã yêu cầu gửi lại tài khoản bảo hành #${accountId} qua Telegram.`,
+      } });
+      await tx.auditLog.create({ data: {
+        actorId, botId, action: 'WARRANTY_RETRY_DELIVERY', targetType: 'tickets', targetId: String(ticketId),
+        metadataRedacted: { orderId: String(orderId), accountId, failedJobId: String(jobId), jobId: String(job.id) },
+      } });
+      return { queued: true };
+    });
+  }
+
   /**
    * 1-1 Warranty Replacement:
    * Marks old SOLD/WARRANTY_REPLACED account as DEFECTIVE, picks 1 AVAILABLE account via SKIP LOCKED
@@ -357,30 +438,49 @@ export class TicketsService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      const ticket = await tx.ticket.findUnique({
-        where: { id: ticketId },
-        include: { order: { include: { product: true } } },
-      });
-      if (!ticket) throw new NotFoundException('Không tìm thấy ticket');
-
-      await assertBotAccess(tx, actorId, ticket.botId, supportRoles);
-      if (ticket.order.status !== 'DELIVERED') throw new BadRequestException('Đơn hàng chưa giao thành công.');
-      if (ticket.order.product.stockMode !== StockMode.ACCOUNT_POOL) {
-        throw new BadRequestException('Sản phẩm kho vô hạn không dùng đổi tài khoản 1-1');
-      }
-
+      const ticket = await this.lockWarrantyTicket(tx, ticketId, actorId);
       const oldAccount = await tx.productAccount.findFirst({
         where: {
           id: oldAccountId,
+          botId: ticket.botId,
+          productId: ticket.order.productId,
           orderId: ticket.orderId,
           status: { in: [AccountStatus.SOLD, AccountStatus.WARRANTY_REPLACED] },
         },
+        select: { id: true, status: true, soldAt: true },
       });
       if (!oldAccount) {
         throw new BadRequestException(
           'Tài khoản cũ không thuộc đơn này hoặc đã được cách ly trước đó',
         );
       }
+
+      const { warrantyExpiresAt, deliveredAt } = ticket.order;
+      if (warrantyExpiresAt && warrantyExpiresAt <= new Date()) {
+        // A timely claim survives a delay by support. A payment inquiry before
+        // delivery or a claim for a previous replacement cannot extend coverage.
+        const start = new Date(Math.max(deliveredAt?.getTime() ?? 0, oldAccount.soldAt?.getTime() ?? 0));
+        const claim = await tx.ticketMessage.findFirst({
+          where: {
+            ticketId, senderType: TicketSenderType.CUSTOMER,
+            createdAt: { gte: start, lt: warrantyExpiresAt },
+          },
+          select: { id: true },
+        });
+        if (!claim) throw new ConflictException('Đã hết hạn bảo hành và không có yêu cầu trong hạn cho tài khoản này.');
+      }
+      if (oldAccount.status === AccountStatus.WARRANTY_REPLACED) {
+        const delivery = (await this.warrantyDeliveries(tx, ticket.botId, ticket.orderId)).get(String(oldAccountId));
+        if (delivery?.status === 'FAILED') {
+          throw new ConflictException('Lần gửi trước thất bại. Hãy gửi lại tài khoản đã cấp từ ticket #' + delivery.ticketId + '.');
+        }
+        if (delivery && delivery.status !== 'DONE') throw new ConflictException('Tài khoản đổi đang được gửi cho khách.');
+      }
+      const claimed = await tx.productAccount.updateMany({
+        where: { id: oldAccountId, orderId: ticket.orderId, status: oldAccount.status },
+        data: { status: AccountStatus.DEFECTIVE, defectReason: trimmedReason },
+      });
+      if (!claimed.count) throw new ConflictException('Tài khoản đã được thay đổi.');
 
       const picked = await tx.$queryRaw<{ id: bigint }[]>(Prisma.sql`
         WITH picked AS (
@@ -389,6 +489,7 @@ export class TicketsService {
           WHERE bot_id = ${ticket.botId}
             AND product_id = ${ticket.order.productId}
             AND status = 'AVAILABLE'
+            AND order_id IS NULL
           ORDER BY id ASC
           LIMIT 1
           FOR UPDATE SKIP LOCKED
@@ -411,14 +512,6 @@ export class TicketsService {
       }
 
       const newAccountId = picked[0].id;
-
-      await tx.productAccount.update({
-        where: { id: oldAccount.id },
-        data: {
-          status: AccountStatus.DEFECTIVE,
-          defectReason: trimmedReason,
-        },
-      });
 
       await tx.ticketMessage.create({
         data: {
@@ -443,11 +536,11 @@ export class TicketsService {
           lane: OutboxLane.TRANSACTIONAL,
           jobType: 'DELIVER_WARRANTY_SWAP',
           payloadJson: {
-            ticketId: Number(ticket.id),
-            orderId: Number(ticket.orderId),
+            ticketId: String(ticket.id),
+            orderId: String(ticket.orderId),
             orderCode: ticket.order.orderCode,
-            botUserId: Number(ticket.botUserId),
-            newAccountId: Number(newAccountId),
+            botUserId: String(ticket.botUserId),
+            newAccountId: String(newAccountId),
           },
         },
       });
@@ -460,9 +553,9 @@ export class TicketsService {
           targetType: 'tickets',
           targetId: String(ticket.id),
           metadataRedacted: {
-            orderId: Number(ticket.orderId),
-            oldAccountId: Number(oldAccount.id),
-            newAccountId: Number(newAccountId),
+            orderId: String(ticket.orderId),
+            oldAccountId: String(oldAccount.id),
+            newAccountId: String(newAccountId),
             reason: trimmedReason,
           },
         },

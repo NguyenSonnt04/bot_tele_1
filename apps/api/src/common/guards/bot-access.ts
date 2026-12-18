@@ -19,7 +19,7 @@ export function managedStaffWhere(ownerId: bigint): Prisma.AdminUserWhereInput {
   };
 }
 
-export async function assertBotAccess(
+export async function hasBotAccess(
   db: Pick<Prisma.TransactionClient, 'adminUser'>,
   actorId: bigint,
   botId: bigint,
@@ -35,5 +35,9 @@ export async function assertBotAccess(
     },
     select: { id: true },
   });
-  if (!admin) throw new ForbiddenException('Bạn không có quyền thực hiện thao tác này trên bot.');
+  return Boolean(admin);
+}
+
+export async function assertBotAccess(...args: Parameters<typeof hasBotAccess>) {
+  if (!await hasBotAccess(...args)) throw new ForbiddenException('Bạn không có quyền thực hiện thao tác này trên bot.');
 }

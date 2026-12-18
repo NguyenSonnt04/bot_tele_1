@@ -1,25 +1,28 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { QrCode } from 'lucide-react';
+import { ArrowRight, CircleCheck, Info, KeyRound, ReceiptText, Save, ShieldCheck, Wallet } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { QrTemplatePicker, type Template } from './QrTemplatePicker';
 import { Switch } from '../components/ui/switch';
 import { PageHeader, SurfaceCard } from '../components/ui';
 import { apiFetch } from '../lib/api';
 import { domesticMethods, DomesticMethod } from './domestic-payment-methods';
 
 type Section = 'general' | 'qr' | 'international';
-type Template = 'qronly' | 'compact' | 'standard';
+const routeLabels = {
+  UID: ['Binance ID', 'UID'], BSC: ['BEP20', 'BNB Smart Chain'],
+  TRX: ['TRC20', 'TRON'], ETH: ['ERC20', 'Ethereum'],
+};
+type Route = { method: keyof typeof routeLabels; enabled: boolean; destination: string };
 type Settings = {
   vietQrEnabled: boolean;
   walletEnabled: boolean;
   binanceEnabled: boolean;
+  binanceRoutes: Route[];
   binancePayId: string;
   binanceAccountName: string;
-  binanceWalletAddress: string;
-  binanceNetwork: string;
   invoiceMinutes: number;
   reserveStock: boolean;
   transferNote: string;
@@ -28,225 +31,317 @@ type Settings = {
 };
 type Data = {
   settings: Settings;
+  binanceApiReady: boolean;
+  binanceCanConfigure: boolean;
   channel: { provider: DomesticMethod; bankCode: string; accountNumber: string } | null;
 };
 
-const sections: Record<Section, { title: string; subtitle: string }> = {
-  general: { title: 'Cài đặt chung', subtitle: 'Phương thức thanh toán, thời hạn hóa đơn và đối soát theo bot.' },
-  qr: { title: 'Tùy chỉnh QR', subtitle: 'Chọn bố cục VietQR cho hóa đơn mới trên website.' },
-  international: { title: 'Thanh toán quốc tế', subtitle: 'Thiết lập tỷ giá tham chiếu và xem trạng thái các cổng USDT.' },
-};
-const templates: Record<Template, string> = {
-  qronly: 'Chỉ mã QR',
-  compact: 'Gọn kèm logo ngân hàng',
-  standard: 'Bố cục tiêu chuẩn',
+const sections = {
+  general: { title: 'Cấu hình thanh toán', subtitle: 'Chọn cách khách thanh toán và cách bot xử lý hóa đơn mới.' },
+  qr: { title: 'Tùy chỉnh QR', subtitle: 'Chọn mẫu VietQR cho hóa đơn mới trên website.' },
+  international: { title: 'Thanh toán quốc tế', subtitle: 'Thiết lập Binance để nhận USDT qua bot Telegram.' },
 };
 
-function SettingGroup({ title, children }: { title: string; children: ReactNode }) {
-  return <fieldset className="min-w-0">
-    <legend className="mb-2 text-sm font-semibold">{title}</legend>
-    <div className="divide-y divide-border rounded-lg border border-border">{children}</div>
-  </fieldset>;
-}
+const accent = 'text-primary-600 dark:text-primary-300';
+const switchStyle = 'data-[state=checked]:bg-primary-500 dark:data-[state=checked]:bg-primary-400';
+const columns = 'grid min-w-0 divide-y divide-border @2xl:divide-x @2xl:divide-y-0';
+const panel = 'min-w-0 p-4 sm:p-6';
+const hint = 'text-sm leading-5 text-muted-foreground';
 
-function Method({ name, description, checked, onChange }: {
-  name: string; description?: string; checked?: boolean; onChange?: (checked: boolean) => void;
+function Method({ icon, name, description, checked, onChange, children }: {
+  icon: ReactNode; name: string; description: string; checked: boolean;
+  onChange?: (checked: boolean) => void; children?: ReactNode;
 }) {
-  return <label className="flex min-h-14 items-center justify-between gap-4 p-3">
-    <span>
-      <span className="block text-sm font-medium">{name}</span>
-      <span className="mt-0.5 block text-xs text-muted-foreground">{description ?? 'Chưa tích hợp'}</span>
-    </span>
-    <Switch checked={checked ?? false} onCheckedChange={onChange} disabled={!onChange} aria-label={name} />
-  </label>;
+  return <div className="flex items-start gap-3">
+    <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-background" aria-hidden="true">{icon}</div>
+    <div className="min-w-0 flex-1">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm font-semibold">{name}</span>
+        <Switch className={switchStyle} checked={checked} onCheckedChange={onChange} disabled={!onChange} aria-label={name} />
+      </div>
+      <p className={`mt-1 wrap-anywhere ${hint}`}>{description}</p>
+      {children}
+    </div>
+  </div>;
 }
 
-function ProviderSummary({ title, names, children }: { title: string; names: string[]; children?: ReactNode }) {
-  return <div className="space-y-3">
-    <h3 className="text-sm font-semibold">{title}</h3>
-    <dl className="divide-y divide-border">
-      {children}
-      {names.map(name => <div key={name} className="flex items-center justify-between gap-3 py-2.5 text-sm">
-        <dt>{name}</dt><dd className="text-xs text-muted-foreground">Chưa tích hợp</dd>
-      </div>)}
-    </dl>
+function SettingsLink({ to, children }: { to: string; children: ReactNode }) {
+  return <Link to={to} className={`inline-flex items-center gap-1 text-sm font-medium underline-offset-4 hover:underline ${accent}`}>
+    {children}<ArrowRight className="size-3.5" aria-hidden="true" />
+  </Link>;
+}
+
+const binanceLogo = <img src="/logos/binance.svg" className="size-6" alt="" />;
+
+function BinanceConnection({ botId, data }: { botId: string; data: Data }) {
+  const qc = useQueryClient();
+  const [replacing, setReplacing] = useState(false);
+  const editing = !data.binanceApiReady || replacing;
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<{ error: boolean; message: string } | null>(null);
+  async function connect(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const key = String(fields.get('key') ?? '').trim();
+    const secret = String(fields.get('secret') ?? '').trim();
+    if (editing && (!key || !secret)) {
+      setResult({ error: true, message: 'Nhập đủ API Key và Secret Key để kết nối.' });
+      return;
+    }
+    setPending(true);
+    setResult(null);
+    try {
+      await apiFetch(`/admin/payments/binance/credentials?bot_id=${botId}`, {
+        method: 'POST', body: JSON.stringify(key && secret ? { key, secret } : {}), cache: 'no-store',
+      });
+      qc.setQueryData<Data>(['payment-settings', botId], current => current && ({ ...current, binanceApiReady: true }));
+      setReplacing(false);
+      setResult({ error: false, message: key ? 'Đã kiểm tra quyền đọc và lưu khóa mới.' : 'Kết nối thành công. Khóa có quyền chỉ đọc.' });
+    } catch (error) {
+      setResult({ error: true, message: error instanceof Error ? error.message : 'Chưa kết nối được Binance.' });
+    } finally {
+      form.reset();
+      setPending(false);
+    }
+  }
+  return <section className="space-y-4 border-t border-border pt-5">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="flex items-center gap-2 font-semibold"><KeyRound className="size-4" aria-hidden="true" />Khóa Binance API</h2>
+      <span className={`text-xs font-medium ${data.binanceApiReady ? accent : 'text-amber-700 dark:text-amber-300'}`}>
+        {data.binanceApiReady ? 'Đã có khóa' : 'Chưa có khóa'}
+      </span>
+    </div>
+    {data.binanceCanConfigure ? <form onSubmit={connect} autoComplete="off" className="space-y-3" onChange={() => setResult(null)}>
+      {editing && <fieldset className="grid min-w-0 gap-3" disabled={pending}>
+        <label className="grid gap-1.5 text-sm font-medium">API Key
+          <Input name="key" type="password" autoComplete="new-password" required spellCheck={false} maxLength={256} placeholder="Nhập API Key" />
+        </label>
+        <label className="grid gap-1.5 text-sm font-medium">Secret Key
+          <Input name="secret" type="password" autoComplete="new-password" required spellCheck={false} maxLength={256} placeholder="Nhập Secret Key" />
+        </label>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Dùng khóa HMAC chỉ đọc của tài khoản nhận tiền. Tắt quyền giao dịch, chuyển và rút tiền.
+        </p>
+      </fieldset>}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={pending} variant="outline" className="border-border">
+          {pending ? 'Đang kiểm tra…' : editing ? 'Kiểm tra và lưu khóa' : 'Kiểm tra kết nối'}
+        </Button>
+        {data.binanceApiReady && <Button type="button" variant="ghost" disabled={pending} onClick={() => {
+          setReplacing(!replacing);
+          setResult(null);
+        }}>{replacing ? 'Hủy đổi khóa' : 'Đổi khóa'}</Button>}
+      </div>
+      {result && <p role={result.error ? 'alert' : 'status'} className={result.error ? 'text-sm text-destructive' : `text-sm ${accent}`}>{result.message}</p>}
+    </form> : <p className={hint}>Chỉ chủ bot hoặc Super Admin có thể cấu hình khóa.</p>}
+    <div className="flex gap-2.5 rounded-xl bg-primary-50 p-3.5 text-primary-700 dark:bg-primary-500/15 dark:text-primary-200">
+      <ShieldCheck className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
+      <div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold">
+          Kiểm tra mã qua Binance API
+          <span className="rounded-md bg-primary-100 px-1.5 py-0.5 text-xs dark:bg-primary-500/30">Luôn bật</span>
+        </div>
+        <p className="mt-1 text-xs leading-relaxed">Bot chỉ xác nhận đơn khi giao dịch trên Binance khớp với hóa đơn.</p>
+      </div>
+    </div>
+  </section>;
+}
+
+type Change = <K extends keyof Settings>(key: K, value: Settings[K]) => void;
+type EditorProps = { botId: string; data: Data; draft: Settings; change: Change };
+
+function GeneralSettings({ botId, data, draft, change }: EditorProps) {
+  const { channel } = data;
+  const domestic = `/admin/payments/domestic?bot_id=${botId}`;
+  const international = `/admin/payments/international?bot_id=${botId}`;
+  const routes = draft.binanceRoutes.filter(route => route.enabled).map(route => routeLabels[route.method][0]);
+  const configured = data.binanceApiReady && !!draft.usdtRateVnd && !!routes.length;
+  return <div className={`${columns} @2xl:grid-cols-2`}>
+    <section className={panel}>
+      <h2 className="font-semibold">Phương thức thanh toán</h2>
+      <div className="divide-y divide-border">
+        <div className="py-5">
+          <Method name="Chuyển khoản VietQR" checked={draft.vietQrEnabled} onChange={checked => change('vietQrEnabled', checked)}
+            icon={<img src="/logos/vietqr-mark.svg" alt="" className="size-6" />}
+            description={channel ? `${channel.bankCode} · ${channel.accountNumber} · ${domesticMethods[channel.provider]}` : 'Chưa chọn tài khoản nhận tiền.'}>
+            <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1">
+              <SettingsLink to={domestic + (channel ? '&method=' + channel.provider : '')}>Tài khoản nhận</SettingsLink>
+              <SettingsLink to={`/admin/payments/qr?bot_id=${botId}`}>Mẫu QR</SettingsLink>
+            </div>
+          </Method>
+        </div>
+        <div className="py-5">
+          <Method icon={<Wallet className={`size-5 ${accent}`} />} name="Số dư tài khoản"
+            description="Trừ tiền từ số dư của khách và giao hàng ngay."
+            checked={draft.walletEnabled} onChange={checked => change('walletEnabled', checked)} />
+        </div>
+        <div className="pt-5">
+          <Method icon={binanceLogo} name="Binance · USDT" checked={draft.binanceEnabled}
+            onChange={configured || draft.binanceEnabled ? checked => change('binanceEnabled', checked) : undefined}
+            description={!data.binanceApiReady ? 'Cần kết nối Binance API để nhận USDT.' : !configured
+              ? 'Cần nhập tỷ giá và chọn cách nhận USDT.' : routes.join(' · ')}>
+            <div className="mt-2"><SettingsLink to={international}>Cấu hình Binance</SettingsLink></div>
+          </Method>
+        </div>
+      </div>
+    </section>
+    <section className={`${panel} space-y-5`}>
+      <h2 className="flex items-center gap-2 font-semibold"><ReceiptText className="size-4" aria-hidden="true" />Hóa đơn và giữ hàng</h2>
+      <label className="flex flex-wrap items-center justify-between gap-3 text-sm font-medium">
+        <span>Thời hạn hóa đơn<span className="mt-1 block text-xs font-normal text-muted-foreground">Từ 1 đến 60 phút cho đơn mới.</span></span>
+        <span className="relative">
+          <Input className="w-28 pr-12" type="number" min={1} max={60} required value={draft.invoiceMinutes || ''}
+            onChange={event => change('invoiceMinutes', Number(event.target.value))} />
+          <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">phút</span>
+        </span>
+      </label>
+      <div className="flex items-start justify-between gap-4 border-t border-border pt-5">
+        <div>
+          <label htmlFor="reserve-stock" className="block text-sm font-medium">Giữ hàng khi tạo hóa đơn</label>
+          <p className={`mt-1 ${hint}`}>{draft.reserveStock ? 'Giữ sản phẩm trong kho nội bộ khi chờ thanh toán.' : 'Chỉ cấp hàng từ kho khi nhận đủ tiền.'}</p>
+        </div>
+        <Switch id="reserve-stock" className={switchStyle} checked={draft.reserveStock} onCheckedChange={checked => change('reserveStock', checked)} />
+      </div>
+      <div className="space-y-2 border-t border-border pt-5">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="transfer-note" className="text-sm font-medium">Nội dung chuyển khoản bổ sung</label>
+          <span className="text-xs text-muted-foreground">{draft.transferNote.length}/28</span>
+        </div>
+        <Input id="transfer-note" maxLength={28} pattern="[A-Za-z0-9 ]{0,28}" value={draft.transferNote}
+          onChange={event => change('transferNote', event.target.value)} placeholder="VD: THANH TOAN DON HANG" />
+        <p className="text-xs leading-relaxed text-muted-foreground">Chỉ dùng chữ không dấu, chữ số và khoảng trắng. Mã đơn luôn đứng đầu.</p>
+        <p className="wrap-anywhere rounded-lg bg-muted/70 px-3 py-2.5 font-mono text-sm">
+          <span className="mr-2 font-sans text-xs text-muted-foreground">Ví dụ</span>
+          <span className={`font-semibold ${accent}`}>NT123456</span> {draft.transferNote.trim()}
+        </p>
+      </div>
+    </section>
+  </div>;
+}
+
+function InternationalSettings({ botId, data, draft, change, pending, submit }: EditorProps & {
+  pending: boolean; submit: (event: FormEvent) => void;
+}) {
+  const enabled = draft.binanceRoutes.filter(route => route.enabled).length;
+  const needsRoute = draft.binanceEnabled && !enabled;
+  return <div className={`${columns} @2xl:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)]`}>
+    <div className={`${panel} space-y-5`}>
+      <form id="payment-settings" onSubmit={submit}>
+        <fieldset disabled={pending} className="min-w-0 space-y-5">
+          <Method icon={binanceLogo} name="Nhận USDT qua Binance" checked={draft.binanceEnabled}
+            onChange={data.binanceApiReady || draft.binanceEnabled ? checked => change('binanceEnabled', checked) : undefined}
+            description={!data.binanceApiReady ? 'Kết nối API để bật thanh toán trên bot.' : draft.binanceEnabled
+              ? 'Khách có thể chọn USDT khi thanh toán.' : 'Bot đang ẩn lựa chọn USDT.'} />
+          <label className="grid gap-2 text-sm font-medium">Tỷ giá quy đổi
+            <span className="relative">
+              <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-muted-foreground">1 USDT =</span>
+              <Input type="number" min={1} max={1_000_000_000} step={1} value={draft.usdtRateVnd ?? ''} required={draft.binanceEnabled}
+                placeholder="Nhập tỷ giá" className="pl-22 pr-14" onChange={event => change('usdtRateVnd', event.target.value === '' ? null : Number(event.target.value))} />
+              <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-muted-foreground">VND</span>
+            </span>
+          </label>
+        </fieldset>
+      </form>
+      <BinanceConnection botId={botId} data={data} />
+    </div>
+    <fieldset disabled={pending} className={panel}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-semibold">Cách nhận USDT</h2>
+        <span className={`text-xs font-medium ${needsRoute ? 'text-destructive' : 'text-muted-foreground'}`}>
+          {needsRoute ? 'Chọn ít nhất một cách nhận' : `${enabled}/${draft.binanceRoutes.length} đã bật`}
+        </span>
+      </div>
+      <p className={`mt-1 ${hint}`}>Kiểm tra đúng địa chỉ nạp của từng mạng trước khi bật.</p>
+      <div className="divide-y divide-border">
+        {draft.binanceRoutes.map(route => {
+          const update = (patch: Partial<Route>) => change('binanceRoutes', draft.binanceRoutes.map(r =>
+            r.method === route.method ? { ...r, ...patch } : r));
+          const uid = route.method === 'UID';
+          const [name, network] = routeLabels[route.method];
+          return <div key={route.method} className="space-y-2 py-4 last:pb-0">
+            <div className="flex items-center justify-between gap-3">
+              <label className="text-sm font-semibold" htmlFor={`usdt-${route.method}`}>
+                {name} <span className="ml-1 font-normal text-muted-foreground">{network}</span>
+              </label>
+              <Switch className={switchStyle} checked={route.enabled} aria-label={`Bật ${name}`} onCheckedChange={value => update({ enabled: value })} />
+            </div>
+            {uid && draft.binancePayId && !route.destination && <p className="text-xs text-amber-700 dark:text-amber-300">
+              Cấu hình cũ dùng Pay ID. Hãy nhập UID trong ứng dụng Binance.
+            </p>}
+            <div className={uid ? 'grid min-w-0 gap-2 @5xl:grid-cols-2' : ''}>
+              <Input form="payment-settings" id={`usdt-${route.method}`} value={route.destination} required={route.enabled}
+                autoComplete="off" spellCheck={false} maxLength={uid ? 20 : 42} inputMode={uid ? 'numeric' : 'text'}
+                className="font-mono placeholder:font-sans md:text-[13px]"
+                placeholder={uid ? 'Nhập UID dạng số' : route.method === 'TRX' ? 'Địa chỉ TRON bắt đầu bằng T' : 'Địa chỉ ' + name + ' bắt đầu bằng 0x'}
+                onChange={event => update({ destination: event.target.value })} />
+              {uid && <Input form="payment-settings" aria-label="Tên tài khoản Binance" maxLength={80} value={draft.binanceAccountName}
+                onChange={event => change('binanceAccountName', event.target.value)} placeholder="Tên tài khoản (tùy chọn)" />}
+            </div>
+          </div>;
+        })}
+      </div>
+    </fieldset>
   </div>;
 }
 
 function PaymentForm({ section, botId, data }: { section: Section; botId: string; data: Data }) {
-  const [draft, setDraft] = useState(data.settings);
-  const [minutes, setMinutes] = useState(String(data.settings.invoiceMinutes));
-  const [rate, setRate] = useState(String(data.settings.usdtRateVnd ?? ''));
+  const [changes, setChanges] = useState<Partial<Settings>>({});
+  const draft = { ...data.settings, ...changes };
+  const dirty = Object.keys(changes).length > 0;
   const qc = useQueryClient();
   const mutation = useMutation({
     mutationFn: (body: Partial<Settings>) => apiFetch<Settings>(`/admin/payments/settings?bot_id=${botId}`, {
       method: 'PATCH', body: JSON.stringify(body),
     }),
     onSuccess: saved => {
-      setDraft(saved);
-      setMinutes(String(saved.invoiceMinutes));
-      setRate(String(saved.usdtRateVnd ?? ''));
-      qc.setQueryData<Data>(['payment-settings', botId], current => ({ channel: current?.channel ?? data.channel, settings: saved }));
+      setChanges({});
+      qc.setQueryData<Data>(['payment-settings', botId], current => ({ ...(current ?? data), settings: saved }));
       qc.invalidateQueries({ queryKey: ['shop-catalog', botId] });
     },
   });
   function change<K extends keyof Settings>(key: K, value: Settings[K]) {
-    setDraft(current => ({ ...current, [key]: value }));
+    setChanges(current => {
+      const next = { ...current, [key]: value };
+      if (JSON.stringify(value) === JSON.stringify(data.settings[key])) delete next[key];
+      return next;
+    });
     mutation.reset();
   }
   function submit(event: FormEvent) {
     event.preventDefault();
-    const usdtRateVnd = rate === '' ? null : Number(rate);
-    if (section === 'qr') mutation.mutate({ qrTemplate: draft.qrTemplate });
-    else if (section === 'international') mutation.mutate({
-      binanceEnabled: draft.binanceEnabled,
-      binancePayId: draft.binancePayId.trim(),
-      binanceAccountName: draft.binanceAccountName.trim(),
-      binanceWalletAddress: draft.binanceWalletAddress.trim(),
-      binanceNetwork: draft.binanceNetwork.trim() || 'TRC20',
-      usdtRateVnd,
-    });
-    else mutation.mutate({
-      vietQrEnabled: draft.vietQrEnabled,
-      walletEnabled: draft.walletEnabled,
-      binanceEnabled: draft.binanceEnabled,
-      binancePayId: draft.binancePayId.trim(),
-      binanceAccountName: draft.binanceAccountName.trim(),
-      binanceWalletAddress: draft.binanceWalletAddress.trim(),
-      binanceNetwork: draft.binanceNetwork.trim() || 'TRC20',
-      reserveStock: draft.reserveStock,
-      invoiceMinutes: Number(minutes), transferNote: draft.transferNote.trim(), usdtRateVnd,
-    });
+    if (dirty && !mutation.isPending) mutation.mutate(changes);
   }
-  const domestic = `/admin/payments/domestic?bot_id=${botId}`;
-  const methods = Object.keys(domesticMethods) as DomesticMethod[];
-  const international = `/admin/payments/international?bot_id=${botId}`;
-  const rateField = <label className="grid gap-1.5 text-sm font-medium">Tỷ giá tham chiếu · 1 USD bằng bao nhiêu VND
-    <Input type="number" min={1} max={1_000_000_000} step={1} value={rate} onChange={event => {
-      setRate(event.target.value);
-      mutation.reset();
-    }} />
-    <span className="text-xs font-normal text-muted-foreground">Dùng để quy đổi số tiền USDT khi khách chọn thanh toán Binance.</span>
-  </label>;
-  const binanceConfigured = Boolean(rate && Number(rate) > 0 && (draft.binancePayId.trim() || draft.binanceWalletAddress.trim()));
-  const binanceFields = <div className="grid gap-3 sm:grid-cols-2">
-    <label className="grid gap-1.5 text-sm font-medium">Binance Pay ID / UID
-      <Input maxLength={80} value={draft.binancePayId} onChange={event => change('binancePayId', event.target.value)} placeholder="VD: 123456789" />
-    </label>
-    <label className="grid gap-1.5 text-sm font-medium">Tên tài khoản Binance
-      <Input maxLength={80} value={draft.binanceAccountName} onChange={event => change('binanceAccountName', event.target.value)} placeholder="VD: SHOP_ADMIN" />
-    </label>
-    <label className="grid gap-1.5 text-sm font-medium sm:col-span-2">Địa chỉ ví USDT (tuỳ chọn)
-      <Input maxLength={160} value={draft.binanceWalletAddress} onChange={event => change('binanceWalletAddress', event.target.value)} placeholder="VD: T..." />
-    </label>
-    <label className="grid gap-1.5 text-sm font-medium">Mạng lưới
-      <Input maxLength={32} value={draft.binanceNetwork} onChange={event => change('binanceNetwork', event.target.value)} placeholder="TRC20" />
-    </label>
-  </div>;
-
-  return <form className="space-y-4" onSubmit={submit}>
-    <fieldset disabled={mutation.isPending} className="space-y-4">
-      {section === 'general' && <>
-        <SurfaceCard className="space-y-4 p-4 sm:p-5">
-          <div>
-            <h2 className="font-semibold">Phương thức và hóa đơn</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Tắt VietQR sẽ dừng tạo hóa đơn mới. Các đơn đã tạo vẫn được đối soát.</p>
-          </div>
-          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-[1fr_1fr_0.85fr]">
-            <SettingGroup title="Mua hàng">
-              <Method name="QR Code / VND" description={data.channel ? 'Thanh toán VietQR trên Telegram & website' : 'Cần chọn tài khoản nhận tiền'}
-                checked={draft.vietQrEnabled} onChange={checked => change('vietQrEnabled', checked)} />
-              <Method name="Số dư tài khoản" description="Trừ trực tiếp số dư của khách và giao hàng ngay"
-                checked={draft.walletEnabled} onChange={checked => change('walletEnabled', checked)} />
-              <Method name="USDT / Binance" description={binanceConfigured ? 'Thanh toán USDT qua Binance Pay / ví' : 'Cần nhập tỷ giá USDT và Binance Pay ID hoặc địa chỉ ví'}
-                checked={draft.binanceEnabled} onChange={checked => change('binanceEnabled', checked)} />
-              <Method name="USDT / Bybit" />
-            </SettingGroup>
-            <SettingGroup title="Nạp tiền">
-              <Method name="Nạp VND qua QR" />
-              <Method name="Nạp USDT / Binance" />
-              <Method name="Nạp USDT / Bybit" />
-            </SettingGroup>
-            <div className="space-y-4 rounded-lg bg-muted/50 p-4 md:col-span-2 xl:col-span-1">
-              <h3 className="text-sm font-semibold">Thời hạn và giữ hàng</h3>
-              <label className="grid gap-1.5 text-sm font-medium">Thời hạn hóa đơn
-                <span className="flex items-center gap-2"><Input className="w-24" type="number" min={1} max={60} required value={minutes}
-                  onChange={event => { setMinutes(event.target.value); mutation.reset(); }} /> phút</span>
-                <span className="text-xs font-normal text-muted-foreground">Từ 1 đến 60 phút, áp dụng cho đơn mới.</span>
-              </label>
-              <div className="border-t border-border pt-1">
-                <Method name="Giữ hàng khi tạo hóa đơn" description={draft.reserveStock ? 'Áp dụng cho sản phẩm giao từ kho nội bộ.' : 'Kho nội bộ được cấp khi đơn nhận đủ tiền.'}
-                  checked={draft.reserveStock} onChange={checked => change('reserveStock', checked)} />
-              </div>
-            </div>
-          </div>
-        </SurfaceCard>
-        <div className="grid items-start gap-4 lg:grid-cols-2">
-          <SurfaceCard className="space-y-4 p-4 sm:p-5">
-            <h2 className="font-semibold">Thanh toán QR / VND</h2>
-            <label className="grid gap-1.5 text-sm font-medium">Nội dung chuyển khoản bổ sung
-              <Input maxLength={28} pattern="[A-Za-z0-9 ]{0,28}" value={draft.transferNote}
-                onChange={event => change('transferNote', event.target.value)} placeholder="VD: THANH TOAN DON HANG" />
-              <span className="text-xs font-normal text-muted-foreground">Tối đa 28 ký tự không dấu. Hệ thống đặt mã đơn ở đầu nội dung.</span>
-            </label>
-            <ProviderSummary title="Nguồn đối soát" names={[]}>
-              {methods.map(method => {
-                const current = data.channel?.provider === method ? data.channel : null;
-                return <div key={method} className="flex items-start justify-between gap-3 py-2.5 text-sm">
-                  <dt>{domesticMethods[method]} {current && <span className="ml-1 text-xs font-medium text-primary">· Đang dùng</span>}</dt>
-                  <dd><Link className="text-sm font-medium text-primary underline-offset-4 hover:underline" to={domestic + '&method=' + method}>
-                    {current ? `${current.bankCode} · ${current.accountNumber}` : 'Cấu hình'}
-                  </Link></dd>
-                </div>;
-              })}
-            </ProviderSummary>
-          </SurfaceCard>
-          <SurfaceCard className="space-y-4 p-4 sm:p-5">
-            <h2 className="font-semibold">Thanh toán USDT / Binance</h2>
-            {rateField}
-            {binanceFields}
-            <Link to={international} className="inline-block text-sm font-medium text-primary underline-offset-4 hover:underline">Xem thanh toán quốc tế</Link>
-          </SurfaceCard>
-        </div>
-      </>}
-      {section === 'qr' && <SurfaceCard className="grid gap-6 p-4 sm:grid-cols-[1fr_auto] sm:p-5">
-        <div className="space-y-4">
-          <h2 className="font-semibold">Hiển thị mã VietQR</h2>
-          <div className="grid max-w-sm gap-1.5">
-            <label htmlFor="payment-qr-template" className="text-sm font-medium">Bố cục</label>
-            <Select value={draft.qrTemplate} onValueChange={value => change('qrTemplate', value as Template)}>
-              <SelectTrigger id="payment-qr-template" className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>{Object.entries(templates).map(([value, label]) =>
-                <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
-            </Select>
-          </div>
-          <p className="text-sm text-muted-foreground">Mỗi mã QR điền sẵn tài khoản nhận, số tiền và nội dung của hóa đơn.</p>
-        </div>
-        <figure className="grid min-w-44 justify-items-center gap-3 rounded-lg bg-muted/50 p-5">
-          <div aria-hidden="true" className="grid justify-items-center gap-2 rounded-md bg-background p-3">
-            {draft.qrTemplate !== 'qronly' && <span className="text-xs font-semibold">VietQR</span>}
-            <QrCode className="size-20 text-foreground" />
-            {draft.qrTemplate === 'standard' && <span className="text-xs text-muted-foreground">Ngân hàng</span>}
-          </div>
-          <figcaption className="text-center text-sm text-muted-foreground">{templates[draft.qrTemplate]}</figcaption>
-        </figure>
-      </SurfaceCard>}
-      {section === 'international' && <SurfaceCard className="max-w-2xl space-y-5 p-4 sm:p-5">
-        <SettingGroup title="Cổng thanh toán USDT">
-          <Method name="USDT / Binance" description={binanceConfigured ? 'Đang bật thanh toán USDT thủ công trên bot' : 'Cần nhập tỷ giá USDT và Binance Pay ID hoặc địa chỉ ví'}
-            checked={draft.binanceEnabled} onChange={checked => change('binanceEnabled', checked)} />
-          <Method name="USDT / Bybit" />
-        </SettingGroup>
-        {rateField}
-        {binanceFields}
-      </SurfaceCard>}
-    </fieldset>
-    <div className="flex flex-wrap items-center justify-end gap-3">
-      {mutation.isSuccess && <p className="text-sm text-muted-foreground" role="status">Đã lưu cài đặt.</p>}
-      {mutation.isError && <p className="text-sm text-destructive" role="alert">{mutation.error.message}</p>}
-      <Button type="submit" disabled={mutation.isPending}>{mutation.isPending ? 'Đang lưu…' : 'Lưu cài đặt'}</Button>
+  const editor = { botId, data, draft, change };
+  return <SurfaceCard className="overflow-hidden">
+    {section === 'international'
+      ? <InternationalSettings {...editor} pending={mutation.isPending} submit={submit} />
+      : <form id="payment-settings" onSubmit={submit}>
+        <fieldset disabled={mutation.isPending} className="min-w-0">
+          {section === 'general' ? <GeneralSettings {...editor} />
+            : <QrTemplatePicker value={draft.qrTemplate} onChange={value => change('qrTemplate', value)} />}
+        </fieldset>
+      </form>}
+    <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-3 border-t border-border bg-muted/35 px-4 py-4 sm:px-6">
+      <div className="mr-auto min-w-0 flex-1 basis-56 text-xs leading-relaxed text-muted-foreground" aria-live="polite">
+        {mutation.isError ? <p className="text-sm text-destructive" role="alert">{mutation.error.message}</p>
+          : mutation.isSuccess ? <p className={`flex items-center gap-1.5 text-sm ${accent}`}><CircleCheck className="size-4" />Đã lưu cài đặt.</p>
+          : <p className="flex items-start gap-2"><Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {section === 'international' ? 'Telegram yêu cầu dùng Stars khi bán sản phẩm số trong bot.'
+              : section === 'general' ? 'Khi tắt VietQR, các hóa đơn đã tạo vẫn được đối soát.'
+              : 'Thay đổi chỉ áp dụng cho hóa đơn mới.'}</p>}
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {dirty && <Button type="button" variant="ghost" disabled={mutation.isPending} onClick={() => {
+          setChanges({});
+          mutation.reset();
+        }}>Hoàn tác</Button>}
+        <Button form="payment-settings" type="submit" variant="toolbarPrimary" disabled={!dirty || mutation.isPending}>
+          <Save aria-hidden="true" />{mutation.isPending ? 'Đang lưu…' : 'Lưu cài đặt'}
+        </Button>
+      </div>
     </div>
-  </form>;
+  </SurfaceCard>;
 }
 
 export function PaymentSettingsPage({ section }: { section: Section }) {
@@ -257,7 +352,7 @@ export function PaymentSettingsPage({ section }: { section: Section }) {
     queryFn: () => apiFetch<Data>(`/admin/payments/settings?bot_id=${botId}`),
     enabled: !!botId, retry: false,
   });
-  return <div className="space-y-4">
+  return <div className="@container mx-auto max-w-7xl space-y-5 text-foreground">
     <PageHeader {...sections[section]} />
     {!botId ? <p className="text-sm text-muted-foreground">Chọn bot để cài đặt thanh toán.</p>
       : query.isError ? <p role="alert" className="text-sm text-destructive">{query.error.message}</p>

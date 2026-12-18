@@ -1,7 +1,9 @@
 import { Context, InlineKeyboard } from 'grammy';
-import { randomInt } from 'node:crypto';
+import { BadRequestException } from '@nestjs/common';
+import type { ProductNoticeDto } from '../products/restock-options.dto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { Prisma, Referral } from '@prisma/client';
-import { BotUiConfig, formatVnd } from '@bot/shared';
+import { BotUiConfig, formatVnd, productNoticeText, productNoticeTypes, validateProductNotice } from '@bot/shared';
 import { queueShopNotice } from './shop-notices';
 import { PrismaService } from '../../common/prisma/prisma.service';
 
@@ -60,7 +62,7 @@ export async function rememberStart(prisma: PrismaService, botId: bigint, ctx: C
       // Previously shared links used the inviter's internal customer ID.
       lookup = { id: BigInt(code) };
     } else return user;
-    const inviter = await tx.botUser.findFirst({ where: { botId, ...lookup } });
+    const inviter = await tx.botUser.findFirst({ where: { botId, adminBlocked: false, ...lookup } });
     if (!inviter || inviter.id === user.id) return user;
     const products = await tx.product.findMany({ where: {
       botId, stockMode: 'ACCOUNT_POOL', isActive: true, isArchived: false,
@@ -94,7 +96,12 @@ export async function joinPrompt(ctx: Context, settings: Settings) {
 export async function qualifyReferral(prisma: PrismaService, botId: bigint, userId: bigint) {
   return prisma.$transaction(async tx => {
     const claimed = await tx.referral.updateMany({
-      where: { newcomerId: userId, newcomer: { botId, bot: { enableReferrals: true } }, status: 'JOINING' }, data: { status: 'WAITING_STOCK' },
+      where: {
+        botId, newcomerId: userId, status: 'JOINING',
+        inviter: { adminBlocked: false },
+        newcomer: { adminBlocked: false, bot: { enableReferrals: true } },
+      },
+      data: { status: 'WAITING_STOCK' },
     });
     if (!claimed.count) return false;
     await tx.jobOutbox.create({ data: { botId, jobType: 'ALLOCATE_REFERRAL', payloadJson: { newcomerId: String(userId) } } });
@@ -102,7 +109,9 @@ export async function qualifyReferral(prisma: PrismaService, botId: bigint, user
   });
 }
 
-export class AwaitingStock extends Error {}
+export class AwaitingStock extends Error {
+  constructor(readonly blocked = false) { super(); }
+}
 
 export async function allocateRewards(prisma: PrismaService, botId: bigint, newcomerId: bigint) {
   await prisma.$transaction(async tx => {
@@ -111,6 +120,14 @@ export async function allocateRewards(prisma: PrismaService, botId: bigint, newc
     });
     if (!claimed.count) return;
     const ref = await tx.referral.findUniqueOrThrow({ where: { newcomerId } });
+    // Do not cancel promised rewards. Serialize the final eligibility check
+    // against operator blocks, and defer both sides until both are eligible.
+    const eligible = await tx.$queryRaw<{ id: bigint }[]>`
+      SELECT id FROM bot_users WHERE bot_id = ${botId}
+        AND id IN (${ref.inviterId}, ${ref.newcomerId}) AND NOT admin_blocked
+      ORDER BY id FOR SHARE
+    `;
+    if (eligible.length !== 2) throw new AwaitingStock(true);
     for (const side of ['inviter', 'newcomer'] as const) {
       const productId = ref[`${side}ProductId`];
       const quantity = ref[`${side}Quantity`];
@@ -160,15 +177,98 @@ export function referralPost(ref: Referral & { inviter: { telegramUserId: bigint
   ].join('\n');
 }
 
-export async function queueRestock(tx: Prisma.TransactionClient, productId: bigint, added: number) {
-  if (!added) return;
-  const p = await tx.product.findFirst({ where: { id: productId, isArchived: false, isActive: true },
-    select: { botId: true, name: true, priceVnd: true, availableCount: true, bot: { select: { channelChat: true, postRestocks: true, uiConfigJson: true } } },
+export const productChannelJobs = productNoticeTypes.map(kind => 'CHANNEL_' + kind);
+export const productNoticeJobs = ['RESTOCK_ALERT', ...productChannelJobs];
+
+// Caller holds the product lock for both manual sends and stock imports.
+export async function queueRestock(
+  tx: Prisma.TransactionClient, productId: bigint, options: ProductNoticeDto, added?: number,
+) {
+  const p = await tx.product.findUniqueOrThrow({
+    where: { id: productId },
+    select: {
+      botId: true, name: true, priceVnd: true, availableCount: true, stockMode: true,
+      isActive: true, isArchived: true,
+      bot: { select: { channelChat: true, postRestocks: true, uiConfigJson: true } },
+    },
   });
-  if (!p) return;
-  await queueShopNotice(tx, p.botId, 'restocks', `Đã nhập ${added} · ${p.name}\nTồn kho: ${p.availableCount}`);
-  if (p.bot.postRestocks && p.bot.channelChat) await tx.jobOutbox.create({ data: { botId: p.botId, jobType: 'CHANNEL_RESTOCK', payloadJson: {
-    productId: String(productId), channelChat: p.bot.channelChat,
-    text: `📦 Có hàng mới\n\nSản phẩm: ${p.name}\nGiá: ${formatVnd(p.priceVnd, (p.bot.uiConfigJson as Partial<BotUiConfig>)?.currencyLabel)}\nVừa nhập: +${added}\nCòn lại: ${p.availableCount}`,
-  } } });
+  const result = { botId: p.botId, batchId: null as string | null, queuedCount: 0, channelQueued: false, warning: false, message: '' };
+  if (added === 0) return result;
+  const notifyChannel = options.notifyChannel ?? (added !== undefined && p.bot.postRestocks);
+  const kind = options.noticeType ?? 'RESTOCK';
+  const channelJob = 'CHANNEL_' + kind;
+  const currency = (p.bot.uiConfigJson as Partial<BotUiConfig>)?.currencyLabel;
+  if (!p.isActive || p.isArchived) {
+    if (added === undefined) throw new BadRequestException('Sản phẩm đã ngừng bán.');
+    if (options.notifyRestock || notifyChannel) {
+      result.warning = true;
+      result.message = 'Không gửi báo hàng về. Sản phẩm đã ngừng bán.';
+    }
+    return result;
+  }
+  if (added) await queueShopNotice(tx, p.botId, 'restocks', `Đã nhập ${added} · ${p.name}\nTồn kho: ${p.availableCount}`);
+
+  const error = validateProductNotice(options, p.priceVnd);
+  if (error) throw new BadRequestException(error);
+  const batchId = randomUUID();
+  const previous = (options.notifyRestock || notifyChannel) && await tx.jobOutbox.findFirst({
+    where: {
+      botId: p.botId, jobType: { in: productNoticeJobs }, status: { in: ['PENDING', 'PROCESSING'] },
+      payloadJson: { path: ['productId'], equals: String(productId) },
+    },
+    select: { id: true },
+  });
+  // Snapshot the product at enqueue time, including automatic imports waiting behind a retry.
+  const text = productNoticeText(p, options, currency);
+  const messages: string[] = [];
+  if (options.notifyRestock) {
+    // Queue directly from this bot's users without loading the entire audience into memory.
+    const payload = JSON.stringify({ batchId, productId: String(productId), noticeType: kind, text, buttonLabel: options.buttonLabel });
+    // Prisma reads timestamp columns as UTC. PostgreSQL defaults use the session's local time.
+    const queuedAt = Prisma.sql`CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`;
+    result.queuedCount = await tx.$executeRaw`
+      INSERT INTO job_outbox (bot_id, lane, job_type, payload_json, next_run_at, created_at, updated_at)
+      SELECT bot_id, 'BROADCAST', 'RESTOCK_ALERT',
+             ${payload}::jsonb || jsonb_build_object('botUserId', id::text),
+             ${queuedAt}, ${queuedAt}, ${queuedAt}
+      FROM bot_users WHERE bot_id = ${p.botId} AND NOT is_blocked AND NOT admin_blocked`;
+    if (result.queuedCount && kind === 'RESTOCK') {
+      const now = new Date();
+      await tx.restockSubscription.updateMany({
+        where: { botId: p.botId, productId, status: 'WAITING', botUser: { botId: p.botId, isBlocked: false, adminBlocked: false } },
+        data: { status: 'NOTIFIED', notifiedAt: now },
+      });
+      await tx.product.update({ where: { id: productId }, data: { lastRestockNotifiedAt: now } });
+    }
+    if (result.queuedCount) {
+      messages.push(`Đã xếp hàng gửi tin riêng cho ${result.queuedCount} khách qua bot.`);
+    } else {
+      result.warning = true;
+      messages.push('Bot chưa có khách có thể nhận tin.');
+    }
+  }
+
+  if (notifyChannel && !p.bot.channelChat) {
+    result.warning = true;
+    messages.push('Chưa gửi lên kênh. Hãy cấu hình kênh thông báo.');
+  } else if (notifyChannel) {
+    const stock = p.stockMode === 'INFINITE' ? '∞' : p.stockMode === 'SUPPLIER_API' ? 'Theo nhà cung cấp' : p.availableCount;
+    const channelText = added === undefined ? text : [
+      stock === 0 ? '🔔 Thông báo hàng về' : '📦 Có hàng mới', '', `Sản phẩm: ${p.name}`,
+      `Giá: ${formatVnd(p.priceVnd, currency)}`,
+      ...(added ? [`Vừa nhập: +${added}`] : []), `Còn lại: ${stock}`,
+    ].join('\n');
+    await tx.jobOutbox.create({ data: { botId: p.botId, jobType: channelJob, payloadJson: {
+      batchId, productId: String(productId), channelChat: p.bot.channelChat, text: channelText, explicit: options.notifyChannel === true, noticeType: kind,
+      ...(options.buttonLabel && { buttonLabel: options.buttonLabel }),
+    } } });
+    result.channelQueued = true;
+    messages.push(`Đã xếp hàng đăng lên kênh ${p.bot.channelChat}.`);
+  }
+  if (result.queuedCount || result.channelQueued) {
+    result.batchId = batchId;
+    if (previous) messages.push('Đợt này sẽ gửi sau khi các đợt trước của sản phẩm kết thúc.');
+  }
+  result.message = messages.join(' ');
+  return result;
 }

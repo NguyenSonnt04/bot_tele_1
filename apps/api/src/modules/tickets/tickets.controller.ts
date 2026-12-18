@@ -115,4 +115,12 @@ export class TicketsController {
       admin.id,
     );
   }
+
+  @Post(':id/retry-warranty/:jobId')
+  retryWarranty(@Param('id') id: string, @Param('jobId') jobId: string, @CurrentAdmin() admin: { id: bigint }) {
+    if (![id, jobId].every(value => /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n)) {
+      throw new BadRequestException('Mã yêu cầu hoặc mã lần gửi không hợp lệ.');
+    }
+    return this.ticketsService.retryWarranty(BigInt(id), BigInt(jobId), admin.id);
+  }
 }

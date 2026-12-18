@@ -6,12 +6,11 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
-import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { internalAdminUsername } from '../internal-mode';
 
 export interface JwtAdminPayload {
-  sid?: string;
+  sid: string;
   exp: number;
   iat: number;
   sub: string;
@@ -45,35 +44,23 @@ export class JwtAuthGuard implements CanActivate {
     } catch {
       throw new UnauthorizedException('Token không hợp lệ hoặc đã hết hạn');
     }
+    if (typeof payload.sub !== 'string' || !/^[1-9]\d{0,18}$/.test(payload.sub) ||
+        BigInt(payload.sub) > 9223372036854775807n || !Number.isSafeInteger(payload.exp) ||
+        typeof payload.sid !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(payload.sid)) {
+      throw new UnauthorizedException('Phiên đăng nhập không hợp lệ.');
+    }
     const adminUserId = BigInt(payload.sub);
-    const sessionId = payload.sid ?? createHash('sha256').update(token).digest('hex');
+    const sessionId = payload.sid;
     const internalUsername = internalAdminUsername();
     const adminWhere = { isActive: true, ...(internalUsername ? { username: internalUsername } : {}) };
     const sessionWhere = {
       id: sessionId, adminUserId, revokedAt: null, expiresAt: { gt: new Date() },
-      admin: { ...adminWhere, ...(payload.sid ? {} : { legacySessionsDisabled: false }) },
+      admin: adminWhere,
     };
-    const readSession = () => this.prisma.adminSession.findFirst({
+    const session = await this.prisma.adminSession.findFirst({
       where: sessionWhere,
       select: { admin: { select: { id: true, username: true, isSuperAdmin: true } } },
     });
-    let session = await readSession();
-    if (!session && !payload.sid) {
-      // Register a pre-session JWT on first use. Its digest is never a bearer credential.
-      const admin = await this.prisma.adminUser.findUnique({
-        where: { id: adminUserId, ...adminWhere, legacySessionsDisabled: false },
-        select: { id: true },
-      });
-      if (!admin) throw new UnauthorizedException();
-      await this.prisma.adminSession.upsert({
-        where: { id: sessionId }, update: { id: sessionId },
-        create: {
-          id: sessionId, adminUserId, userAgent: (req.get('user-agent') ?? '').slice(0, 512),
-          createdAt: new Date(payload.iat * 1000), expiresAt: new Date(payload.exp * 1000),
-        },
-      });
-      session = await readSession();
-    }
     if (!session) throw new UnauthorizedException('Phiên đăng nhập đã kết thúc');
     req.admin = { ...session.admin, sessionId };
     return true;

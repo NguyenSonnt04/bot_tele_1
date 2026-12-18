@@ -26,6 +26,7 @@ import {
 import type { ProductSettings } from '@bot/shared';
 import { StockMode } from '@prisma/client';
 import { ProductsService } from './products.service';
+import { ProductNoticeDto } from './restock-options.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 
@@ -234,11 +235,17 @@ export class ProductsController {
     return this.productsService.remove(BigInt(id), admin.id);
   }
 
+  @Get(':id/restock-options')
+  restockOptions(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.productsService.restockOptions(BigInt(id), admin.id);
+  }
+
   @Post(':id/notify-restock')
   notifyRestock(
     @Param('id') id: string,
     @CurrentAdmin() admin: { id: bigint },
+    @Body() dto: ProductNoticeDto,
   ) {
-    return this.productsService.notifyRestock(BigInt(id), admin.id);
+    return this.productsService.notifyRestock(BigInt(id), admin.id, dto);
   }
 }

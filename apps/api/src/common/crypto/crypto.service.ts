@@ -16,20 +16,18 @@ export class CryptoService {
   constructor(configService?: ConfigService) {
     const keyHex =
       configService?.get<string>('APP_ENCRYPTION_KEY') ??
-      process.env.APP_ENCRYPTION_KEY ??
-      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      process.env.APP_ENCRYPTION_KEY;
 
-    if (!/^[0-9a-fA-F]{64}$/.test(keyHex)) {
+    if (!keyHex || !/^[0-9a-fA-F]{64}$/.test(keyHex)) {
       throw new Error(
         'APP_ENCRYPTION_KEY must be a 64-character hex string (32 bytes for AES-256-GCM)',
       );
     }
 
     this.encryptionKey = Buffer.from(keyHex, 'hex');
-    this.hashPepper =
-      configService?.get<string>('APP_HASH_PEPPER') ??
-      process.env.APP_HASH_PEPPER ??
-      'dev-change-me-hash-pepper-minimum-32-chars';
+    const pepper = configService?.get<string>('APP_HASH_PEPPER') ?? process.env.APP_HASH_PEPPER;
+    if (!pepper?.trim()) throw new Error('APP_HASH_PEPPER is required. See docs/admin-access.md.');
+    this.hashPepper = pepper;
   }
 
   /**
@@ -89,9 +87,9 @@ export class CryptoService {
   extractSearchHint(raw: string): string {
     const normalized = this.normalizeCredential(raw);
     const firstLine = normalized.split(/\r?\n/)[0] ?? '';
-    const delimiterMatch = firstLine.match(/^([^:|;\t\s]+)/);
-    const identifier = delimiterMatch ? delimiterMatch[1] : firstLine;
-    return identifier.slice(0, 80).toLowerCase();
+    // Opaque keys and URLs are credentials in their entirety.
+    const match = /^([\w.+-]+(?:@[\w.-]+)?)[:|;\t](?!\/\/)/.exec(firstLine);
+    return match ? match[1].slice(0, 80).toLowerCase() : '';
   }
 
   /**
@@ -100,7 +98,8 @@ export class CryptoService {
   maskCredential(raw: string): string {
     const normalized = this.normalizeCredential(raw);
     const firstLine = normalized.split(/\r?\n/)[0] ?? '';
-    const sepIndex = firstLine.search(/[:|;]/);
+    if (!this.extractSearchHint(firstLine)) return '******';
+    const sepIndex = firstLine.search(/[:|;\t]/);
 
     if (sepIndex > 0) {
       const userPart = firstLine.slice(0, sepIndex);

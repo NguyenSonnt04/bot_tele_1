@@ -1,4 +1,5 @@
 import { Button } from '../components/ui/button';
+import { Input } from '../components/ui/input';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -54,6 +55,7 @@ interface UserDetail {
   firstSeenAt: string;
   lastSeenAt: string;
   isBlocked: boolean;
+  telegramBlocked: boolean;
   pointsBalance: number;
   orders: {
     id: number;
@@ -101,6 +103,29 @@ function writeCachedBotUsersTotal(botId: string, total: number): void {
   }
 }
 
+function BalanceEditor({ balance, pending, save }: {
+  balance: number;
+  pending: boolean;
+  save: (amount: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(balance));
+  const amount = Number(draft);
+  const valid = /^\d+$/.test(draft) && Number.isSafeInteger(amount) && Number.isSafeInteger(balance);
+  return (
+    <>
+      <div className="flex gap-2">
+        <Input inputMode="numeric" aria-label="Số dư mới" value={draft} disabled={pending}
+          onChange={event => setDraft(event.target.value)} aria-invalid={!valid} />
+        <Button size="toolbar" variant="toolbarPrimary" type="button"
+          disabled={pending || !valid || amount === balance} onClick={() => save(amount)}>
+          Lưu
+        </Button>
+      </div>
+      {!valid && <p className="text-xs text-destructive">Nhập số nguyên từ 0 đến {Number.MAX_SAFE_INTEGER}.</p>}
+    </>
+  );
+}
+
 export function UsersPage() {
   const [searchParams] = useSearchParams();
   const botId = searchParams.get('bot_id') ?? '';
@@ -125,7 +150,6 @@ export function UsersPage() {
   const [showImport, setShowImport] = useState(false);
   const [jsonText, setJsonText] = useState('');
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
-  const [balanceDraft, setBalanceDraft] = useState('');
   const [notice, setNotice] = useState<{
     msg: string;
     tone: 'info' | 'success' | 'error';
@@ -192,11 +216,7 @@ export function UsersPage() {
 
   const { data: detail, isLoading: detailLoading } = useQuery({
     queryKey: ['user-detail', selectedUserId],
-    queryFn: async () => {
-      const res = await apiFetch<UserDetail>(`/admin/users/${selectedUserId}`);
-      setBalanceDraft(String(res.pointsBalance));
-      return res;
-    },
+    queryFn: () => apiFetch<UserDetail>(`/admin/users/${selectedUserId}`),
     enabled: Boolean(selectedUserId),
   });
 
@@ -269,15 +289,19 @@ export function UsersPage() {
   const updateUserMutation = useMutation({
     mutationFn: (payload: {
       id: number;
-      body: { isBlocked?: boolean; pointsBalance?: number };
+      body: { isBlocked: boolean } | { pointsBalance: number; expectedBalance: number };
     }) =>
       apiFetch(`/admin/users/${payload.id}`, {
         method: 'PATCH',
         body: JSON.stringify(payload.body),
       }),
+    onSettled: async (_result, _error, { id }) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['users'] }),
+        qc.invalidateQueries({ queryKey: ['user-detail', id] }),
+      ]);
+    },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['users'] });
-      qc.invalidateQueries({ queryKey: ['user-detail', selectedUserId] });
       setNotice({ msg: 'Đã cập nhật thông tin thành viên.', tone: 'success' });
     },
     onError: (err) =>
@@ -656,7 +680,7 @@ export function UsersPage() {
               onClick={() => {
                 if (
                   window.confirm(
-                    `Xoá ${selectedIds.length} thành viên đã chọn? (Các thành viên đã có đơn hàng/ticket sẽ tự động được giữ lại.)`,
+                    `Xoá ${selectedIds.length} thành viên đã chọn? Thành viên có số dư, nạp ví, đơn hàng hoặc ticket sẽ được giữ lại.`,
                   )
                 ) {
                   bulkDeleteMutation.mutate(selectedIds);
@@ -887,7 +911,7 @@ export function UsersPage() {
                     </div>
                     <div className="col-span-2 flex items-center justify-between border-t border-neutral-200 pt-3 dark:border-white/[0.07]">
                       <span className="font-medium text-[#1c2220] dark:text-slate-200">
-                        Trạng thái hoạt động (không bị chặn bot)
+                        Cho phép thành viên sử dụng bot
                       </span>
                       <ToggleSwitch
                         checked={!detail.isBlocked}
@@ -899,33 +923,21 @@ export function UsersPage() {
                         }
                       />
                     </div>
+                    {detail.telegramBlocked && <div className="col-span-2 text-muted-foreground">Telegram đang chặn tin nhắn từ bot.</div>}
                   </div>
 
+                  {updateUserMutation.isError && updateUserMutation.variables.id === detail.id && (
+                    <p role="alert" className="text-sm text-destructive">{updateUserMutation.error.message}</p>
+                  )}
                   <div className="space-y-2 rounded-xl border border-neutral-200 p-4 dark:border-white/[0.08]">
                     <div className="text-xs font-semibold text-[#1c2220] dark:text-white">
                       Số dư tài khoản (VND / Điểm thưởng)
                     </div>
-                    <div className="flex gap-2">
-                      <input
-                        type="number"
-                        min={0}
-                        value={balanceDraft}
-                        onChange={(e) => setBalanceDraft(e.target.value)}
-                        className={INPUT_CLS}
-                      />
-                      <Button size="toolbar" variant="toolbarPrimary"
-                        type="button"
-                        disabled={updateUserMutation.isPending}
-                        onClick={() =>
-                          updateUserMutation.mutate({
-                            id: detail.id,
-                            body: { pointsBalance: Number(balanceDraft) || 0 },
-                          })
-                        }
-                      >
-                        Lưu
-                      </Button>
-                    </div>
+                    <BalanceEditor key={`${detail.id}:${detail.pointsBalance}`}
+                      balance={detail.pointsBalance} pending={updateUserMutation.isPending}
+                      save={pointsBalance => updateUserMutation.mutate({
+                        id: detail.id, body: { pointsBalance, expectedBalance: detail.pointsBalance },
+                      })} />
                   </div>
 
                   <div className="space-y-2">

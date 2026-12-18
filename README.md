@@ -1,5 +1,7 @@
 # Đặc tả hệ thống Bot Telegram bán tài khoản số & Web Admin
 
+[Đăng nhập lần đầu, nâng cấp và khôi phục quản trị viên](docs/admin-access.md)
+
 **Cập nhật 28/11/2026 · Bám sát mô hình vận hành thực tế (5 màn hình tham chiếu) · Giai đoạn đặc tả trước khi code**
 
 Hệ thống gồm **Bot Telegram bán hàng tự động** và **Web Admin đa bot** để kinh doanh tài khoản số, key bản quyền và công cụ số (như mô hình trên ảnh tham chiếu `nastele.online`). Quản trị viên tổ chức **Danh mục → Sản phẩm → Kho tài khoản (`user:pass`)**, khách chọn gói trên Telegram, thanh toán **VND (`đ`)** qua **VietQR tự động** (hoặc dùng Điểm thưởng ở giai đoạn mở rộng) và nhận tài khoản ngay lập tức từ kho tự động 4 trạng thái (**Còn lại · Đang giữ · Đã bán · Tổng cộng**).
@@ -9,10 +11,11 @@ Hệ thống gồm **Bot Telegram bán hàng tự động** và **Web Admin đa 
 | Tài liệu | Câu hỏi trả lời |
 |---|---|
 | [01 Nghiệp vụ và vận hành](docs/01-nghiep-vu.md) | Khách mua và nhận tài khoản thế nào, các vai trò có quyền gì, công thức Dashboard tính ra sao? |
-| [02 Thanh toán VND và đối soát](docs/02-thanh-toan-doi-soat.md) | Thu VietQR qua cổng nào, xử lý chuyển thiếu/thừa/trễ/sai nội dung và đối soát Tiền ↔ Kho thế nào? |
+| [02 Thanh toán VND và đối soát](docs/02-thanh-toan-doi-soat.md) | [Ngân hàng giữ nguyên giá, MoMo cộng 1–99đ](docs/02-thanh-toan-doi-soat.md#chọn-ngân-hàng-hoặc-momo-khi-mua-hàng), xử lý chuyển thiếu/thừa/trễ/sai nội dung và đối soát Tiền ↔ Kho. |
 | [03 Kiến trúc và giải pháp công nghệ](docs/03-kien-truc.md) | Chọn stack nào, thiết kế bảng DB ra sao để chống bán trùng, lọc trùng nhanh và bảo mật kho `user:pass`? |
 | [04 Ma trận nghiệm thu và ra mắt](docs/04-nghiem-thu.md) | Cần vượt qua 30 ca kiểm thử nào trước khi mở bán tiền thật? |
 | [05 Danh mục, sản phẩm và kho tài khoản](docs/05-danh-muc-kho-tai-khoan.md) | Chi tiết từng trường, nút bấm và quy tắc của màn Danh mục, Sản phẩm, Kho tài khoản và Menu Bot? |
+| [06 Binance và USDT](docs/06-danh-gia-binance-pay.md) | Cấu hình Binance ID, BEP20, TRC20, ERC20 và kiểm tra mã giao dịch theo từng đơn. |
 
 ## Đối chiếu 5 màn hình tham chiếu với phạm vi triển khai
 
@@ -27,7 +30,7 @@ Hệ thống gồm **Bot Telegram bán hàng tự động** và **Web Admin đa 
 | **Tổng quan → Thông báo hệ thống** | Cảnh báo lỗi webhook, giao dịch lệch/trễ sau nhả kho, kho cạn, lỗi gửi tin Telegram | **P0** · R02 |
 | **Bán hàng → Bots & Giao diện Bot** | Quản lý bot đang kết nối, lời chào `/start`, bố cục nút menu chính, mẫu tin trả tài khoản và hướng dẫn bảo hành | **P0** · R03, R04 |
 | **Bán hàng → Danh mục** (`/admin/categories`) | Ảnh danh mục, icon nút, `Danh mục cha`, `Thứ tự sắp xếp`, công tắc bật/tắt, chọn hàng loạt, sắp xếp thứ tự, nút `Sản phẩm / Sửa / Xoá` | **P0** · [R05](docs/05-danh-muc-kho-tai-khoan.md#quản-lý-danh-mục-admincategories) |
-| **Bán hàng → Sản phẩm** (`/admin/products`) | Lọc theo `bot_id` + `category_id` + trạng thái + tên, kéo thả thứ tự trong danh mục, giá `VND`, huy hiệu `Kho hàng (Còn lại / Đã bán)`, công tắc bật/tắt, nút `★` ghim ra menu chính, `🔔 Báo hàng về`, `Tài khoản`, `Sửa`, `Xoá` | **P0** · [R06](docs/05-danh-muc-kho-tai-khoan.md#quản-lý-sản-phẩm-adminproducts), R08 |
+| **Bán hàng → Sản phẩm** (`/admin/products`) | Lọc theo `bot_id` + `category_id` + trạng thái + tên, kéo thả thứ tự trong danh mục, giá `VND`, huy hiệu `Kho hàng (Còn lại / Đã bán)`, công tắc bật/tắt, nút `★` ghim ra menu chính, `🔔 Thông báo sản phẩm`, `Tài khoản`, `Sửa`, `Xoá` | **P0** · [R06](docs/05-danh-muc-kho-tai-khoan.md#quản-lý-sản-phẩm-adminproducts), R08 |
 | **Kho tài khoản theo sản phẩm** (`/admin/products/:id/accounts`) | 4 thẻ `Còn lại · Đang giữ · Đã bán · Tổng cộng`; form `Thêm 1 tài khoản` & `Thêm tài khoản hàng loạt` (`user:pass`), tuỳ chọn `Kiểm tra tài khoản trùng` và `Gửi thông báo hàng về`; bảng tìm kiếm/lọc theo trạng thái `50 / trang` | **P0** · [R07](docs/05-danh-muc-kho-tai-khoan.md#quản-lý-kho-tài-khoản-adminproductsidaccounts), R08 |
 | **Menu mua hàng trên Bot Telegram** | Lưới nút danh mục 2–3 cột theo thứ tự, bên dưới là các sản phẩm được ghim `★` kèm giá `đ` và `(Còn N)` hoặc `(Còn ∞)`, hàng cuối `🔄 Làm mới` và `🏠 Menu chính` | **P0** · R04, R05, R06, R07 |
 | **Bán hàng → Khuyến mãi** | Mã giảm giá theo sản phẩm/danh mục, giới hạn lượt và thời hạn | **P1** · R09 |
@@ -47,7 +50,7 @@ Hệ thống gồm **Bot Telegram bán hàng tự động** và **Web Admin đa 
 | **D01** | **Cơ chế đối soát tiền vào ngân hàng (VietQR chảy thẳng về STK của shop)** | Dùng **SePay** (khuyên dùng số 1: tiền chảy thẳng vào STK ngân hàng ngay lập tức, kết nối chính thức qua API/VA, không cần mật khẩu Internet Banking), hoặc **payOS** / **Đọc Email biến động số dư chỉ đọc** cho ngân hàng cá nhân | Cấu trúc form `Thanh toán`, xác thực webhook, độ ổn định 24/7 và an toàn tài khoản ngân hàng |
 | **D02** | **Thời gian giữ kho (`Đang giữ`) và số lượng mua mỗi đơn** | Giữ kho **10 phút** kể từ lúc sinh QR; cho phép khách chọn số lượng `1..N` (tối đa theo tồn `Còn lại` hoặc giới hạn cấu hình trên sản phẩm) | Cấu hình cron giải phóng giữ kho và luồng giao nhiều tài khoản (tin nhắn vs tệp `.txt`) |
 | **D03** | **Phạm vi kiểm tra trùng khi nạp tài khoản** | Kiểm tra trùng trên **cùng sản phẩm** theo chuỗi chuẩn hóa `trim` (có thể cấu hình mở rộng kiểm trùng toàn bộ sản phẩm cùng danh mục nếu cần) | Thiết kế unique/index trên `credential_hash` trong PostgreSQL |
-| **D04** | **Tập người nhận của nút `🔔 Báo hàng về`** | P0 gửi cho **khách đã bấm đăng ký nhận tin khi sản phẩm hết hàng** (tùy chọn cho admin gửi cho toàn bộ user đã từng mua danh mục đó, có cooldown chống spam) | Bảng `restock_subscriptions` và tốc độ hàng đợi gửi tin |
+| **D04** | **Tập người nhận của nút `🔔 Thông báo sản phẩm`** | Bot nhắn riêng cho tất cả khách của bot, trừ khách đã chặn bot hoặc bị quản trị viên chặn. Có thể chọn đăng lên kênh độc lập. | Các đợt của cùng sản phẩm chạy lần lượt. Mỗi tin lỗi tạm thời được tự động gửi lại tối đa một lần. |
 | **D05** | **Quy tắc xử lý bảo hành (`BH2D`, `BHF`) và hoàn** | Trong hạn bảo hành: admin kiểm tra rồi bấm **Đổi tài khoản mới** (rút 1 dòng `Còn lại`, đánh dấu dòng cũ `DEFECTIVE`) hoặc **Hoàn tiền/Hoàn điểm** nếu hết kho đổi | Tách số lượng `Đã bán thương mại` và `Đã xuất bảo hành` để đối soát không lệch |
 | **D06** | **Chiến lược đối với rủi ro chính sách Telegram** | Vận hành kiến trúc **đa bot (`bot_id`)** tách dữ liệu/token linh hoạt, sao lưu danh sách Telegram ID khách và để sẵn cổng mở rộng `Telegram Stars` / Mini App khi cần | Lưu trữ khách hàng độc lập token và cơ chế thay bot nhanh khi bot bị hạn chế |
 | **D07** | **Nghiệp vụ chi tiết của «Đơn đặt hàng» và «Qua Chợ»** | Đưa vào P1/P2 sau khi P0 chạy thật; P0 giữ nguyên trường dữ liệu chờ sẵn trên bảng `orders` | Không phải sửa lại cấu trúc bảng đơn và công thức Dashboard ở giai đoạn sau |

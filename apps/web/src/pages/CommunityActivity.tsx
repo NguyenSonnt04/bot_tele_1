@@ -29,7 +29,7 @@ export function ConnectionCheck({ botId, chat }: { botId: string; chat: string }
   </div>;
 }
 
-const postLabels = { PENDING: 'Chờ gửi', PROCESSING: 'Đang gửi', FAILED: 'Lỗi', POSTED: 'Đã đăng', SKIPPED: 'Đã bỏ qua', FINISHED: 'Đã xử lý' };
+const postLabels = { PENDING: 'Chờ gửi', PROCESSING: 'Đang gửi', FAILED: 'Lỗi', RETRIED: 'Đã xếp hàng thử lại', POSTED: 'Đã đăng', SKIPPED: 'Đã bỏ qua', FINISHED: 'Đã xử lý' };
 interface Post { id: string; title: string; time: string; status: keyof typeof postLabels; reason: string; link: string | null }
 
 export function RecentPosts({ botId }: { botId: string }) {

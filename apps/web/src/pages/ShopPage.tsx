@@ -1,19 +1,22 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, Package, QrCode, Send } from 'lucide-react';
+import { Check, Copy, Landmark, Package, QrCode, Send, Wallet } from 'lucide-react';
 import { formatVnd } from '@bot/shared';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 
 type Product = { id: number | string; name: string; description?: string; category?: string; priceVnd: number | string; maxQuantity: number };
-type Catalog = { name: string; vietQrEnabled: boolean; products: Product[] };
-type Session = { token: string; telegramUrl: string; expiresAt: string; productId?: string; quantity?: number };
+type Catalog = { name: string; vietQrEnabled: boolean; momoAmounts?: boolean; products: Product[] };
+type QrMethod = 'BANKING' | 'MOMO';
+type Session = { token: string; telegramUrl: string; expiresAt: string; productId?: string; quantity?: number; currentOnly?: boolean; qrMethod?: QrMethod };
 type Order = {
   orderCode: string; status: string; name?: string; quantity: number; totalVnd: number | string;
   paidVnd: number | string; dueVnd: number | string; reservedUntil: string | null; qrUrl: string | null;
   transferContent: string;
+  momoOffsetVnd?: number;
+  qrMethod?: QrMethod;
   payment: { bankCode: string; accountNumber: string; accountHolder: string } | null;
   deliveryPrompt?: string | null;
 };
@@ -68,7 +71,9 @@ function OrderPayment({ order, onNew }: { order: Order; onNew: () => void }) {
     return () => window.clearInterval(timer);
   }, [order.reservedUntil, status]);
   const seconds = order.reservedUntil ? Math.max(0, Math.ceil((Date.parse(order.reservedUntil) - now) / 1000)) : 0;
-  const payable = payment && seconds > 0;
+  const payable = payment && status === 'PENDING_PAYMENT' && seconds > 0 && BigInt(order.dueVnd) > 0n;
+  const partial = payable && BigInt(order.paidVnd) > 0n;
+  const momo = !!order.momoOffsetVnd && !partial;
   const expired = status === 'EXPIRED' || (status === 'PENDING_PAYMENT' && seconds === 0);
   const deliveryText: Record<string, string> = {
     PAID: 'Đã nhận đủ tiền. Shop đang chuẩn bị gửi hàng qua Telegram.',
@@ -85,16 +90,25 @@ function OrderPayment({ order, onNew }: { order: Order; onNew: () => void }) {
       </span>}
     </div>
     <p className="text-sm text-muted-foreground">{order.name} × {order.quantity}</p>
-    <p className="mb-4 mt-1 text-3xl font-semibold tracking-tight tabular-nums">{formatVnd(order.totalVnd)}</p>
-    {BigInt(order.paidVnd) > 0n && <p className="mb-4 text-sm">Đã ghi nhận {formatVnd(order.paidVnd)}</p>}
+    {partial && <p className="mt-2 text-sm">Tổng đơn {formatVnd(order.totalVnd)} · Đã nhận {formatVnd(order.paidVnd)}</p>}
+    <p className="mb-4 mt-1 text-3xl font-semibold tracking-tight tabular-nums">
+      {partial && <span className="block text-sm font-medium tracking-normal">Còn phải trả</span>}
+      {formatVnd(partial ? order.dueVnd : order.totalVnd)}
+    </p>
+    {payable && (momo
+      ? <p className="mb-4 text-sm"><strong>MoMo</strong> · Tổng tiền đã gồm {order.momoOffsetVnd}đ định danh. Chuyển đúng số tiền một lần trước khi QR hết hạn.</p>
+      : <p className="mb-4 text-sm">{partial ? 'Chỉ chuyển phần còn thiếu bằng ứng dụng ngân hàng. Giữ nguyên mã đơn và không dùng lại QR cũ.'
+        : 'Dùng ứng dụng ngân hàng và giữ nguyên mã đơn. MoMo có thể làm mất nội dung chuyển khoản.'}</p>)}
+    {!partial && BigInt(order.paidVnd) > 0n && <p className="mb-4 text-sm">Đã ghi nhận {formatVnd(order.paidVnd)}</p>}
     {payable ? <>
       <div className="border-y border-border py-5 text-center">
-        {qrUrl && failedQr !== qrUrl && <img src={qrUrl} onError={() => setFailedQr(qrUrl)}
+        {qrUrl && failedQr !== qrUrl && <img key={qrUrl} src={qrUrl} onError={() => setFailedQr(qrUrl)}
           referrerPolicy="no-referrer" width={208} height={208}
           alt={'Mã VietQR cho đơn ' + orderCode} className="mx-auto block rounded-md bg-white p-2" />}
         <p className="mt-2 text-sm text-muted-foreground">
-          {failedQr === qrUrl ? 'Ảnh QR chưa tải được. Bạn có thể chuyển khoản theo thông tin bên dưới.'
-            : 'Quét bằng ứng dụng ngân hàng hoặc sao chép thông tin chuyển khoản.'}
+          {!qrUrl || failedQr === qrUrl ? 'Ảnh QR chưa tải được. Nếu chuyển bằng ứng dụng ngân hàng, hãy giữ nguyên số tiền và nội dung bên dưới.'
+            : momo ? 'Quét bằng MoMo. Không làm tròn số tiền hoặc dùng lại QR cũ.'
+              : 'Quét bằng ứng dụng ngân hàng hoặc sao chép thông tin chuyển khoản.'}
         </p>
       </div>
       <dl className="mt-4 divide-y divide-border text-sm">
@@ -114,6 +128,8 @@ function OrderPayment({ order, onNew }: { order: Order; onNew: () => void }) {
       <p className="mt-4 text-sm text-muted-foreground" role="status">
         {BigInt(order.paidVnd) > 0n ? 'Đang chờ khoản chuyển bổ sung.' : 'Đang chờ ngân hàng xác nhận.'}
       </p>
+      <Button type="button" variant="outline" onClick={onNew} className="mt-4">Mua đơn mới</Button>
+      <p className="mt-2 text-sm text-muted-foreground">Đơn này vẫn chờ thanh toán đến khi hết hạn. Bạn có thể mở lại trong mục Đơn hàng trên Telegram.</p>
     </> : <>
       <p className="rounded-md bg-muted p-3 text-sm leading-relaxed" role="status">{expired
         ? 'Hóa đơn đã hết hạn. Nếu tiền đã chuyển, hãy theo dõi tại đây hoặc gửi mã đơn cho shop qua Telegram.'
@@ -131,7 +147,9 @@ function Shop({ botId }: { botId: string }) {
     catch { return null; }
   });
   const [selectedId, setSelectedId] = useState(session?.productId ?? '');
+  const [currentOnly, setCurrentOnly] = useState(session?.currentOnly ?? false);
   const [quantity, setQuantity] = useState(String(session?.quantity ?? 1));
+  const [qrMethod, setQrMethod] = useState<QrMethod>(session?.qrMethod === 'MOMO' ? 'MOMO' : 'BANKING');
   const qc = useQueryClient();
   function saveSession(next: Session | null) {
     setSession(next);
@@ -149,7 +167,7 @@ function Shop({ botId }: { botId: string }) {
   const checkoutKey = ['shop-checkout', botId, session?.token];
   const checkout = useQuery({
     queryKey: checkoutKey,
-    queryFn: () => request<Checkout>(botId + '/checkout', 'GET', session?.token),
+    queryFn: () => request<Checkout>(botId + '/checkout' + (session?.currentOnly ? '?currentOnly=1' : ''), 'GET', session?.token),
     enabled: !!session,
     retry: false,
     refetchOnWindowFocus: 'always',
@@ -161,20 +179,23 @@ function Shop({ botId }: { botId: string }) {
       return result.order.status === 'EXPIRED' ? 10_000 : 3000;
     },
   });
-  const order = checkout.data?.order;
-  const buyer = checkout.data?.buyer;
-  const vietQrPaused = catalog.data?.vietQrEnabled === false;
-  const selected = catalog.data?.products.find(item => String(item.id) === selectedId);
+  // A failed refresh can leave an old QR in the cache after a partial or full payment.
   const expiredSession = (checkout.error as { status?: number } | null)?.status === 404;
+  const statusUnavailable = checkout.isError && !expiredSession;
+  const order = expiredSession ? null : checkout.data?.order;
+  const buyer = expiredSession ? null : checkout.data?.buyer;
+  const vietQrPaused = catalog.data?.vietQrEnabled === false;
+  const momoUnavailable = qrMethod === 'MOMO' && !catalog.data?.momoAmounts;
+  const selected = catalog.data?.products.find(item => String(item.id) === selectedId);
   const n = Number(quantity);
   const validQuantity = !!selected && Number.isInteger(n) && n >= 1 && n <= selected.maxQuantity;
 
   const start = useMutation({
     mutationFn: () => request<Session>(botId + '/session', 'POST'),
-    onSuccess: next => saveSession({ ...next, productId: selectedId, quantity: n }),
+    onSuccess: next => saveSession({ ...next, productId: selectedId, quantity: n, currentOnly, qrMethod }),
   });
   const buy = useMutation({
-    mutationFn: () => request<Order | null>(botId + '/checkout', 'POST', session?.token, { productId: selectedId, quantity: n }),
+    mutationFn: () => request<Order | null>(botId + '/checkout', 'POST', session?.token, { productId: selectedId, quantity: n, qrMethod }),
     onSuccess: result => {
       qc.setQueryData<Checkout>(checkoutKey, current => ({ buyer: current?.buyer ?? null, order: result }));
       qc.invalidateQueries({ queryKey: checkoutKey });
@@ -186,11 +207,17 @@ function Shop({ botId }: { botId: string }) {
     },
   });
   const answer = useMutation({
-    mutationFn: (value: string) => request(botId + '/checkout/delivery-answer', 'POST', session?.token, { answer: value }),
+    mutationFn: (body: { orderCode: string; answer: string }) =>
+      request(botId + '/checkout/delivery-answer', 'POST', session?.token, body),
     onSuccess: () => qc.invalidateQueries({ queryKey: checkoutKey }),
   });
 
   function newOrder() {
+    setCurrentOnly(true);
+    setQrMethod('BANKING');
+    setSelectedId('');
+    setQuantity('1');
+    qc.invalidateQueries({ queryKey: ['shop-catalog', botId] });
     buy.reset();
     answer.reset();
     start.reset();
@@ -198,7 +225,7 @@ function Shop({ botId }: { botId: string }) {
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!validQuantity || vietQrPaused) return;
+    if (!validQuantity || vietQrPaused || momoUnavailable || buy.isPending || start.isPending) return;
     if (buyer) buy.mutate();
     else if (!session || expiredSession) start.mutate();
   }
@@ -244,23 +271,39 @@ function Shop({ botId }: { botId: string }) {
         </section>
 
         <section aria-label="Thanh toán" className="min-w-0 rounded-lg border border-border bg-background p-5 sm:p-7 lg:sticky lg:top-6">
-          {checkout.isError && !expiredSession && <p className="mb-4 text-sm text-destructive" role="alert">{checkout.error.message}</p>}
+          {statusUnavailable && <div className="space-y-3">
+            <p className="text-sm text-destructive" role="alert">
+              Chưa xác minh được trạng thái {order ? `đơn ${order.orderCode}` : 'thanh toán'}. Vui lòng kiểm tra lại trước khi chuyển tiền.
+            </p>
+            <Button type="button" variant="outline" disabled={checkout.isFetching} onClick={() => checkout.refetch()}>Kiểm tra lại</Button>
+          </div>}
           {order ? <>
-            <OrderPayment order={order} onNew={newOrder} />
-            {order.deliveryPrompt && ['PENDING_PAYMENT', 'PAID', 'DELIVERED'].includes(order.status) && !answer.isSuccess &&
-              <form className="mt-6 space-y-3 border-t border-border pt-4" onSubmit={event => {
+            {!statusUnavailable && order.status === 'PENDING_PAYMENT' && order.qrMethod && order.qrMethod !== qrMethod &&
+              <p className="mb-4 rounded-md bg-muted p-3 text-sm" role="status">
+                Đây là đơn đã tạo với {order.qrMethod === 'MOMO' ? 'MoMo' : 'chuyển khoản ngân hàng'}.
+                Hãy kiểm tra mã đơn và số tiền trước khi thanh toán.
+              </p>}
+            {!statusUnavailable && <OrderPayment key={order.orderCode} order={order} onNew={newOrder} />}
+            {order.deliveryPrompt && ['PENDING_PAYMENT', 'PAID', 'DELIVERED'].includes(order.status) &&
+              !(answer.isSuccess && answer.variables.orderCode === order.orderCode) &&
+              <form key={'delivery-' + order.orderCode} className="mt-6 space-y-3 border-t border-border pt-4" onSubmit={event => {
                 event.preventDefault();
-                answer.mutate(String(new FormData(event.currentTarget).get('answer') ?? '').trim());
+                answer.mutate({
+                  orderCode: order.orderCode,
+                  answer: String(new FormData(event.currentTarget).get('answer') ?? '').trim(),
+                });
               }}>
                 <label className="block space-y-2 text-sm font-medium">
                   <span>{order.deliveryPrompt}</span>
                   <Textarea name="answer" required maxLength={1000} />
                 </label>
-                {answer.isError && <p className="text-sm text-destructive" role="alert">{answer.error.message}</p>}
+                {answer.isError && answer.variables.orderCode === order.orderCode &&
+                  <p className="text-sm text-destructive" role="alert">{answer.error.message}</p>}
                 <Button variant="outline" disabled={answer.isPending}>Gửi thông tin nhận hàng</Button>
               </form>}
-            {answer.isSuccess && <p className="mt-4 text-sm text-muted-foreground" role="status">Đã gửi thông tin nhận hàng.</p>}
-          </> : <form onSubmit={submit} className="space-y-5">
+            {answer.isSuccess && answer.variables.orderCode === order.orderCode &&
+              <p className="mt-4 text-sm text-muted-foreground" role="status">Đã gửi thông tin nhận hàng.</p>}
+          </> : !statusUnavailable && <form onSubmit={submit} className="space-y-5">
             <div className="flex items-center gap-2">
               <QrCode className="size-5 text-primary" aria-hidden="true" />
               <h2 className="text-lg font-semibold">Thanh toán VietQR</h2>
@@ -270,7 +313,7 @@ function Shop({ botId }: { botId: string }) {
                 <div>
                   <p className="mb-2 font-medium">{selected.name}</p>
                   <label className="grid gap-1 text-sm text-muted-foreground">Số lượng
-                    <Input value={quantity} type="number" inputMode="numeric" min={1} max={selected.maxQuantity} required
+                    <Input value={quantity} type="number" inputMode="numeric" min={1} max={selected.maxQuantity} required disabled={buy.isPending}
                       className="w-24" onChange={event => {
                         setQuantity(event.target.value);
                         if (session) saveSession({ ...session, productId: selectedId, quantity: Number(event.target.value) });
@@ -279,6 +322,33 @@ function Shop({ botId }: { botId: string }) {
                 </div>
                 <p className="text-lg font-semibold tabular-nums">{validQuantity ? formatVnd(BigInt(selected.priceVnd) * BigInt(n)) : '—'}</p>
               </div>
+              {!vietQrPaused && (catalog.data?.momoAmounts || momoUnavailable) && (
+                <fieldset className="space-y-2" disabled={start.isPending || buy.isPending}>
+                  <legend className="text-sm font-medium">Ứng dụng thanh toán</legend>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['BANKING', 'MOMO'] as const).map(method => {
+                      const banking = method === 'BANKING';
+                      return <Button key={method} type="button" variant="outline" aria-pressed={qrMethod === method}
+                        disabled={!banking && !catalog.data?.momoAmounts}
+                        className="h-11 min-w-0 gap-1.5 px-2 aria-pressed:border-primary aria-pressed:bg-primary/5 aria-pressed:text-primary"
+                        onClick={() => {
+                          setQrMethod(method);
+                          buy.reset();
+                          if (session) saveSession({ ...session, qrMethod: method });
+                        }}>
+                        {banking ? <Landmark /> : <Wallet />}
+                        {banking ? 'Ngân hàng' : 'MoMo'}
+                        {method === qrMethod && <Check aria-hidden="true" />}
+                      </Button>;
+                    })}
+                  </div>
+                  <p className="text-sm text-muted-foreground" role="status">
+                    {momoUnavailable ? 'MoMo đang tạm ngưng. Vui lòng chọn Ngân hàng.'
+                      : qrMethod === 'MOMO' ? 'MoMo cộng 1–99đ để nhận diện đơn. Tổng chính xác sẽ hiển thị trên QR.'
+                        : 'Giữ nguyên giá. Dùng ứng dụng ngân hàng và giữ nguyên mã đơn khi chuyển khoản.'}
+                  </p>
+                </fieldset>
+              )}
               {buyer ? <p className="text-sm" role="status">Nhận hàng qua <strong>{buyer.name}</strong>.</p>
                 : <p className="text-sm text-muted-foreground">Xác nhận Telegram để shop gửi hàng vào đúng cuộc trò chuyện.</p>}
               {expiredSession && <p className="text-sm text-muted-foreground" role="status">Liên kết đã hết hạn. Hãy tạo liên kết mới.</p>}
@@ -288,8 +358,9 @@ function Shop({ botId }: { botId: string }) {
                 <Button asChild className="w-full"><a href={session.telegramUrl} target="_blank" rel="noreferrer">
                   <Send className="size-4" /> Mở Telegram để xác nhận</a></Button>
                 <p className="text-center text-sm text-muted-foreground" role="status">Đang chờ bạn xác nhận trong bot.</p>
-              </div> : <Button className="w-full" disabled={!validQuantity || start.isPending || buy.isPending}>
-                {buy.isPending ? 'Đang tạo đơn…' : start.isPending ? 'Đang tạo liên kết…' : buyer ? 'Tạo đơn và lấy mã VietQR' : 'Kết nối Telegram'}
+              </div> : <Button className="w-full" disabled={!validQuantity || momoUnavailable || start.isPending || buy.isPending}>
+                {buy.isPending ? 'Đang tạo đơn…' : start.isPending ? 'Đang tạo liên kết…' : buyer
+                  ? (qrMethod === 'MOMO' ? 'Tạo đơn và lấy QR MoMo' : 'Tạo đơn và lấy QR ngân hàng') : 'Kết nối Telegram'}
               </Button>}
             </> : <p className="text-sm text-muted-foreground">Chọn một sản phẩm để tiếp tục.</p>}
           </form>}

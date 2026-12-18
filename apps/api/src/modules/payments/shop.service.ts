@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { checkoutHash } from './shop-checkout';
-import { domesticChannelWhere, paymentSettings, vietQrPaymentDetails } from './payment-settings';
+import { domesticChannelWhere, momoAmountsEnabled, paymentSettings, QrMethod, qrMethodOf, vietQrPaymentDetails } from './payment-settings';
 
 const sellable: Prisma.ProductWhereInput = {
   isActive: true,
@@ -23,12 +23,12 @@ export class ShopService {
       where: { id: botId, isActive: true },
       select: { name: true, username: true, paymentSettingsJson: true, paymentChannels: {
         where: { ...domesticChannelWhere(), isActive: true },
-        orderBy: { id: 'desc' }, take: 1, select: { id: true },
+        orderBy: { id: 'desc' }, take: 1, select: { id: true, provider: true, bankBin: true },
       } },
     });
     if (!bot?.username || !bot.paymentChannels.length) throw new NotFoundException('Cửa hàng chưa mở bán trực tuyến.');
     return {
-      name: bot.name, username: bot.username, channelId: bot.paymentChannels[0].id,
+      name: bot.name, username: bot.username, channel: bot.paymentChannels[0],
       vietQrEnabled: paymentSettings(bot.paymentSettingsJson, 10).vietQrEnabled,
     };
   }
@@ -43,7 +43,7 @@ export class ShopService {
         maxQuantityPerOrder: true, category: { select: { name: true } },
       },
     });
-    return { name: shop.name, vietQrEnabled: shop.vietQrEnabled, products: products.map(product => ({
+    return { name: shop.name, vietQrEnabled: shop.vietQrEnabled, momoAmounts: shop.vietQrEnabled && momoAmountsEnabled(shop.channel), products: products.map(product => ({
       id: product.id,
       name: product.name,
       description: product.description,
@@ -81,8 +81,7 @@ export class ShopService {
     botId: bigint,
     buyerId: bigint,
     tokenHash: string,
-    sessionStartedAt?: Date,
-    includeRecentPaid = false,
+    fallback?: { code: string | null; discoverAfter?: Date },
   ) {
     const select = {
       orderCode: true, status: true, quantity: true, totalVnd: true, reservedUntil: true,
@@ -90,29 +89,36 @@ export class ShopService {
       paymentChannel: { select: { bankBin: true, bankCode: true, accountNumber: true, accountHolder: true } },
       allocations: { select: { allocatedVnd: true } },
     } satisfies Prisma.OrderSelect;
-    const order = await this.prisma.order.findFirst({
+    let order = await this.prisma.order.findFirst({
       where: { botId, botUserId: buyerId, idempotencyKey: `shop:${tokenHash}` }, select,
-    }) ?? await this.prisma.order.findFirst({
-      where: {
-        botId, botUserId: buyerId, paymentChannelId: { not: null }, status: 'PENDING_PAYMENT',
-        reservedUntil: { gt: new Date() },
-      },
-      orderBy: { id: 'desc' },
-      select,
-    }) ?? (includeRecentPaid && sessionStartedAt ? await this.prisma.order.findFirst({
-      where: {
-        botId,
-        botUserId: buyerId,
-        paymentChannelId: { not: null },
-        status: { in: ['PAID', 'DELIVERED', 'EXCEPTION'] },
-        paidAt: { gte: sessionStartedAt },
-      },
-      orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
-      select,
-    }) : null);
+    });
+    if (!order && fallback) {
+      const owner = { botId, botUserId: buyerId, paymentChannelId: { not: null } };
+      let code = fallback.code;
+      if (!code && fallback.discoverAfter) {
+        // A browser can resume a Telegram invoice. Only discover it once, so
+        // paying it never makes polling switch to another outstanding QR.
+        const candidate = await this.prisma.order.findFirst({
+          where: { ...owner, status: 'PENDING_PAYMENT', reservedUntil: { gt: new Date() } },
+          orderBy: { id: 'desc' }, select: { orderCode: true },
+        }) ?? await this.prisma.order.findFirst({
+          where: { ...owner, status: { in: ['PAID', 'DELIVERED', 'EXCEPTION'] }, paidAt: { gte: fallback.discoverAfter } },
+          orderBy: [{ paidAt: 'desc' }, { id: 'desc' }], select: { orderCode: true },
+        });
+        if (!candidate) return null;
+        const checkout = { tokenHash, botId, botUserId: buyerId, expiresAt: { gt: new Date() } };
+        const pinned = await this.prisma.shopCheckout.updateMany({
+          where: { ...checkout, fallbackOrderCode: null }, data: { fallbackOrderCode: candidate.orderCode },
+        });
+        code = pinned.count ? candidate.orderCode : (await this.prisma.shopCheckout.findFirst({
+          where: checkout, select: { fallbackOrderCode: true },
+        }))?.fallbackOrderCode ?? null;
+      }
+      if (code) order = await this.prisma.order.findFirst({ where: { ...owner, orderCode: code }, select });
+    }
     if (!order || !order.paymentChannel) return null;
     const { name, deliveryPrompt } = order.productSnapshotJson as { name?: string; deliveryPrompt?: string };
-    const { paidVnd, dueVnd, payable, transferContent, qrTemplate } = vietQrPaymentDetails(order);
+    const { paidVnd, dueVnd, payable, transferContent, qrTemplate, momoOffsetVnd } = vietQrPaymentDetails(order);
     const payment = payable ? order.paymentChannel : null;
     const params = payment && new URLSearchParams({
       acc: payment.accountNumber, bank: payment.bankBin, amount: dueVnd.toString(),
@@ -120,46 +126,52 @@ export class ShopService {
     });
     return {
       orderCode: order.orderCode, status: order.status, name, quantity: order.quantity,
-      totalVnd: order.totalVnd, paidVnd, dueVnd,
+      totalVnd: order.totalVnd, paidVnd, dueVnd, momoOffsetVnd, qrMethod: qrMethodOf(order.productSnapshotJson),
       reservedUntil: order.reservedUntil,
       payment, transferContent, qrUrl: params ? `https://vietqr.app/img?${params}` : null,
       deliveryPrompt: order.deliveryAnswer ? null : deliveryPrompt,
     };
   }
 
-  async status(botId: bigint, authorization?: string) {
+  async status(botId: bigint, authorization?: string, currentOnly = false) {
     const session = await this.checkout(botId, authorization);
     const buyer = session.botUser;
     const sessionLinkedAt = new Date(session.expiresAt.getTime() - 24 * 60 * 60_000);
     return {
       buyer: buyer ? { name: buyer.username ? `@${buyer.username}` : buyer.firstName || 'Tài khoản Telegram' } : null,
-      order: buyer ? await this.order(botId, buyer.id, session.tokenHash, sessionLinkedAt, true) : null,
+      order: buyer ? await this.order(botId, buyer.id, session.tokenHash, currentOnly ? undefined : {
+        code: session.fallbackOrderCode, discoverAfter: sessionLinkedAt,
+      }) : null,
     };
   }
 
-  async createOrder(botId: bigint, authorization: string | undefined, productId: bigint, quantity: number) {
+  async createOrder(botId: bigint, authorization: string | undefined, productId: bigint, quantity: number, qrMethod?: QrMethod) {
     const session = await this.checkout(botId, authorization);
     const buyer = session.botUser;
     if (!buyer || buyer.isBlocked) throw new ConflictException('Vui lòng xác nhận tài khoản nhận hàng trong Telegram.');
     const existing = await this.order(botId, buyer.id, session.tokenHash);
-    if (existing) return existing;
+    if (existing) {
+      if (qrMethod && existing.qrMethod !== qrMethod) {
+        throw new ConflictException('Phiên này đã có QR khác. Kiểm tra đơn đã tạo trước khi thanh toán.');
+      }
+      return existing;
+    }
     const shop = await this.shop(botId);
     if (!shop.vietQrEnabled) throw new ConflictException('Thanh toán VietQR đang tạm dừng.');
     const product = await this.prisma.product.findFirst({ where: { ...sellable, id: productId, botId }, select: { id: true } });
     if (!product) throw new NotFoundException('Sản phẩm này chưa mở bán trực tuyến.');
     await this.orders.createAndReserve({
-      botId, botUserId: buyer.id, productId, quantity, paymentChannelId: shop.channelId,
+      botId, botUserId: buyer.id, productId, quantity, paymentChannelId: shop.channel.id, qrMethod,
       idempotencyKey: `shop:${session.tokenHash}`,
     });
     return this.order(botId, buyer.id, session.tokenHash);
   }
 
-  async deliveryAnswer(botId: bigint, authorization: string | undefined, answer: string) {
+  async deliveryAnswer(botId: bigint, authorization: string | undefined, orderCode: string, answer: string) {
     const session = await this.checkout(botId, authorization);
     if (!session.botUser) throw new ConflictException('Vui lòng xác nhận tài khoản Telegram.');
-    const sessionLinkedAt = new Date(session.expiresAt.getTime() - 24 * 60 * 60_000);
-    const order = await this.order(botId, session.botUser.id, session.tokenHash, sessionLinkedAt, true);
-    if (!order || !await this.orders.submitDeliveryAnswer(botId, session.botUser.id, order.orderCode, answer)) {
+    const order = await this.order(botId, session.botUser.id, session.tokenHash, { code: session.fallbackOrderCode });
+    if (!order || order.orderCode !== orderCode || !await this.orders.submitDeliveryAnswer(botId, session.botUser.id, orderCode, answer)) {
       throw new ConflictException('Đơn hàng hiện không nhận thêm thông tin giao hàng.');
     }
     return { success: true };

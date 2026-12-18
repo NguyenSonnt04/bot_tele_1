@@ -2,6 +2,67 @@
 
 [Mục lục](../README.md) · [Nghiệp vụ](01-nghiep-vu.md) · [Kiến trúc](03-kien-truc.md) · [Nghiệm thu](04-nghiem-thu.md)
 
+## Quy trình đang dùng trên Web Admin
+
+- **Sửa ví.** Màn hình gửi cả số dư ban đầu và số dư mới. Nếu trong lúc sửa có giao dịch làm thay đổi số dư, tải lại thông tin và đối chiếu trước khi lưu. Không xoá khách hoặc bot còn số dư hay lịch sử nạp.
+- **Đơn chuyển thiếu.** Kiểm tra số tiền thực nhận trên sao kê. Nếu tiếp tục mua, khách bấm Kiểm tra thanh toán để lấy QR mới. Nếu hoàn lại, đối chiếu từng giao dịch và số tiền tại thời điểm hoàn. Sau khi đã trả tiền, chọn Đã hoàn tiền trong Đơn hàng. Nếu phát sinh thêm khoản thu, kiểm tra lại lịch sử và chỉ xử lý phần chênh lệch.
+- **Ghi nhận hoàn tiền.** Thao tác này lưu trạng thái và nhật ký, không tự chuyển khoản hoặc cộng ví. Số tiền ghi nhận là phần đã gán cho đơn, tối đa bằng giá trị đơn. Khoản thừa hoặc chưa gán cần đối soát riêng. Hệ thống không kiểm chứng được lệnh chuyển tiền bên ngoài. Chỉ một nhân viên phụ trách chuyển tiền cho mỗi yêu cầu. Đối chiếu chứng từ trước khi thử lại.
+- **Đổi bảo hành.** Khi gửi Telegram thất bại, dùng nút gửi lại trên ticket gốc để giao đúng tài khoản đã cấp. Đợi gửi xong hoặc xác minh lần gửi thất bại trước khi hoàn tiền. Đơn đã hoàn không được xuất hàng lần nữa. Hàng đã cấp được cách ly, chỉ hàng chưa cấp đang giữ mới được nhả về kho.
+- **Giao dịch trùng.** Hai thông báo SePay hoặc Pay2s có ID khác nhau nhưng trùng mã tham chiếu hợp lệ trên cùng tài khoản ngân hàng sẽ được giữ để đối soát. Nếu một giao dịch đã cấp tiền cho ví hoặc đơn, hệ thống chặn ghép lại bản trùng. Kiểm tra trên sao kê khi ngân hàng dùng lại mã tham chiếu.
+- **Biểu mẫu giao hàng.** Gửi đúng mã đơn đang hiển thị cùng câu trả lời. Phiên web giữ nguyên đơn đang theo dõi sau khi khách thanh toán, kể cả khi khách còn đơn khác chờ trả tiền.
+
+Các phần mô tả phiếu hoàn, duyệt hoàn và phiên đối soát tự động bên dưới là yêu cầu nghiệp vụ. Nút ghi nhận hoàn hiện tại không thực hiện các bước đó.
+
+## Chọn ngân hàng hoặc MoMo khi mua hàng
+
+Trên web, chọn sản phẩm và ứng dụng thanh toán, liên kết Telegram, rồi bấm tạo đơn. Trên bot, chọn phương thức sau khi nhập số lượng. Ví dụ với đơn 50.000đ, giá hiển thị trên QR phụ thuộc vào lựa chọn của khách.
+
+| Khách chọn | Số tiền trên QR | Cách thanh toán |
+|---|---|---|
+| Ngân hàng (mặc định trên web) | 50.000đ | Quét bằng ứng dụng ngân hàng, giữ nguyên mã đơn. Hệ thống không tự ghép đơn ngân hàng chỉ theo số tiền. |
+| MoMo | 50.001–50.099đ | Quét bằng MoMo, chuyển đúng tổng tiền một lần, không làm tròn. Phần cộng được tính một lần cho cả đơn. |
+
+ZaloPay chưa được bật. Cần xác minh sao kê thực tế trước khi quyết định cách nhận diện. Thanh toán bằng số dư ví bot và Binance giữ quy trình cũ.
+
+- **Đổi phương thức.** Chọn lại trước khi tạo QR. Mỗi phiên đặt hàng web và mỗi tin nhắn chọn QR trên Telegram chỉ tạo một đơn giữa hai lựa chọn trên. Nếu đã có QR, kiểm tra trạng thái đơn. Khi chưa chuyển tiền, khách có thể hủy đơn cũ trên Telegram rồi đặt lại. Nếu đã chuyển, liên hệ shop khi chưa thấy tiền, tránh chuyển lần nữa.
+- **Chuyển thiếu.** Dùng QR cập nhật để trả phần còn thiếu bằng ứng dụng ngân hàng, giữ nguyên mã đơn kể cả khi ban đầu chọn MoMo. Không quét lại ảnh cũ. Nếu giao dịch thiếu mã đơn có thể trùng QR thanh toán bổ sung của khách khác, admin phải đối soát.
+- **Kiểm tra trên admin.** Trong **Đơn hàng**, xem dưới tổng tiền và trong chi tiết đơn. Nhãn hiển thị phương thức khách chọn lúc tạo QR. Ứng dụng thực tế khách dùng có thể khác. Đơn cũ có tiền lẻ được ghi là **VietQR cũ** và giữ nguyên tổng đã cấp.
+- **Sai ứng dụng.** Nếu khách dùng ngân hàng quét QR MoMo và chuyển đúng tổng có mã đơn, hệ thống có thể ghép theo mã. Nếu khách dùng ví quét QR ngân hàng và mất mã đơn, kiểm tra giao dịch chưa ghép trong **Thanh toán**.
+
+### Tích hợp web
+
+`POST /api/shop/:botId/checkout` nhận `productId`, `quantity` và `qrMethod`. Gửi `BANKING` hoặc `MOMO`. Bỏ qua trường này khi tạo đơn mới sẽ dùng `BANKING`. API tính số tiền trên máy chủ và trả về `qrMethod`, `momoOffsetVnd`, `totalVnd`, `dueVnd` và `qrUrl`. Chỉ hiển thị lựa chọn MoMo khi danh mục trả `momoAmounts=true`.
+
+Phương thức không hợp lệ trả HTTP 400. Khi MoMo không khả dụng, đã hết mức hoặc phiên đã tạo QR khác, API trả HTTP 409. Kiểm tra đơn hiện tại trước khi thử lại. Khi chưa có đơn, khách có thể chọn ngân hàng ngay trong phiên đó. Không tự đổi phương thức.
+
+## MoMo qua ThueAPIBank ACB
+
+Đồng bộ schema và tạo lại Prisma Client khi cập nhật máy chủ. Đặt `THUEAPIBANK_CHANNEL_ID`, `THUEAPIBANK_ACB_API_TOKEN` và `THUEAPIBANK_MOMO_AMOUNTS=true` cho đúng tài khoản ACB. API phải chạy để đồng bộ lịch sử.
+
+- Bật MoMo chỉ thêm lựa chọn thanh toán riêng. Tắt tính năng sẽ ngừng cấp QR MoMo mới. QR đã phát hành vẫn được đối soát theo thông tin đã lưu khi kênh tiếp tục nhận giao dịch.
+- Khi nạp qua MoMo, vào **Nạp tiền**, chọn mức nạp và quét QR một lần trong 10 phút. Ví nhận đủ số tiền thực chuyển. Khi dùng ứng dụng ngân hàng giữ được nội dung, có thể chuyển với nội dung `NAP <Telegram ID>` do bot hiển thị.
+- Nếu MoMo làm mất nội dung, bot chỉ tự ghép khi nhận diện được mẫu giao dịch MoMo và đúng một yêu cầu còn hạn có số tiền định danh tương ứng. Đơn và ví cùng tài khoản ngân hàng dùng chung các mức cộng từ 1–99đ. Bot chọn mức nhỏ nhất còn trống, bỏ qua tổng tròn trăm.
+- Chỉ thanh toán một lần và không quét lại QR đã thanh toán. Giao dịch ngân hàng mới phát sinh từ QR đã trả tiền có thể trùng số tiền của người khác sau khi cấp lại. Nếu MoMo bỏ nội dung, ngân hàng không cung cấp đủ thông tin để phân biệt hai trường hợp này.
+
+### Khi có hơn 99 giao dịch cùng giá trong ngày
+
+Từ 18/12/2026, bot có thể cấp lại số tiền đã dùng ngay trong ngày. Ví dụ, nếu đơn 50.001đ đã nhận đủ tiền lúc 09 giờ và ngân hàng cung cấp thời gian chính xác, từ 09 giờ 10 phút bot có thể cấp lại 50.001đ cho yêu cầu thứ 100. Nếu hệ thống ghi nhận đủ tiền muộn hơn, thời gian chờ cũng lùi tương ứng.
+
+| Tình trạng của mức tiền | Khi nào có thể cấp lại |
+|---|---|
+| Đơn đã trả đủ hoặc ví đã được cộng, có mã tham chiếu hợp lệ và giờ ngân hàng đến giây | Sau ít nhất 10 phút kể từ khi cả giao dịch và việc ghi nhận đủ tiền đã hoàn tất. Với đơn trả nhiều lần, kiểm tra từng khoản. |
+| Khoản đã ghi nhận chỉ có ngày, thiếu giờ hoặc không xác minh được thời gian | Chờ sang ngày kế tiếp theo giờ Việt Nam và đủ 10 phút sau khi ghi nhận. |
+| QR chưa trả, trả thiếu, đã hủy hoặc hết hạn mà chưa tất toán | Tiếp tục giữ mức cũ để tránh ghép nhầm khi khách chuyển muộn. |
+
+Mỗi khách được giữ tối đa 5 mức MoMo chưa trả trong dải 99đ đang xét. Đơn ngân hàng không tính vào giới hạn này. Bot tránh cấp tổng MoMo trùng số tiền của QR ngân hàng có thể gây nhầm lẫn, kể cả QR thanh toán bổ sung. Khi hết mức, hệ thống dừng tạo QR MoMo và để khách chọn chuyển khoản ngân hàng. Khi nạp ví, chọn mức khác hoặc chuyển với nội dung `NAP <Telegram ID>`.
+
+### Đối soát khi MoMo bỏ nội dung
+
+- Khi số tiền đã được cấp lại trong ngày, giao dịch mới phải có mã tham chiếu riêng và giờ ngân hàng nằm trong thời hạn QR mới. Nếu ngân hàng chỉ ghi đến giây và không thể xác định giao dịch xảy ra trước hay sau lúc tạo hoặc hết hạn QR, bot để lại cho admin kiểm tra.
+- Nếu sao kê chỉ có ngày, bot chỉ tự ghép khi còn đúng một yêu cầu phù hợp và không có lần dùng khác gây nhầm lẫn trong ngày đó. Nếu thiếu cả ngày, bot không dùng giờ nhận webhook để tự ghép theo số tiền. Quy tắc này không ảnh hưởng giao dịch có mã đơn hoặc nội dung nạp ví hợp lệ.
+- Thông báo trùng mã đã xử lý không làm bot cộng tiền hoặc giao hàng lần nữa. Nếu webhook đầu tiên thiếu giờ và giao dịch chưa ghép, bản sao kê có giờ đến sau với cùng mã cũng không tự ghép lại.
+- Với khoản chưa ghép, mở **Thanh toán** và đối chiếu tài khoản nhận, mã giao dịch, thời gian, số tiền và chứng từ khách gửi trước khi xử lý. Giao dịch đã nạp ví có ID Telegram của người nhận và không thể ghép tiếp vào đơn. Các giao dịch đã ghi nhận trước khi cập nhật không được tự động xử lý lại.
+
 ## Vận hành checkout VietQR trên website
 
 1. Đồng bộ schema bằng `npm run db:push` và chạy lại API. Trong chat riêng với bot, bấm **Mua ngay**, chọn số lượng và quét mã VietQR trong chat. Website khách dùng `/shop/<bot_id>`, không cần đăng nhập admin. Khi triển khai trên tên miền cửa hàng riêng, phục vụ trang này bằng Vite build với SPA fallback và chuyển tiếp `/api/shop/*` đến Nest API.

@@ -1,13 +1,16 @@
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { GrammyError } from 'grammy';
+import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { TelegramManagerService } from '../telegram/telegram-manager.service';
+import { productChannelJobs } from '../telegram/community';
 import { IsBoolean, IsInt, IsString, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 
 const channelPattern = /^(?:@[A-Za-z][A-Za-z0-9_]{3,31}|-100\d{5,16})$/;
-const channelJobs = ['CHANNEL_RESTOCK', 'CHANNEL_REFERRAL'];
+const channelJobs = [...productChannelJobs, 'CHANNEL_REFERRAL'];
 
 class CheckChannelDto {
   @IsString() @Matches(channelPattern) channelChat!: string;
@@ -105,7 +108,7 @@ export class CommunityController {
         ? `https://t.me/c/${chatId}/${p.messageId}` : null;
       const title = job.jobType === 'CHANNEL_REFERRAL' ? 'Lượt mời REF-' + String(p.referralId).padStart(5, '0')
         : /^Sản phẩm: (.+)$/m.exec(String(p.text))?.[1] ?? 'Sản phẩm #' + p.productId;
-      const status = job.status !== 'DONE' ? job.status : p.skipped ? 'SKIPPED' : p.messageId ? 'POSTED' : 'FINISHED';
+      const status = p.retryBatchId ? 'RETRIED' : job.status !== 'DONE' ? job.status : p.skipped ? 'SKIPPED' : p.messageId ? 'POSTED' : 'FINISHED';
       return { id: String(job.id), title, status, link, time: job.status === 'PENDING' ? job.createdAt : job.updatedAt,
         reason: String(p.skipped || job.lastError || '').replace(/\d{5,}:[\w-]{15,}/g, '***') };
     });
@@ -115,9 +118,28 @@ export class CommunityController {
   async retry(@Param('id') id: string, @Param('jobId') jobId: string, @CurrentAdmin() admin: Admin) {
     const botId = BigInt(id);
     await this.authorize(botId, admin, true);
-    const changed = await this.prisma.jobOutbox.updateMany({
-      where: { botId, id: BigInt(jobId), status: 'FAILED', jobType: { in: channelJobs } },
-      data: { status: 'PENDING', nextRunAt: new Date(), attempts: 0, lastError: null },
+    const where = { botId, id: BigInt(jobId), status: 'FAILED' as const, jobType: { in: channelJobs } };
+    const changed = await this.prisma.$transaction(async tx => {
+      const job = await tx.jobOutbox.findFirst({ where });
+      if (!job) return { count: 0 };
+      if (job.jobType === 'CHANNEL_REFERRAL') return tx.jobOutbox.updateMany({
+        where, data: { status: 'PENDING', nextRunAt: new Date(), attempts: 0, lastError: null },
+      });
+      // Never reopen a completed batch ahead of a newer one already being sent.
+      const payload = job.payloadJson as Prisma.JsonObject;
+      if (payload.retryBatchId || payload.cancelled) return { count: 0 };
+      const productId = BigInt(String(payload.productId));
+      await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} AND bot_id = ${botId} FOR UPDATE`;
+      const batchId = randomUUID();
+      const marked = await tx.jobOutbox.updateMany({
+        where: { ...where, payloadJson: { equals: payload } },
+        data: { payloadJson: { ...payload, retryBatchId: batchId } },
+      });
+      if (marked.count) await tx.jobOutbox.create({ data: {
+        botId, jobType: job.jobType, lane: job.lane, nextRunAt: new Date(),
+        payloadJson: { ...payload, batchId, noticeType: job.jobType.slice('CHANNEL_'.length) },
+      } });
+      return marked;
     });
     if (!changed.count) throw new ConflictException('Chỉ có thể thử lại bài đang báo lỗi.');
     return { ok: true };

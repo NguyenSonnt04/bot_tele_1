@@ -121,8 +121,8 @@ export function LoginPage() {
   const { theme, toggleTheme } = useTheme();
   const [mode, setMode] = useState<'login' | 'rent'>('login');
   const [previewTab, setPreviewTab] = useState<PreviewTab>('overview');
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('Admin@123456');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);

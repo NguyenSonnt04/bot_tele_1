@@ -1,4 +1,5 @@
 import { Button } from '../components/ui/button';
+import { useRestockOptions, type RestockResult } from '../components/RestockOptions';
 import { FormEvent, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -26,7 +27,7 @@ interface AccountsResponse {
   items: {
     id: number;
     status: AccountStatus;
-    searchHint: string;
+    canReveal: boolean;
     maskedCredential: string;
     orderId: number | null;
     orderCode: string | null;
@@ -66,7 +67,7 @@ export function ProductAccountsPage() {
   const [singleCred, setSingleCred] = useState('');
   const [bulkText, setBulkText] = useState('');
   const [checkDuplicate, setCheckDuplicate] = useState(true);
-  const [notifyRestock, setNotifyRestock] = useState(false);
+  const restock = useRestockOptions(productId ?? '', 'import');
 
   const [revealed, setRevealed] = useState<Record<number, string>>({});
   const [notice, setNotice] = useState<{ msg: string; tone: 'info' | 'success' | 'error' } | null>(null);
@@ -96,17 +97,17 @@ export function ProductAccountsPage() {
 
   const addSingleMutation = useMutation({
     mutationFn: () =>
-      apiFetch(`/admin/products/${productId}/accounts`, {
+      apiFetch<RestockResult>(`/admin/products/${productId}/accounts`, {
         method: 'POST',
         body: JSON.stringify({
           credential: singleCred,
           checkDuplicate,
-          notifyRestock,
+          ...restock.payload,
         }),
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       setSingleCred('');
-      setNotice({ msg: 'Đã thêm 1 tài khoản mới vào kho.', tone: 'success' });
+      setNotice({ msg: res.message, tone: res.warning ? 'info' : 'success' });
       qc.invalidateQueries({ queryKey: ['product-accounts', productId] });
       qc.invalidateQueries({ queryKey: ['products'] });
     },
@@ -116,17 +117,17 @@ export function ProductAccountsPage() {
 
   const bulkMutation = useMutation({
     mutationFn: () =>
-      apiFetch<{ message: string }>(`/admin/products/${productId}/accounts/bulk`, {
+      apiFetch<RestockResult>(`/admin/products/${productId}/accounts/bulk`, {
         method: 'POST',
         body: JSON.stringify({
           rawText: bulkText,
           checkDuplicate,
-          notifyRestock,
+          ...restock.payload,
         }),
       }),
     onSuccess: (res) => {
       setBulkText('');
-      setNotice({ msg: res.message, tone: 'success' });
+      setNotice({ msg: res.message, tone: res.warning ? 'info' : 'success' });
       qc.invalidateQueries({ queryKey: ['product-accounts', productId] });
       qc.invalidateQueries({ queryKey: ['products'] });
     },
@@ -231,6 +232,11 @@ export function ProductAccountsPage() {
         />
       )}
 
+      <SurfaceCard className="space-y-3 p-5">
+        <h2 className="text-sm font-semibold">Báo hàng về khi thêm một hoặc nhiều tài khoản</h2>
+        {restock.controls}
+      </SurfaceCard>
+
       {/* Single & Bulk Import */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <SurfaceCard className="p-5">
@@ -247,7 +253,7 @@ export function ProductAccountsPage() {
             />
             <Button size="toolbar" variant="toolbarPrimary"
               type="submit"
-              disabled={addSingleMutation.isPending}
+              disabled={addSingleMutation.isPending || !restock.ready}
             >
               Thêm 1 tài khoản
             </Button>
@@ -292,19 +298,10 @@ export function ProductAccountsPage() {
                     </Link>
                   )}
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={notifyRestock}
-                    onChange={(e) => setNotifyRestock(e.target.checked)}
-                    className="accent-primary-500"
-                  />
-                  Gửi báo hàng về cho khách
-                </label>
               </div>
               <Button size="toolbar" variant="toolbarPrimary"
                 type="submit"
-                disabled={bulkMutation.isPending}
+                disabled={bulkMutation.isPending || !restock.ready}
               >
                 {bulkMutation.isPending ? 'Đang nạp...' : 'Nạp hàng loạt'}
               </Button>
@@ -383,7 +380,7 @@ export function ProductAccountsPage() {
                       #{acc.id}
                     </td>
                     <td className="max-w-md break-all px-4 py-3 font-mono text-xs text-[#1c2220] dark:text-slate-200">
-                      {revealed[acc.id] ?? acc.maskedCredential}
+                      {(acc.canReveal && revealed[acc.id]) || acc.maskedCredential}
                     </td>
                     <td className="px-4 py-3">
                       <span
@@ -409,7 +406,7 @@ export function ProductAccountsPage() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
-                      <button
+                      {acc.canReveal && <Button type="button" variant="outline" size="icon"
                         onClick={() => handleReveal(acc.id)}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-[#64706c] transition hover:bg-neutral-100 hover:text-[#1c2220] dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 cursor-pointer"
                         title={revealed[acc.id] ? 'Ẩn' : 'Xem rõ (ghi log)'}
@@ -419,8 +416,8 @@ export function ProductAccountsPage() {
                         ) : (
                           <Eye className="h-3.5 w-3.5" />
                         )}
-                      </button>
-                      {revealed[acc.id] && (
+                      </Button>}
+                      {acc.canReveal && revealed[acc.id] && (
                         <button
                           onClick={() => {
                             void navigator.clipboard.writeText(revealed[acc.id]);

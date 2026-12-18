@@ -249,23 +249,24 @@ export class BotsService {
   }
 
   async remove(botId: bigint, actorId: bigint) {
-    await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
-    const existing = await this.prisma.bot.findUnique({
-      where: { id: botId },
-      include: { _count: { select: { orders: true } } },
-    });
-    if (!existing) throw new NotFoundException('Không tìm thấy Bot');
+    await this.prisma.$transaction(async tx => {
+      await assertBotAccess(tx, actorId, botId, ['OWNER']);
+      // New orders and transfers reference the bot. Existing wallets can also
+      // be adjusted independently, so lock both before checking for money.
+      await tx.$queryRaw`SELECT id FROM bots WHERE id = ${botId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM bot_users WHERE bot_id = ${botId} ORDER BY id FOR UPDATE`;
+      const existing = await tx.bot.findUnique({
+        where: { id: botId },
+        select: { name: true, _count: { select: { orders: true, paymentTransactions: true } } },
+      });
+      if (!existing) throw new NotFoundException('Không tìm thấy Bot');
+      if (existing._count.orders || existing._count.paymentTransactions || await tx.botUser.findFirst({
+        where: { botId, OR: [{ pointsBalance: { not: 0n } }, { walletDeposits: { some: {} } }] },
+        select: { id: true },
+      })) {
+        throw new BadRequestException('Bot có đơn hàng, giao dịch hoặc dữ liệu ví. Hãy tắt bot để bảo toàn lịch sử.');
+      }
 
-    if (existing._count.orders > 0) {
-      throw new BadRequestException(
-        `Bot "${existing.name}" đã phát sinh ${existing._count.orders} đơn hàng, không thể xoá cứng để bảo toàn lịch sử doanh thu. Hãy tắt công tắc trạng thái.`,
-      );
-    }
-
-    // Stop polling & clear cached grammY instance before deleting
-    this.telegramManager.invalidateCache(botId);
-
-    await this.prisma.$transaction(async (tx) => {
       // Keep owner accounts eligible to create a replacement after their last bot is deleted.
       await tx.adminUser.updateMany({
         where: { permissions: { some: { botId, role: 'OWNER' } } },
@@ -282,16 +283,12 @@ export class BotsService {
       await tx.category.deleteMany({ where: { botId } });
       await tx.botUser.deleteMany({ where: { botId } });
       await tx.bot.delete({ where: { id: botId } });
+      await tx.auditLog.create({ data: {
+        actorId, botId: null, action: 'BOT_DELETE', targetType: 'bots', targetId: String(botId),
+        metadataRedacted: { deletedBotName: existing.name },
+      } });
     });
-
-    await this.audit.log({
-      actorId,
-      botId: null,
-      action: 'BOT_DELETE',
-      targetType: 'bots',
-      targetId: botId,
-      metadataRedacted: { deletedBotName: existing.name },
-    });
+    this.telegramManager.invalidateCache(botId);
 
     return { deleted: true, id: botId };
   }

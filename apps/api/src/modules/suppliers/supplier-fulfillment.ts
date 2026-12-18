@@ -24,7 +24,7 @@ export class SupplierFulfillment {
     private readonly crypto: CryptoService,
   ) {}
 
-  @Cron('*/3 * * * * *')
+  @Cron('* * * * * *')
   async poll() {
     if (this.polling) return;
     this.polling = true;
@@ -114,10 +114,12 @@ export class SupplierFulfillment {
         ? 'Chưa xác định được kết quả lệnh mua. Kiểm tra lịch sử Nastele trước khi xử lý tiếp.'
         : err instanceof ConflictException ? err.message : 'Lỗi xử lý dữ liệu đơn hàng API.';
       const terminal = needsReconciliation || attempts >= 3;
+      // Only shorten retries before any purchase request has been made.
+      const retryMs = requested ? 15_000 : 3_000;
       await this.db.$transaction(async tx => {
         const owned = await tx.jobOutbox.updateMany({
           where: ownsJob,
-          data: { status: terminal ? 'FAILED' : 'PENDING', lastError: issue, nextRunAt: new Date(Date.now() + attempts * 15_000) },
+          data: { status: terminal ? 'FAILED' : 'PENDING', lastError: issue, nextRunAt: new Date(Date.now() + attempts * retryMs) },
         });
         if (!owned.count) return;
         await tx.supplierPurchase.update({ where: { orderId }, data: { issue, ...(terminal ? { status: 'REVIEW' } : {}) } });

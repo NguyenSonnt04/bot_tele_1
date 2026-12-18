@@ -1,20 +1,21 @@
-import { assertBotAccess, inventoryRoles } from '../../common/guards/bot-access';
+import { assertBotAccess, hasBotAccess, inventoryRoles } from '../../common/guards/bot-access';
 import {
   BadRequestException,
   Injectable,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { OutboxLane, Prisma, RestockSubStatus, StockMode } from '@prisma/client';
+import { Prisma, StockMode } from '@prisma/client';
+import type { ProductNoticeDto } from './restock-options.dto';
+import { queueRestock } from '../telegram/community';
+import { recentProductNotices } from '../telegram/product-notice-queue';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { PlanService } from '../../common/plan/plan.service';
 
-import { ProductSettings, readProductSettings, validateProductSettings } from '@bot/shared';
+import { BotUiConfig, ProductSettings, readProductSettings, validateProductSettings } from '@bot/shared';
 import { isNastele, nasteleProductId } from '../suppliers/supplier-api';
-
-const RESTOCK_COOLDOWN_MS = 10 * 60 * 1000;
 
 type SupplierMapping = {
   supplierId?: number | null;
@@ -383,88 +384,49 @@ export class ProductsService {
     return { archived: false, deleted: true };
   }
 
-  async notifyRestock(productId: bigint, actorId: bigint) {
+  async restockOptions(productId: bigint, actorId: bigint) {
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
+      select: { botId: true, bot: { select: { channelChat: true, postRestocks: true, uiConfigJson: true } } },
     });
     if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
     await assertBotAccess(this.prisma, actorId, product.botId, inventoryRoles);
+    const [customerCount, canBroadcast, history] = await Promise.all([
+      this.prisma.botUser.count({ where: { botId: product.botId, isBlocked: false, adminBlocked: false } }),
+      hasBotAccess(this.prisma, actorId, product.botId, ['OWNER']),
+      recentProductNotices(this.prisma, product.botId, productId),
+    ]);
+    const { channelChat, postRestocks, uiConfigJson } = product.bot;
+    return { channelChat, postRestocks, customerCount, canBroadcast, history, currencyLabel: (uiConfigJson as Partial<BotUiConfig>)?.currencyLabel };
+  }
 
-    if (!product.isActive || product.isArchived) {
-      throw new BadRequestException('Chỉ được gửi báo hàng về cho sản phẩm đang bật bán');
-    }
-
-    if (
-      product.stockMode === StockMode.ACCOUNT_POOL &&
-      product.availableCount <= 0
-    ) {
-      throw new BadRequestException('Sản phẩm hiện hết hàng (Còn lại = 0)');
-    }
-
-    if (
-      product.lastRestockNotifiedAt &&
-      Date.now() - product.lastRestockNotifiedAt.getTime() < RESTOCK_COOLDOWN_MS
-    ) {
-      const remainMin = Math.ceil(
-        (RESTOCK_COOLDOWN_MS -
-          (Date.now() - product.lastRestockNotifiedAt.getTime())) /
-          60000,
-      );
-      throw new BadRequestException(
-        `Vui lòng chờ thêm ${remainMin} phút trước khi gửi báo hàng về tiếp cho sản phẩm này`,
-      );
-    }
-
-    const subs = await this.prisma.restockSubscription.findMany({
-      where: {
-        productId,
-        status: RestockSubStatus.WAITING,
-        botUser: { isBlocked: false },
-      },
-      select: { id: true, botUserId: true },
+  async notifyRestock(productId: bigint, actorId: bigint, options: ProductNoticeDto = {}) {
+    // The original no-body endpoint sends to customers only.
+    const notifyRestock = options.notifyRestock ?? !options.notifyChannel;
+    if (!notifyRestock && !options.notifyChannel) throw new BadRequestException('Chọn nơi gửi thông báo.');
+    return this.prisma.$transaction(async tx => {
+      // Serialize whole batches with other manual sends and stock imports.
+      const [product] = await tx.$queryRaw<{ botId: bigint }[]>`
+        SELECT bot_id AS "botId" FROM products WHERE id = ${productId} FOR UPDATE`;
+      if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
+      // Free-form broadcasts follow the same permissions as the broadcast page.
+      const broadcast = (options.noticeType ?? 'RESTOCK') !== 'RESTOCK' || options.message || options.title;
+      await assertBotAccess(tx, actorId, product.botId, broadcast ? ['OWNER'] : inventoryRoles);
+      return this.queueRestock(tx, productId, actorId, { ...options, notifyRestock });
     });
+  }
 
-    if (subs.length === 0) {
-      return { queuedCount: 0, message: 'Hiện chưa có khách nào đăng ký chờ sản phẩm này' };
+  async queueRestock(
+    tx: Prisma.TransactionClient, productId: bigint, actorId: bigint, options: ProductNoticeDto, added?: number,
+  ) {
+    const { botId, ...result } = await queueRestock(tx, productId, options, added);
+    if (result.queuedCount || result.channelQueued) {
+      await tx.auditLog.create({ data: {
+        actorId, botId, action: 'PRODUCT_NOTIFY_' + (options.noticeType ?? 'RESTOCK'),
+        targetType: 'products', targetId: String(productId),
+          metadataRedacted: { batchId: result.batchId, queuedCount: result.queuedCount, channelQueued: result.channelQueued },
+      } });
     }
-
-    await this.prisma.$transaction(async (tx) => {
-      await tx.jobOutbox.createMany({
-        data: subs.map((s) => ({
-          botId: product.botId,
-          lane: OutboxLane.BROADCAST,
-          jobType: 'RESTOCK_ALERT',
-          payloadJson: {
-            productId: Number(product.id),
-            botUserId: Number(s.botUserId),
-            subscriptionId: Number(s.id),
-          },
-        })),
-      });
-
-      await tx.restockSubscription.updateMany({
-        where: { id: { in: subs.map((s) => s.id) } },
-        data: { status: RestockSubStatus.NOTIFIED, notifiedAt: new Date() },
-      });
-
-      await tx.product.update({
-        where: { id: productId },
-        data: { lastRestockNotifiedAt: new Date() },
-      });
-    });
-
-    await this.audit.log({
-      actorId,
-      botId: product.botId,
-      action: 'PRODUCT_NOTIFY_RESTOCK',
-      targetType: 'products',
-      targetId: productId,
-      metadataRedacted: { queuedCount: subs.length },
-    });
-
-    return {
-      queuedCount: subs.length,
-      message: `Đã đưa ${subs.length} thông báo hàng về vào hàng đợi gửi Telegram`,
-    };
+    return result;
   }
 }

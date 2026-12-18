@@ -14,6 +14,8 @@ import { AccountsService } from '../modules/accounts/accounts.service';
 import { createShopBot } from '../modules/telegram/telegram.builder';
 import { TelegramManagerService } from '../modules/telegram/telegram-manager.service';
 import { OutboxWorker } from '../modules/telegram/outbox.worker';
+import { productNoticeJobs } from '../modules/telegram/community';
+import { dueProductNoticeIds } from '../modules/telegram/product-notice-queue';
 import { CommunityController } from '../modules/bots/community.controller';
 import { RecipientsController } from '../modules/bots/recipients.controller';
 import { BotsService } from '../modules/bots/bots.service';
@@ -84,8 +86,17 @@ describe('Channel onboarding and referral rewards', () => {
 
   async function runJobs(type: string) {
     const where = { botId, jobType: type, status: 'PENDING' as const };
-    await prisma.jobOutbox.updateMany({ where, data: { nextRunAt: new Date(0) } });
-    const jobs = await prisma.jobOutbox.findMany({ where });
+    // Simulate waiting for referral and delivery retries, never reschedule product notices.
+    if (type === 'ALLOCATE_REFERRAL' || type === 'DELIVER_ORDER') {
+      await prisma.jobOutbox.updateMany({ where, data: { nextRunAt: new Date(0) } });
+    }
+    // Allow for sub-tick differences between Prisma and the JS wall clock on Windows.
+    await new Promise(resolve => setTimeout(resolve, 15));
+    const now = new Date();
+    const jobs = await prisma.jobOutbox.findMany({ where: {
+      ...where, nextRunAt: { lte: now },
+      ...(productNoticeJobs.includes(type) && { id: { in: await dueProductNoticeIds(prisma, now, 1000, botId) } }),
+    } });
     for (const j of jobs) await worker['processOne'](j);
     return jobs.length;
   }
@@ -167,7 +178,8 @@ describe('Channel onboarding and referral rewards', () => {
     expect(JSON.stringify(post?.reply_markup)).toContain('?start=invite');
     await send(id, '/start ref_' + inviterId);
     expect(await runJobs('ALLOCATE_REFERRAL')).toBe(0);
-    expect(await runJobs('CHANNEL_RESTOCK')).toBe(2);
+    expect(await runJobs('CHANNEL_RESTOCK')).toBe(1);
+    expect(await runJobs('CHANNEL_RESTOCK')).toBe(1);
     expect(calls.some(c => c.chat_id === '@shop_test' && c.text?.includes('Vừa nhập: +2'))).toBe(true);
   });
 
@@ -239,6 +251,7 @@ describe('Channel onboarding and referral rewards', () => {
     await prisma.jobOutbox.update({ where: { id: BigInt(posts[0].id) }, data: { status: 'FAILED' } });
     await controller.retry(id, posts[0].id, admin);
     await expect(controller.retry(id, posts[0].id, admin)).rejects.toThrow();
+    expect(await runJobs('CHANNEL_REFERRAL')).toBe(1);
   });
 
   it('limits inventory actions by shop, active account and role', async () => {
@@ -246,6 +259,9 @@ describe('Channel onboarding and referral rewards', () => {
     try {
       const account = await prisma.productAccount.findFirstOrThrow({ where: { botId, status: 'AVAILABLE' } });
       const permission = await prisma.botPermission.create({ data: { adminUserId: clerk.id, botId, role: 'INVENTORY' } });
+      expect((await products.restockOptions(productId, clerk.id)).canBroadcast).toBe(false);
+      await expect(products.notifyRestock(productId, clerk.id, { noticeType: 'CUSTOM', message: 'Custom' })).rejects.toMatchObject({ status: 403 });
+      await expect(products.notifyRestock(productId, clerk.id, { message: 'Free text' })).rejects.toMatchObject({ status: 403 });
       expect((await imports.listForProduct(clerk.id, { productId })).product.id).toBe(productId);
       expect((await imports.reveal(account.id, clerk.id)).credential).toBe('test-D');
       await prisma.adminUser.update({ where: { id: clerk.id }, data: { isActive: false } });
@@ -268,6 +284,8 @@ describe('Channel onboarding and referral rewards', () => {
           () => imports.updateCredential(account.id, 'unassigned', clerk.id),
           () => imports.remove(account.id, clerk.id),
           () => products.getById(productId, clerk.id),
+          () => products.restockOptions(productId, clerk.id),
+          () => products.notifyRestock(productId, clerk.id, { notifyChannel: true }),
           () => bots.update(botId, { name: 'Unauthorized' }, clerk.id),
           () => orders.getById(order.id, clerk.id),
           () => orders.confirmManualPayment(order.id, clerk.id),
@@ -406,6 +424,206 @@ describe('Channel onboarding and referral rewards', () => {
     expect(calls.some(c => c.chat_id === address && c.text === 'previous destination')).toBe(false);
     await recipients.test(id, String(first.id), admin);
     expect(calls.at(-1)?.message_thread_id).toBe(34);
+  });
+
+  it('blocks new referrals and pauses promised rewards until both customers are eligible again', async () => {
+    const product = await prisma.product.create({ data: { botId, name: 'Referral eligibility', priceVnd: 1000 } });
+    await imports.addBulk(product.id, { rawText: 'reward-first\nreward-second' }, adminId);
+    await prisma.bot.update({ where: { id: botId }, data: {
+      enableReferrals: true, requireMembership: true, inviterProductId: product.id, newcomerProductId: product.id,
+      inviterQuantity: 1, newcomerQuantity: 1,
+    } });
+    const block = (id: bigint, adminBlocked: boolean) => prisma.botUser.update({ where: { id }, data: { adminBlocked } });
+    await block(inviterId, true);
+    await send(887721, '/start ref_' + inviterId);
+    expect(await prisma.referral.count({ where: { botId, newcomer: { telegramUserId: 887721 } } })).toBe(0);
+    await block(inviterId, false);
+    const guest = 887722;
+    await send(guest, '/start ref_' + inviterId);
+    const newcomer = await prisma.botUser.findFirstOrThrow({ where: { botId, telegramUserId: guest } });
+    const referral = () => prisma.referral.findUniqueOrThrow({ where: { newcomerId: newcomer.id } });
+    members.add(guest);
+    await block(newcomer.id, true);
+    await send(guest, 'channel:check');
+    expect((await referral()).status).toBe('JOINING');
+    await block(newcomer.id, false);
+    await send(guest, 'channel:check');
+    expect((await referral()).status).toBe('WAITING_STOCK');
+    const job = await prisma.jobOutbox.findFirstOrThrow({ where: {
+      botId, jobType: 'ALLOCATE_REFERRAL', payloadJson: { path: ['newcomerId'], equals: String(newcomer.id) },
+    } });
+    const run = async () => worker['processOne'](await prisma.jobOutbox.update({
+      where: { id: job.id }, data: { nextRunAt: new Date(0) },
+    }));
+    for (const id of [inviterId, newcomer.id]) {
+      await block(id, true);
+      await run();
+      expect((await referral()).status).toBe('WAITING_STOCK');
+      expect(await prisma.jobOutbox.findUnique({ where: { id: job.id } })).toMatchObject({ status: 'PENDING', attempts: 0 });
+      expect(await prisma.productAccount.count({ where: { productId: product.id, status: 'AVAILABLE' } })).toBe(2);
+      await block(id, false);
+    }
+    await run();
+    expect((await referral()).status).toBe('DELIVERING');
+    expect(await prisma.order.count({ where: { productId: product.id } })).toBe(2);
+  });
+
+  it('routes restocks to every eligible customer and independently to the channel', async () => {
+    const product = await prisma.product.create({ data: { botId, name: 'Restock routing', priceVnd: 12000 } });
+    const id = product.id;
+    const settings = await prisma.bot.findUniqueOrThrow({ where: { id: botId }, select: { postRestocks: true, channelChat: true } });
+    await prisma.bot.update({ where: { id: botId }, data: { postRestocks: true, channelChat: '@shop_test' } });
+    const other = await prisma.bot.create({ data: {
+      name: 'Other shop', tokenEncrypted: 'unused', webhookSecret: 'unused', isActive: false,
+      botUsers: { create: { telegramUserId: 71999 } },
+    } });
+    try {
+      await prisma.botUser.createMany({ data: [
+        { botId, telegramUserId: 71001 }, { botId, telegramUserId: 71002, adminBlocked: true },
+        { botId, telegramUserId: 71003, isBlocked: true }, { botId, telegramUserId: 71004 },
+      ] });
+      const eligible = await prisma.botUser.findMany({ where: { botId, isBlocked: false, adminBlocked: false } });
+      const count = eligible.length;
+      expect(await products.restockOptions(id, adminId)).toMatchObject({ customerCount: count, postRestocks: true });
+      const start = calls.length;
+      // No one has subscribed to this product.
+      expect(await imports.addSingle(id, { credential: 'route-A', notifyRestock: true, notifyChannel: false }, adminId))
+        .toMatchObject({ notifyQueuedCount: count, channelQueued: false });
+      await prisma.botUser.updateMany({ where: { botId, telegramUserId: 71004 }, data: { adminBlocked: true } });
+      expect(await runJobs('RESTOCK_ALERT')).toBe(count);
+      expect(await runJobs('CHANNEL_RESTOCK')).toBe(0);
+      const privateCalls = calls.slice(start);
+      expect(privateCalls.map(c => c.chat_id).sort()).toEqual(
+        eligible.map(u => Number(u.telegramUserId)).filter(user => user !== 71004).sort(),
+      );
+      expect(JSON.stringify(privateCalls[0].reply_markup)).toContain('prod:' + id);
+
+      await prisma.bot.update({ where: { id: botId }, data: { postRestocks: false } });
+      const both = { notifyRestock: true, notifyChannel: true };
+      expect(await imports.addBulk(id, { rawText: 'route-B\nroute-C', ...both }, adminId))
+        .toMatchObject({ added: 2, notifyQueuedCount: count - 1, channelQueued: true, warning: false });
+      expect(await imports.addBulk(id, { rawText: 'route-B', ...both }, adminId))
+        .toMatchObject({ added: 0, channelQueued: false });
+      expect(await runJobs('RESTOCK_ALERT')).toBe(count - 1);
+      expect(await runJobs('CHANNEL_RESTOCK')).toBe(1);
+      expect(calls.at(-1)).toMatchObject({ chat_id: '@shop_test', text: expect.stringContaining('Vừa nhập: +2') });
+      const manual = await prisma.product.create({ data: { botId, name: 'Manual routing', priceVnd: 9000 } });
+      await imports.addSingle(manual.id, { credential: 'manual-A', notifyRestock: false, notifyChannel: false }, adminId);
+      const sub = await prisma.restockSubscription.create({ data: { botId, productId: manual.id, botUserId: inviterId } });
+      expect(await products.notifyRestock(manual.id, adminId, { notifyRestock: false, notifyChannel: true }))
+        .toMatchObject({ queuedCount: 0, channelQueued: true });
+      expect(await products.notifyRestock(manual.id, adminId, { notifyChannel: true }))
+        .toMatchObject({ queuedCount: 0, channelQueued: true, warning: false, message: expect.stringContaining('đợt trước') });
+      expect(await prisma.restockSubscription.findUnique({ where: { id: sub.id } })).toMatchObject({ status: 'WAITING' });
+      expect(await runJobs('CHANNEL_RESTOCK')).toBe(1);
+      expect(await runJobs('CHANNEL_RESTOCK')).toBe(1);
+      expect(await runJobs('RESTOCK_ALERT')).toBe(0);
+      const attempts = await Promise.all([products.notifyRestock(manual.id, adminId), products.notifyRestock(manual.id, adminId)]);
+      expect(new Set(attempts.map(result => result.batchId)).size).toBe(2);
+      expect(await runJobs('RESTOCK_ALERT')).toBe(count - 1);
+      expect(await runJobs('RESTOCK_ALERT')).toBe(count - 1);
+      expect(await prisma.restockSubscription.findUnique({ where: { id: sub.id } })).toMatchObject({ status: 'NOTIFIED' });
+      expect(await runJobs('CHANNEL_RESTOCK')).toBe(0);
+      const bulk = await prisma.product.create({ data: { botId, name: 'Bulk routing', priceVnd: 9000 } });
+      expect(await imports.addBulk(bulk.id, { rawText: 'bulk-A\nbulk-B', ...both }, adminId))
+        .toMatchObject({ notifyQueuedCount: count - 1, channelQueued: true });
+      expect(await runJobs('CHANNEL_RESTOCK')).toBe(1);
+      expect(await runJobs('RESTOCK_ALERT')).toBe(count - 1);
+      await prisma.bot.update({ where: { id: botId }, data: { channelChat: '' } });
+      const noChannel = await prisma.product.create({ data: { botId, name: 'Bot only', priceVnd: 9000 } });
+      expect(await imports.addSingle(noChannel.id, { credential: 'no-channel', ...both }, adminId))
+        .toMatchObject({ notifyQueuedCount: count - 1, channelQueued: false, warning: true });
+      expect(await runJobs('CHANNEL_RESTOCK')).toBe(0);
+      expect(await runJobs('RESTOCK_ALERT')).toBe(count - 1);
+    } finally {
+      await prisma.bot.update({ where: { id: botId }, data: settings });
+      await prisma.bot.delete({ where: { id: other.id } });
+    }
+  });
+
+  it('sends manual restock notices to customers and the channel even at zero stock', async () => {
+    const product = await prisma.product.create({ data: { botId, name: 'Empty stock', priceVnd: 12000 } });
+    expect(product.availableCount).toBe(0);
+    const { customerCount, channelChat } = await products.restockOptions(product.id, adminId);
+    expect(customerCount).toBeGreaterThan(0);
+    const start = calls.length;
+    const both = { notifyRestock: true, notifyChannel: true };
+    expect(await products.notifyRestock(product.id, adminId, both))
+      .toMatchObject({ queuedCount: customerCount, channelQueued: true, warning: false });
+    await runJobs('RESTOCK_ALERT');
+    await runJobs('CHANNEL_RESTOCK');
+    const sent = calls.slice(start).filter(call => call.text?.includes(product.name));
+    expect(sent.filter(call => call.chat_id !== channelChat)).toHaveLength(customerCount);
+    expect(sent.filter(call => call.chat_id === channelChat)).toHaveLength(1);
+    for (const call of sent) {
+      expect(call.text).toContain('Thông báo hàng về');
+      expect(call.text).toMatch(/Còn(?: lại:)? 0/);
+      expect(JSON.stringify(call.reply_markup)).toContain('Xem sản phẩm');
+    }
+    await prisma.product.update({ where: { id: product.id }, data: { isActive: false } });
+    await expect(products.notifyRestock(product.id, adminId, both)).rejects.toThrow('ngừng bán');
+  });
+
+  it('previews and sends product notices without changing real prices, quantities or unrelated subscriptions', async () => {
+    const { id } = await prisma.product.create({ data: { botId, name: 'Special edition', priceVnd: 120000 } });
+    const sub = await prisma.restockSubscription.create({ data: { botId, productId: id, botUserId: inviterId } });
+    const { customerCount, channelChat, canBroadcast } = await products.restockOptions(id, adminId);
+    expect(canBroadcast).toBe(true);
+    const sendNotice = (draft: Parameters<typeof products.notifyRestock>[2]) =>
+      products.notifyRestock(id, adminId, { notifyRestock: true, notifyChannel: true, ...draft });
+    await expect(sendNotice({ quantity: -1 })).rejects.toThrow('Số lượng');
+    await expect(sendNotice({ noticeType: 'SALE', salePriceVnd: 130000 })).rejects.toThrow('Giá khuyến mãi');
+    await expect(sendNotice({ noticeType: 'CUSTOM', message: '   ' })).rejects.toThrow('nội dung');
+    for (const [draft, expected] of [
+      [{ noticeType: 'SALE', salePriceVnd: 90000, message: 'Đến hết hôm nay', buttonLabel: 'Mua ngay' }, 'Giá ưu đãi: 90,000'],
+      [{ noticeType: 'CUSTOM', title: 'Cập nhật', message: 'Bảo hành 7 ngày', buttonLabel: 'Xem sản phẩm' }, 'Cập nhật'],
+      [{ noticeType: 'RESTOCK', quantity: 35, message: 'Đợt mới', buttonLabel: 'Mua ngay' }, 'Số lượng: 35'],
+    ] as const) {
+      const start = calls.length;
+      expect(await sendNotice(draft)).toMatchObject({ queuedCount: customerCount, channelQueued: true });
+      await runJobs('RESTOCK_ALERT');
+      await runJobs('CHANNEL_' + draft.noticeType);
+      const sent = calls.slice(start);
+      expect(sent).toHaveLength(customerCount + 1);
+      expect(new Set(sent.map(call => call.text)).size).toBe(1);
+      expect(sent[0].text).toContain(expected);
+      expect(sent[0].text).toContain(draft.message);
+      expect(sent[0].text).not.toContain('Còn lại: 0');
+      for (const call of sent) {
+        const button = JSON.stringify(call.reply_markup);
+        expect(button).toContain(draft.buttonLabel);
+        expect(button).toContain(call.chat_id === channelChat ? '?start=product_' + id : 'prod:' + id);
+      }
+      expect(await prisma.restockSubscription.findUnique({ where: { id: sub.id } }))
+        .toMatchObject({ status: draft.noticeType === 'RESTOCK' ? 'NOTIFIED' : 'WAITING' });
+      expect(await prisma.product.findUnique({ where: { id } })).toMatchObject({ priceVnd: 120000n, availableCount: 0 });
+    }
+  });
+
+  it('makes product alerts immediately deliverable with a UTC+7 database session', async () => {
+    const product = await prisma.product.create({ data: { botId, name: 'Immediate notice', priceVnd: 25000 } });
+    const before = Date.now();
+    const result = await prisma.$transaction(async tx => {
+      await tx.$executeRaw`SET LOCAL TIME ZONE 'Asia/Ho_Chi_Minh'`;
+      await tx.$queryRaw`SELECT id FROM products WHERE id = ${product.id} FOR UPDATE`;
+      return products.queueRestock(tx, product.id, adminId, { notifyRestock: true, quantity: 10 });
+    });
+    const after = Date.now();
+    const jobs = await prisma.jobOutbox.findMany({ where: {
+      botId, jobType: 'RESTOCK_ALERT', status: 'PENDING', attempts: 0,
+      payloadJson: { path: ['productId'], equals: String(product.id) },
+    } });
+    expect(result.queuedCount).toBeGreaterThan(0);
+    expect(jobs).toHaveLength(result.queuedCount);
+    const start = calls.length;
+    for (const job of jobs) {
+      for (const time of [job.createdAt, job.updatedAt, job.nextRunAt]) {
+        expect(time.getTime()).toBeGreaterThanOrEqual(before);
+        expect(time.getTime()).toBeLessThanOrEqual(after);
+      }
+      await worker['processOne'](job);
+    }
+    expect(calls.slice(start).filter(call => call.text?.includes(product.name))).toHaveLength(jobs.length);
   });
 
   afterAll(async () => {

@@ -4,6 +4,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { adminAudience, jwtSigningSecret } from '../../common/admin-security';
 
 @Module({
   imports: [
@@ -11,10 +12,10 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        secret:
-          config.get<string>('JWT_SECRET') ??
-          'dev-change-me-jwt-secret-minimum-32-chars-long',
+        secret: jwtSigningSecret(config.get<string>('JWT_SECRET')),
+        verifyOptions: { algorithms: ['HS256'], audience: adminAudience },
         signOptions: {
+          audience: adminAudience,
           expiresIn: (config.get<string>('JWT_EXPIRES_IN') ??
             '7d') as `${number}${'s' | 'm' | 'h' | 'd'}`,
         },

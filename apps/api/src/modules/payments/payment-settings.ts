@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { BinanceMethod, BinanceRoute, readRoutes } from './binance-routes';
 
 export const domesticProviders = ['SEPAY', 'BANK', 'PAY2S', 'THUEAPIBANK'] as const;
 export type DomesticProvider = typeof domesticProviders[number];
@@ -20,6 +21,19 @@ export function thueApiBankAcbPolling() {
   if (id && token && /^[A-Za-z0-9_-]{16,500}$/.test(token)) return { id, token };
 }
 
+export type QrMethod = 'BANKING' | 'MOMO';
+
+export function momoAmountsEnabled(channel: { id: bigint; provider: string; bankBin: string }) {
+  return channel.provider === 'THUEAPIBANK' && channel.bankBin === acbBankBin
+    && process.env.THUEAPIBANK_MOMO_AMOUNTS === 'true' && thueApiBankAcbPolling()?.id === channel.id;
+}
+
+export function qrMethodOf(snapshot: Prisma.JsonValue): QrMethod {
+  const checkout = (snapshot as { checkout?: { qrMethod?: QrMethod; momoOffsetVnd?: number } } | null)?.checkout;
+  // Older invoices recorded only the offset. Never recalculate a QR already issued.
+  return checkout?.qrMethod ?? (checkout?.momoOffsetVnd ? 'MOMO' : 'BANKING');
+}
+
 export function domesticChannelWhere(): Prisma.PaymentChannelWhereInput {
   const id = thueApiBankChannelId();
   const OR: Prisma.PaymentChannelWhereInput[] = [
@@ -39,6 +53,8 @@ export type PaymentSettings = {
   vietQrEnabled: boolean;
   walletEnabled: boolean;
   binanceEnabled: boolean;
+  binanceRoutes: BinanceRoute[];
+  binanceVerify: boolean;
   binancePayId: string;
   binanceAccountName: string;
   binanceWalletAddress: string;
@@ -51,6 +67,8 @@ export type PaymentSettings = {
 };
 
 export type BinanceCheckoutSnapshot = {
+  method?: BinanceMethod;
+  verify?: boolean;
   usdtAmount: string;
   usdtRateVnd: number;
   payId: string;
@@ -63,14 +81,17 @@ export function isBinanceReady(settings: PaymentSettings): boolean {
   return Boolean(
     settings.binanceEnabled
     && settings.usdtRateVnd
+    && Number.isSafeInteger(settings.usdtRateVnd)
     && settings.usdtRateVnd > 0
-    && (settings.binancePayId.trim() || settings.binanceWalletAddress.trim()),
+    && settings.binanceRoutes.some(route => route.enabled),
   );
 }
 
 export function formatUsdtAmount(totalVnd: bigint, usdtRateVnd: number): string {
-  const value = Number(totalVnd) / usdtRateVnd;
-  return (Math.ceil(value * 100) / 100).toFixed(2);
+  // Round up once, in integer hundredths of a USDT.
+  const rate = BigInt(usdtRateVnd);
+  const cents = (totalVnd * 100n + rate - 1n) / rate;
+  return `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
 }
 
 export function invoiceDefault(value?: string) {
@@ -83,7 +104,9 @@ export function paymentSettings(value: Prisma.JsonValue, defaultMinutes: number)
   return {
     vietQrEnabled: saved?.vietQrEnabled ?? true,
     walletEnabled: saved?.walletEnabled ?? true,
-    binanceEnabled: saved?.binanceEnabled ?? false,
+    binanceEnabled: saved?.binanceEnabled === true && Array.isArray(saved.binanceRoutes),
+    binanceRoutes: readRoutes(saved),
+    binanceVerify: true,
     binancePayId: saved?.binancePayId ?? '',
     binanceAccountName: saved?.binanceAccountName ?? '',
     binanceWalletAddress: saved?.binanceWalletAddress ?? '',
@@ -105,12 +128,13 @@ export function vietQrPaymentDetails(order: {
   productSnapshotJson: Prisma.JsonValue;
 }) {
   const { checkout } = order.productSnapshotJson as {
-    checkout?: Pick<PaymentSettings, 'transferNote' | 'qrTemplate'>;
+    checkout?: Pick<PaymentSettings, 'transferNote' | 'qrTemplate'> & { momoOffsetVnd?: number };
   };
   const paidVnd = order.allocations.reduce((sum, row) => sum + row.allocatedVnd, 0n);
   const dueVnd = order.totalVnd - paidVnd;
   return {
     paidVnd, dueVnd,
+    momoOffsetVnd: checkout?.momoOffsetVnd ?? 0,
     payable: order.status === 'PENDING_PAYMENT' && dueVnd > 0n && !!order.reservedUntil && order.reservedUntil > new Date(),
     transferContent: checkout?.transferNote ? `${order.orderCode} ${checkout.transferNote}` : order.orderCode,
     qrTemplate: checkout?.qrTemplate ?? 'qronly',

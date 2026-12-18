@@ -80,6 +80,10 @@ function ensureEnvFile() {
     }
   }
 
+  if (existsSync(envPath) || existsSync(join(pgDataDir, 'PG_VERSION'))) {
+    throw new Error('Cannot safely initialize .env for an existing installation. Verify DATABASE_URL and restore the original keys. See docs/admin-access.md.');
+  }
+
   const password = randomBytes(16).toString('hex');
   const jwtSecret = randomBytes(32).toString('hex');
   const encKey = randomBytes(32).toString('hex');
@@ -90,10 +94,11 @@ function ensureEnvFile() {
   template = template
     .replace(/^DATABASE_URL=.*$/m, `DATABASE_URL="${dbUrl}"`)
     .replace(/^JWT_SECRET=.*$/m, `JWT_SECRET="${jwtSecret}"`)
+    .replace(/^SEED_ADMIN_PASSWORD=.*$/m, `SEED_ADMIN_PASSWORD="${randomBytes(24).toString('base64url')}"`)
     .replace(/^APP_ENCRYPTION_KEY=.*$/m, `APP_ENCRYPTION_KEY="${encKey}"`)
     .replace(/^APP_HASH_PEPPER=.*$/m, `APP_HASH_PEPPER="${hashPepper}"`);
 
-  writeFileSync(envPath, template, 'utf8');
+  writeFileSync(envPath, template, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   console.log(
     `[PG] Da tu dong tao file .env ket noi PostgreSQL local tai ${LOCAL_HOST}:${LOCAL_PORT}/${LOCAL_DB}`,
   );

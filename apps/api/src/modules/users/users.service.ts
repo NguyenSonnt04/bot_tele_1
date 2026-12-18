@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -94,7 +95,7 @@ export class UsersService {
     const where: Prisma.BotUserWhereInput = {
       botId: params.botId,
       ...(params.isBlocked !== undefined
-        ? { isBlocked: params.isBlocked }
+        ? { adminBlocked: params.isBlocked }
         : {}),
       ...(andConditions.length > 0 ? { AND: andConditions } : {}),
     };
@@ -160,7 +161,8 @@ export class UsersService {
         lastName: u.lastName,
         firstSeenAt: u.firstSeenAt,
         lastSeenAt: u.lastSeenAt,
-        isBlocked: u.isBlocked,
+        isBlocked: u.adminBlocked,
+        telegramBlocked: u.isBlocked,
         pointsBalance: Number(u.pointsBalance),
         ordersCount: u._count.orders,
         ticketsCount: u._count.tickets,
@@ -194,6 +196,8 @@ export class UsersService {
     if (!user) throw new NotFoundException('Không tìm thấy người dùng');
     return {
       ...user,
+      isBlocked: user.adminBlocked,
+      telegramBlocked: user.isBlocked,
       telegramUserId: user.telegramUserId.toString(),
       pointsBalance: Number(user.pointsBalance),
     };
@@ -201,127 +205,100 @@ export class UsersService {
 
   async update(
     id: bigint,
-    dto: { isBlocked?: boolean; pointsBalance?: number },
+    dto: { isBlocked?: boolean; pointsBalance?: number; expectedBalance?: number },
     actorId: bigint,
   ) {
-    const existing = await this.prisma.botUser.findUnique({ where: { id } });
-    if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
-
     const changesBalance = dto.pointsBalance !== undefined;
     const changesBlock = dto.isBlocked !== undefined;
     const roles: AdminRole[] = changesBalance && changesBlock ? ['OWNER']
       : changesBalance ? accountingRoles : supportRoles;
-    await assertBotAccess(this.prisma, actorId, existing.botId, roles);
+    return this.prisma.$transaction(async tx => {
+      const existing = await tx.botUser.findUnique({ where: { id }, select: { botId: true } });
+      if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
+      const { botId } = existing;
+      await assertBotAccess(tx, actorId, botId, roles);
+      if ((!changesBlock && !changesBalance) || changesBalance !== (dto.expectedBalance !== undefined)) {
+        throw new BadRequestException('Cần gửi số dư ban đầu và số dư mới khi điều chỉnh ví.');
+      }
+      // The conditional write also waits for concurrent purchases and deposits.
+      const result = await tx.botUser.updateMany({
+        where: { id, botId, ...(changesBalance ? { pointsBalance: BigInt(dto.expectedBalance!) } : {}) },
+        data: {
+          ...(changesBlock ? { adminBlocked: dto.isBlocked } : {}),
+          ...(changesBalance ? { pointsBalance: BigInt(dto.pointsBalance!) } : {}),
+        },
+      });
+      if (!result.count) throw new ConflictException('Số dư đã thay đổi. Hãy kiểm tra lại trước khi lưu.');
+      const updated = await tx.botUser.findUniqueOrThrow({ where: { id } });
+      await tx.auditLog.create({ data: {
+        actorId, botId, action: 'BOT_USER_UPDATE', targetType: 'bot_users', targetId: String(id),
+        metadataRedacted: { ...dto },
+      } });
+      return {
+        ...updated,
+        isBlocked: updated.adminBlocked,
+        telegramBlocked: updated.isBlocked,
+        telegramUserId: updated.telegramUserId.toString(),
+        pointsBalance: Number(updated.pointsBalance),
+      };
+    });
+  }
 
-    if (dto.pointsBalance !== undefined && dto.pointsBalance < 0) {
-      throw new BadRequestException('Số dư không được âm');
+  private async deleteEligible(tx: Prisma.TransactionClient, botId: bigint, ids: bigint[]) {
+    // Lock parents before checking child rows so a new deposit cannot be
+    // inserted between the eligibility check and a cascading delete.
+    const locked = await tx.$queryRaw<{ id: bigint }[]>`
+      SELECT id FROM bot_users WHERE bot_id = ${botId} AND id IN (${Prisma.join(ids)})
+      ORDER BY id FOR UPDATE
+    `;
+    if (locked.length !== ids.length) {
+      throw new ForbiddenException('Danh sách chứa thành viên ngoài phạm vi bot.');
     }
-
-    const updated = await this.prisma.botUser.update({
-      where: { id },
-      data: {
-        ...(dto.isBlocked !== undefined ? { isBlocked: dto.isBlocked } : {}),
-        ...(dto.pointsBalance !== undefined
-          ? { pointsBalance: BigInt(Math.trunc(dto.pointsBalance)) }
-          : {}),
+    const result = await tx.botUser.deleteMany({
+      where: {
+        botId, id: { in: ids }, pointsBalance: 0n, walletDeposits: { none: {} },
+        orders: { none: {} }, tickets: { none: {} },
       },
     });
-
-    await this.audit.log({
-      actorId,
-      botId: existing.botId,
-      action: 'BOT_USER_UPDATE',
-      targetType: 'bot_users',
-      targetId: id,
-      metadataRedacted: dto,
-    });
-
-    return {
-      ...updated,
-      telegramUserId: updated.telegramUserId.toString(),
-      pointsBalance: Number(updated.pointsBalance),
-    };
+    return result.count;
   }
 
   async remove(id: bigint, actorId: bigint) {
-    const existing = await this.prisma.botUser.findUnique({
-      where: { id },
-      include: { _count: { select: { orders: true, tickets: true } } },
+    return this.prisma.$transaction(async tx => {
+      const existing = await tx.botUser.findUnique({ where: { id } });
+      if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
+      const { botId } = existing;
+      await assertBotAccess(tx, actorId, botId, ['OWNER']);
+      if (!await this.deleteEligible(tx, botId, [id])) {
+        throw new BadRequestException('Không thể xoá thành viên có số dư, giao dịch nạp ví, đơn hàng hoặc ticket.');
+      }
+      await tx.auditLog.create({ data: {
+        actorId, botId, action: 'BOT_USER_DELETE', targetType: 'bot_users', targetId: String(id),
+        metadataRedacted: { telegramUserId: String(existing.telegramUserId), username: existing.username },
+      } });
+      return { deleted: true };
     });
-    if (!existing) throw new NotFoundException('Không tìm thấy người dùng');
-    await assertBotAccess(this.prisma, actorId, existing.botId, ['OWNER']);
-
-    if (existing._count.orders > 0 || existing._count.tickets > 0) {
-      throw new BadRequestException(
-        `Thành viên này đã có ${existing._count.orders} đơn hàng / ${existing._count.tickets} ticket, không thể xoá cứng để bảo toàn lịch sử.`,
-      );
-    }
-
-    await this.prisma.botUser.delete({ where: { id } });
-    await this.audit.log({
-      actorId,
-      botId: existing.botId,
-      action: 'BOT_USER_DELETE',
-      targetType: 'bot_users',
-      targetId: id,
-      metadataRedacted: {
-        telegramUserId: existing.telegramUserId.toString(),
-        username: existing.username,
-      },
-    });
-    return { deleted: true };
   }
 
   async bulkRemove(botId: bigint, ids: number[], actorId: bigint) {
-    await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
-    if (!Array.isArray(ids) || ids.length === 0) {
-      throw new BadRequestException('Chưa chọn thành viên nào để xoá');
-    }
-
-    const bigIds = ids.map((i) => BigInt(i));
-    const candidates = await this.prisma.botUser.findMany({
-      where: { botId, id: { in: bigIds } },
-      include: { _count: { select: { orders: true, tickets: true } } },
-    });
-    if (candidates.length !== new Set(bigIds).size) {
-      throw new ForbiddenException('Danh sách chứa thành viên ngoài phạm vi bot.');
-    }
-
-    const deletableIds: bigint[] = [];
-    let skipped = 0;
-
-    for (const u of candidates) {
-      if (u._count.orders > 0 || u._count.tickets > 0) {
-        skipped++;
-      } else {
-        deletableIds.push(u.id);
-      }
-    }
-
-    let deleted = 0;
-    if (deletableIds.length > 0) {
-      const res = await this.prisma.botUser.deleteMany({
-        where: { botId, id: { in: deletableIds } },
-      });
-      deleted = res.count;
-    }
-
-    await this.audit.log({
-      actorId,
-      botId,
-      action: 'BOT_USERS_BULK_DELETE',
-      targetType: 'bot_users',
-      metadataRedacted: { requested: ids.length, deleted, skipped },
-    });
-
-    return {
-      deleted,
-      skipped,
-      message:
-        skipped > 0
-          ? `Đã xoá ${deleted} thành viên (bỏ qua ${skipped} thành viên đã có đơn hàng/ticket).`
+    if (!Array.isArray(ids) || !ids.length) throw new BadRequestException('Chưa chọn thành viên nào để xoá');
+    const bigIds = [...new Set(ids.map(i => BigInt(i)))];
+    return this.prisma.$transaction(async tx => {
+      await assertBotAccess(tx, actorId, botId, ['OWNER']);
+      const deleted = await this.deleteEligible(tx, botId, bigIds);
+      const skipped = bigIds.length - deleted;
+      await tx.auditLog.create({ data: {
+        actorId, botId, action: 'BOT_USERS_BULK_DELETE', targetType: 'bot_users',
+        metadataRedacted: { requested: bigIds.length, deleted, skipped },
+      } });
+      return {
+        deleted,
+        skipped,
+        message: skipped > 0
+          ? `Đã xoá ${deleted} thành viên (giữ lại ${skipped} thành viên có số dư, nạp ví, đơn hàng hoặc ticket).`
           : `Đã xoá thành công ${deleted} thành viên.`,
-    };
+      };
+    });
   }
 
   async importJson(
@@ -356,11 +333,12 @@ export class UsersService {
         (item.first_name ?? item.firstName)?.toString().trim() || null;
       const lastName =
         (item.last_name ?? item.lastName)?.toString().trim() || null;
-      const rawBalance = Number(item.pointsBalance ?? item.balance ?? 0);
-      const pointsBalance =
-        Number.isFinite(rawBalance) && rawBalance >= 0
-          ? BigInt(Math.trunc(rawBalance))
-          : 0n;
+      const rawBalance = item.pointsBalance ?? item.balance ?? 0;
+      if (!/^\d+$/.test(String(rawBalance)) || !Number.isSafeInteger(Number(rawBalance))) {
+        skipped++;
+        continue;
+      }
+      const pointsBalance = BigInt(rawBalance);
 
       await this.prisma.botUser.upsert({
         where: { botId_telegramUserId: { botId, telegramUserId: tgId } },
@@ -412,6 +390,8 @@ export class UsersService {
     });
     return {
       ...user,
+      isBlocked: user.adminBlocked,
+      telegramBlocked: user.isBlocked,
       telegramUserId: user.telegramUserId.toString(),
       pointsBalance: Number(user.pointsBalance),
     };

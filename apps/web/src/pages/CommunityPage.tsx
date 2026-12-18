@@ -84,7 +84,7 @@ function Editor({ botId, section, data }: { botId: string; section: Section; dat
           </div>
           <ConnectionCheck botId={botId} chat={draft.channelChat.trim()} />
           <Toggle label="Bắt buộc tham gia kênh" hint="Khách xác nhận thành viên trước khi vào shop." checked={draft.requireMembership} change={v => field('requireMembership', v)} />
-          <Toggle label="Tự đăng khi nhập hàng" hint="Bài đăng hiển thị số lượng vừa nhập và nút Mua ngay." checked={draft.postRestocks} change={v => field('postRestocks', v)} />
+          <Toggle label="Tự đăng khi nhập hàng" hint="Bật sẵn tùy chọn đăng lên kênh khi nhập kho. Bạn có thể thay đổi cho từng lần nhập." checked={draft.postRestocks} change={v => field('postRestocks', v)} />
         </> : <>
           <Toggle label="Bật chương trình mời bạn" hint="Mỗi bạn mới đủ điều kiện được tính một lần qua link mời cá nhân." checked={draft.enableReferrals} change={v => field('enableReferrals', v)} />
           {(['inviter', 'newcomer'] as const).map(side => {

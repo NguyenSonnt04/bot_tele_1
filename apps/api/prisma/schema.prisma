@@ -48,6 +48,7 @@ enum PaymentMethod {
   BANK_TRANSFER
   POINTS
   MANUAL_DEV
+  BINANCE_USDT
 }
 
 enum OrderSource {
@@ -80,6 +81,7 @@ enum PaymentProvider {
   THUEAPIBANK
   PAYOS
   EMAIL_READONLY
+  BINANCE
 }
 
 enum TransactionDirection {
@@ -371,6 +373,7 @@ model CustomerGroup {
 }
 
 model BotUser {
+  walletDeposits WalletDeposit[]
   id             BigInt   @id @default(autoincrement())
   botId          BigInt   @map("bot_id")
   telegramUserId BigInt   @map("telegram_user_id")
@@ -382,6 +385,7 @@ model BotUser {
   lastName       String?  @map("last_name")
   firstSeenAt    DateTime @default(now()) @map("first_seen_at")
   lastSeenAt     DateTime @default(now()) @map("last_seen_at")
+  adminBlocked   Boolean  @default(false) @map("admin_blocked")
   isBlocked      Boolean  @default(false) @map("is_blocked")
   needsStart     Boolean  @default(false) @map("needs_start")
   menuLanguage   String?  @map("menu_language")
@@ -419,6 +423,7 @@ model Order {
   paymentChannelId    BigInt?       @map("payment_channel_id")
   source              OrderSource   @default(DIRECT)
   status              OrderStatus   @default(PENDING_PAYMENT)
+  adminStatus         String?       @map("admin_status")
   reservedUntil       DateTime?     @map("reserved_until")
   /// Telegram message holding the VietQR image, removed once the order is paid, cancelled or expired.
   paymentMessageId    Int?          @map("payment_message_id")
@@ -440,11 +445,22 @@ model Order {
   tickets     Ticket[]
   supplierPurchase SupplierPurchase?
 
+  deliveryContent OrderDeliveryContent?
+
   @@unique([botId, idempotencyKey])
   @@index([botId, status, reservedUntil])
   @@index([botId, paidAt])
   @@index([botId, botUserId, createdAt])
   @@map("orders")
+}
+
+// Kept separate so ordinary order queries never return the encrypted goods.
+model OrderDeliveryContent {
+  orderId   BigInt @id @map("order_id")
+  encrypted String
+  order     Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@map("order_delivery_contents")
 }
 
 model SupplierConnection {
@@ -491,6 +507,7 @@ model SupplierPurchase {
 model ShopCheckout {
   tokenHash        String   @id @map("token_hash")
   telegramCodeHash String   @unique @map("telegram_code_hash")
+  fallbackOrderCode String? @map("fallback_order_code")
   botId            BigInt   @map("bot_id")
   botUserId        BigInt?  @map("bot_user_id")
   expiresAt        DateTime @map("expires_at")
@@ -503,6 +520,7 @@ model ShopCheckout {
 }
 
 model PaymentChannel {
+  walletDeposits WalletDeposit[]
   id                     BigInt          @id @default(autoincrement())
   botId                  BigInt          @map("bot_id")
   provider               PaymentProvider
@@ -526,6 +544,7 @@ model PaymentChannel {
 }
 
 model PaymentTransaction {
+  walletDeposit WalletDeposit?
   id              BigInt                 @id @default(autoincrement())
   botId           BigInt                 @map("bot_id")
   channelId       BigInt?                @map("channel_id")
@@ -547,6 +566,22 @@ model PaymentTransaction {
   @@unique([provider, providerTxId])
   @@index([botId, occurredAt])
   @@map("payment_transactions")
+}
+
+model WalletDeposit {
+  id            BigInt   @id @default(autoincrement())
+  botUserId     BigInt   @map("bot_user_id")
+  channelId     BigInt   @map("channel_id")
+  amountVnd     BigInt   @map("amount_vnd")
+  createdAt     DateTime @default(now()) @map("created_at")
+  expiresAt     DateTime? @map("expires_at")
+  transactionId BigInt?  @unique @map("transaction_id")
+  user          BotUser @relation(fields: [botUserId], references: [id], onDelete: Cascade)
+  channel       PaymentChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  transaction   PaymentTransaction? @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([channelId, amountVnd, createdAt])
+  @@map("wallet_deposits")
 }
 
 model PaymentAllocation {

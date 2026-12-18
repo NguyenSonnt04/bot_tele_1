@@ -23,7 +23,8 @@ import {
   IsString,
   ValidateNested,
 } from 'class-validator';
-import { AdminRole, OrderStatus } from '@prisma/client';
+import { AdminRole } from '@prisma/client';
+import { orderStatusFilter } from '../orders/admin-status';
 import { Response } from 'express';
 import type { PlanCode } from '@bot/shared';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -243,7 +244,7 @@ export class ExportsController {
   @Header('Content-Type', 'text/csv; charset=utf-8')
   async exportOrdersCsv(
     @Query('bot_id') botIdRaw: string | undefined,
-    @Query('status') status: OrderStatus | undefined,
+    @Query('status') status: string | undefined,
     @CurrentAdmin() admin: { id: bigint },
     @Res() res: Response,
   ) {
@@ -256,7 +257,7 @@ export class ExportsController {
         botId,
         botUser: { botId },
         product: { botId },
-        ...(status ? { status } : {}),
+        ...orderStatusFilter(status),
       },
       orderBy: { id: 'desc' },
       take: 5000,
@@ -294,7 +295,7 @@ export class ExportsController {
           o.quantity,
           o.unitPriceVnd.toString(),
           o.totalVnd.toString(),
-          o.status,
+          o.adminStatus ?? o.status,
           o.paymentMethod,
           o.createdAt.toISOString(),
           o.paidAt ? o.paidAt.toISOString() : '',
@@ -351,7 +352,7 @@ export class ExportsController {
         u.username ? `@${u.username}` : '',
         u.pointsBalance.toString(),
         u._count.orders,
-        u.isBlocked ? 'Đã chặn' : 'Hoạt động',
+        u.adminBlocked ? 'Đã chặn' : u.isBlocked ? 'Không nhận được tin Telegram' : 'Hoạt động',
         u.firstSeenAt.toISOString(),
       ]),
     );

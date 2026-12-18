@@ -13,6 +13,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { PlanService } from '../../common/plan/plan.service';
 import { assertBotAccess } from '../../common/guards/bot-access';
+import { isPublishedPassword } from '../../common/admin-security';
 
 export interface BotPermissionInput {
   botId: number;
@@ -132,6 +133,9 @@ export class StaffService {
       throw new BadRequestException('Mật khẩu tối thiểu 6 ký tự');
     }
 
+    if (isPublishedPassword(dto.password.trim()) || Buffer.byteLength(dto.password) > 72) {
+      throw new BadRequestException('Chọn mật khẩu riêng, tối đa 72 byte.');
+    }
     const exists = await this.prisma.adminUser.findUnique({
       where: { username },
     });
@@ -234,6 +238,9 @@ export class StaffService {
       if (dto.password.trim().length < 6) {
         throw new BadRequestException('Mật khẩu mới tối thiểu 6 ký tự');
       }
+      if (isPublishedPassword(dto.password.trim()) || Buffer.byteLength(dto.password.trim()) > 72) {
+        throw new BadRequestException('Chọn mật khẩu riêng, tối đa 72 byte.');
+      }
       passwordHash = await bcrypt.hash(dto.password.trim(), 10);
     }
 
@@ -255,7 +262,7 @@ export class StaffService {
         }
       }
 
-      return tx.adminUser.update({
+      const staff = await tx.adminUser.update({
         where: { id: staffId },
         data: {
           ...(dto.isActive != null ? { isActive: dto.isActive } : {}),
@@ -271,6 +278,12 @@ export class StaffService {
         },
         select: staffSelect(),
       });
+      if (passwordHash || dto.isActive === false) {
+        await tx.adminSession.updateMany({
+          where: { adminUserId: staffId, revokedAt: null }, data: { revokedAt: new Date() },
+        });
+      }
+      return staff;
     });
 
     await this.audit.log({
