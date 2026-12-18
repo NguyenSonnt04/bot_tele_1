@@ -174,6 +174,14 @@ export function createShopBot(
   deps: TelegramBotDeps,
 ): Bot {
   const bot = new Bot(token, { client: { timeoutSeconds: 90 } });
+  const searchUntil = new Map<number, number>();
+  function clearInput(ctx: Context) {
+    if (!ctx.from) return;
+    searchUntil.delete(ctx.from.id);
+    const key = `${botId}:${ctx.from.id}`;
+    pendingQtyProductByUser.delete(key);
+    pendingTicketOrderByUser.delete(key);
+  }
 
   const upsertUser = async (ctx: Context) => {
     const from = ctx.from;
@@ -891,6 +899,10 @@ export function createShopBot(
     }
     const settings = await deps.prisma.bot.findUniqueOrThrow({ where: { id: botId }, select: communityFields });
     const start = ctx.hasCommand('start');
+    if (ctx.chat?.type === 'private') {
+      if (start) clearInput(ctx);
+      else if (action) searchUntil.delete(ctx.from.id);
+    }
     if (ctx.chat?.type !== 'private') {
       if (ctx.chat?.type === 'channel') return;
       if (settings.requireMembership) {
@@ -930,11 +942,42 @@ export function createShopBot(
     return renderMainMenu(ctx);
   });
 
-  bot.command('tim', async ctx => {
+  // Run after the membership gate. The existing /start handler also handles deep links.
+  bot.command(['menu', 'catalog', 'orders', 'deposit', 'support'], async ctx => {
     if (ctx.chat.type !== 'private') return;
-    clearPendingQty(ctx);
-    const term = ctx.match.trim().slice(0, 100);
-    if (!term) return ctx.reply('Gõ /tim và tên sản phẩm bạn muốn tìm.');
+    clearInput(ctx);
+    const command = ctx.msg.text.split(/[\s@]/, 1)[0];
+    if (command === '/menu') return renderMainMenu(ctx);
+    if (command === '/catalog') {
+      await upsertUser(ctx);
+      return renderShopMenu(ctx);
+    }
+    const ui = await getBotConfig();
+    if (command === '/orders' && ui.showOrdersBtn) return renderOrders(ctx);
+    if (command === '/deposit' && ui.showDepositBtn) return renderDeposit(ctx);
+    if (command === '/support' && ui.showWarrantyBtn) return renderWarranty(ctx);
+    return renderMainMenu(ctx);
+  });
+
+  bot.command(['search', 'tim'], async ctx => {
+    if (ctx.chat.type !== 'private' || !ctx.from) return;
+    clearInput(ctx);
+    const term = ctx.match.trim();
+    if (term) return searchProducts(ctx, term);
+    const english = await usesEnglish(ctx);
+    const expires = Date.now() + 5 * 60_000;
+    const id = ctx.from.id;
+    searchUntil.set(id, expires);
+    setTimeout(() => {
+      if (searchUntil.get(id) === expires) searchUntil.delete(id);
+    }, 5 * 60_000).unref();
+    await ctx.reply(english ? 'Type a product name to search.' : 'Nhập tên sản phẩm bạn muốn tìm.', {
+      reply_markup: new InlineKeyboard().text(english ? 'Cancel' : 'Huỷ tìm kiếm', 'menu:shop'),
+    });
+  });
+
+  async function searchProducts(ctx: Context, query: string) {
+    const term = query.trim().slice(0, 100);
     const [user, ui, matches] = await Promise.all([
       upsertUser(ctx), getBotConfig(),
       deps.prisma.product.findMany({
@@ -953,9 +996,12 @@ export function createShopBot(
       kb.text(formatProductBtn(ui, { ...p, priceVnd: salePrice(terms) }), 'prod:' + p.id).row();
       if (++count === 15) break;
     }
-    kb.text('Xem cửa hàng', 'menu:shop');
-    return ctx.reply(count ? 'Sản phẩm phù hợp với “' + term + '”' : 'Không tìm thấy sản phẩm. Hãy thử từ khoá khác.', { reply_markup: kb });
-  });
+    const english = await usesEnglish(ctx);
+    kb.text(english ? 'Catalog' : 'Xem cửa hàng', 'menu:shop');
+    const heading = english ? 'Products matching “' : 'Sản phẩm phù hợp với “';
+    const empty = english ? 'No results. Try /search with another name.' : 'Không tìm thấy sản phẩm. Dùng /search để thử từ khoá khác.';
+    return ctx.reply(count ? heading + term + '”' : empty, { reply_markup: kb });
+  }
 
   bot.callbackQuery('referral:share', shareInvitation);
 
@@ -1819,14 +1865,18 @@ export function createShopBot(
     const ui = await getBotConfig();
     const action = quickMenu(ui, false).actions.get(text) ?? quickMenu(ui, true).actions.get(text);
     if (action) {
-      pendingQtyProductByUser.delete(mapKey);
-      pendingTicketOrderByUser.delete(mapKey);
+      clearInput(ctx);
       switch (action) {
         case 'shop': return renderShopMenu(ctx);
         case 'orders': return renderOrders(ctx);
         case 'deposit': return renderDeposit(ctx);
         case 'warranty': return renderWarranty(ctx);
       }
+    }
+    const expires = searchUntil.get(ctx.from.id);
+    if (expires) {
+      searchUntil.delete(ctx.from.id);
+      if (expires > Date.now()) return searchProducts(ctx, text);
     }
     const pendingQty = pendingQtyProductByUser.get(mapKey);
     if (pendingQty) {

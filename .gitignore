@@ -9,10 +9,14 @@ build/
 .vite/
 *.tsbuildinfo
 
-# Environment
+# Environment and local keys
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
 
 # Logs
 logs/
@@ -28,6 +32,21 @@ Thumbs.db
 # Testing / Coverage
 coverage/
 
-# Project-local PostgreSQL cluster
+# Local PostgreSQL data, credentials and backups
 .pgdata/
+.pgpass
+.pgpass.tmp
+pgpass.conf
+/backups/
+*.dump
+*.backup
+*.sql.gz
+
+# Uploaded files and exports containing customer data or credentials
 apps/api/uploads/
+/exports/
+orders-bot-*.csv
+users-bot-*.csv
+order_*.txt
+warranty_*.txt
+NT[0-9]*.txt

@@ -233,6 +233,11 @@ export class BotsService {
       await this.telegramManager.stopPolling(botId);
     }
 
+    if (updated.isActive && dto.uiConfigJson && ['showOrdersBtn', 'showDepositBtn', 'showWarrantyBtn']
+      .some(key => Object.hasOwn(dto.uiConfigJson!, key))) {
+      void this.telegramManager.syncCommandMenu(botId);
+    }
+
     await this.audit.log({
       actorId,
       botId,

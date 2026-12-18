@@ -10,6 +10,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { OrdersService } from '../orders/orders.service';
 import { TicketsService } from '../tickets/tickets.service';
+import { registerCommandMenu } from './command-menu';
 import { createShopBot } from './telegram.builder';
 
 @Injectable()
@@ -82,6 +83,21 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
     return bot;
   }
 
+  // Menu synchronization is independent of polling and must not block a customer's update.
+  async syncCommandMenu(botId: bigint) {
+    try {
+      const record = await this.prisma.bot.findUnique({
+        where: { id: botId }, select: { isActive: true, uiConfigJson: true },
+      });
+      if (!record?.isActive) return;
+      const bot = await this.getOrCreateBot(botId);
+      await registerCommandMenu(bot.api, record.uiConfigJson);
+    } catch (err) {
+      const reason = err instanceof GrammyError ? err.method + ' ' + err.error_code : 'lỗi kết nối';
+      this.logger.warn(`Chưa đồng bộ Menu cho Bot #${botId} (${reason}).`);
+    }
+  }
+
   invalidateCache(botId: bigint) {
     const key = botId.toString();
     const existing = this.bots.get(key);
@@ -102,6 +118,7 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
     const bot = await this.getOrCreateBot(botId);
     if (!bot.isInited()) {
       await bot.init();
+      void this.syncCommandMenu(botId);
     }
     await bot.handleUpdate(update as Parameters<Bot['handleUpdate']>[0]);
     return { ok: true };
@@ -161,6 +178,7 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
+    void this.syncCommandMenu(botId);
     if (this.pollingActive.has(key)) {
       return {
         running: true,
