@@ -193,3 +193,10 @@ Giả lập kiểm thử cho `bot_id = 60` với hai sản phẩm kho 1-1:
   - **Tồn kho cuối D2**:
     - **SP 3211** (`Tổng = 10`): `Còn lại = 8`, `Đang giữ = 0`, `Đã bán đang hiệu lực = 0`, `Đã xuất bảo hành = 1`, `Lỗi/Cách ly = 1` (`8 + 0 + 0 + 1 + 1 = 10`).
     - **SP 3207** (`Tổng = 5`): `Còn lại = 2`, `Đang giữ = 0`, `Đã bán đang hiệu lực = 2` (`ORD-02`), `Lỗi/Cách ly sau hoàn = 1` (`ORD-04`) (`2 + 0 + 2 + 1 = 5`).
+# Phụ lục triển khai thanh toán Binance
+
+Phần này bổ sung trạng thái đang chạy sau đợt rà soát bảo mật. Kiểm tra mã qua Binance API luôn bật cho mọi thanh toán Binance. Hệ thống hỗ trợ Binance UID, BEP20, TRC20 và ERC20, đồng thời kiểm tra ownership và network trước khi tạo hóa đơn.
+
+Đối soát lịch sử Binance dùng phân trang và fail-closed khi dữ liệu không đầy đủ. Receipt mơ hồ được chuyển sang xử lý admin bằng mã đơn. Payment đã xác minh nhưng hết hạn hoặc hết hàng được lưu `EXCEPTION` và không tự giao hàng. Retry giao hàng và hoàn tiền có chống chạy đua. Hoàn tiền Binance hiện chỉ ghi nhận audit gồm số tiền USDT và phương thức, không tự chuyển tiền on-chain.
+
+Chi tiết và giới hạn kiểm thử xem tại [đánh giá Binance Pay](06-danh-gia-binance-pay.md).

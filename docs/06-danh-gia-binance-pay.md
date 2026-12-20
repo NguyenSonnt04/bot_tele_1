@@ -91,3 +91,57 @@
 - Gửi webhook trùng, cho tác vụ truy vấn chạy đồng thời và mô phỏng mất webhook hoặc mất phản hồi tạo đơn. Mỗi khoản thu hợp lệ chỉ tạo một lần phân bổ và một lần giao.
 - Kiểm tra khách trả sát hạn, đơn đã hủy, hết kho, hoàn tiền và sự kiện đến sai thứ tự. Xác nhận luồng ngân hàng, ví và dữ liệu đơn cũ không bị ảnh hưởng.
 - Các kiểm thử cho luồng UID và ví nằm trong [kiểm tra đơn](../apps/api/src/modules/payments/binance-checkout.spec.ts), [lịch sử giao dịch](../apps/api/src/modules/payments/binance-history.spec.ts) và [kiểm thử tích hợp](../apps/api/src/test/sepay-e2e.spec.ts). Chưa kiểm tra bằng tiền thật.
+# Cập nhật triển khai và rà soát bảo mật
+
+> Phần này mô tả hành vi đang được triển khai trong mã nguồn. Các đoạn bên dưới có nhãn "đề xuất" chỉ là hướng phát triển, không phải chức năng đã bật trong hệ thống.
+
+## Trạng thái hiện tại
+
+Hệ thống nhận thanh toán USDT qua bot với các phương thức đích sau:
+
+- Binance UID
+- BNB Smart Chain (BEP20)
+- TRON (TRC20)
+- Ethereum (ERC20)
+
+Kiểm tra mã qua Binance API luôn được bật. API key chỉ có quyền đọc lịch sử giao dịch và số dư cần thiết cho đối soát. Trước khi tạo hóa đơn, hệ thống kiểm tra quyền sở hữu đích nhận tiền và mạng lưới tương ứng. Một địa chỉ hoặc UID không hợp lệ sẽ bị từ chối trước khi tạo hóa đơn.
+
+## Đối soát Binance
+
+- Lịch sử giao dịch được truy vấn theo trang với giới hạn thời gian và số lượng bản ghi rõ ràng.
+- Nếu API trả về dữ liệu chưa đầy đủ, lỗi phân trang hoặc không thể xác nhận toàn bộ phạm vi cần kiểm tra, hệ thống đóng thất bại an toàn và không tự xác nhận thanh toán.
+- Một receipt khớp nhiều đơn hoặc có dấu hiệu không đủ duy nhất được đánh dấu `AMBIGUOUS`. Admin phải xác nhận bằng mã đơn trước khi giao hàng.
+- Payment đã xác minh nhưng đơn hết hạn hoặc hết hàng được giữ ở trạng thái `EXCEPTION`, receipt vẫn được lưu để đối soát. Hệ thống không tự giao hàng trong trường hợp này.
+- Retry giao hàng và hoàn tiền có khóa chống chạy đua, tránh giao trùng hoặc tạo nhiều lần xử lý cho cùng một receipt.
+
+Việc xác minh qua Binance API không chuyển tiền tự động. Chức năng hoàn tiền chỉ ghi nhận yêu cầu, phương thức, số tiền USDT và metadata audit. Việc chuyển USDT thực tế phải được thực hiện qua quy trình vận hành được phê duyệt.
+
+## Đối soát thanh toán nội địa và Telegram
+
+- Webhook của provider nội địa được cô lập theo từng batch, vì vậy một bản ghi lỗi không làm mất các bản ghi hợp lệ khác.
+- Mã tham chiếu và alias được chuẩn hóa trước khi chống trùng. Một giao dịch ngân hàng không thể được dùng để xác nhận hai provider khác nhau.
+- Tin nhắn thanh toán trên Telegram được dọn dẹp có retry. Lỗi dọn dẹp không làm thay đổi trạng thái thanh toán đã xác nhận.
+- Giao diện admin hiển thị riêng receipt Binance mơ hồ và hướng dẫn hoàn USDT theo phương thức đã chọn.
+
+## Mã nguồn và kiểm thử
+
+Các điểm chính:
+
+- `apps/api/src/modules/payments/binance-history.ts`
+- `apps/api/src/modules/payments/binance-conflicts.ts`
+- `apps/api/src/modules/orders/orders.service.ts`
+- `apps/api/src/modules/payments/payments.service.ts`
+- `apps/api/src/modules/telegram/outbox.worker.ts`
+- `apps/api/src/modules/telegram/payment-message.ts`
+
+Đã chạy thành công các nhóm kiểm thử sau:
+
+- API unit tests: 106/106
+- Binance tests: 17/17
+- Binance checkout tests: 9/9
+- API E2E: 62/62
+- SePay/Binance E2E: 26/26
+- Build API và web
+- `git diff --check`
+
+> Các kiểm thử trên dùng mock/local fixture. Chưa thực hiện giao dịch tiền thật trên Binance, vì vậy cần chạy thêm một lần kiểm tra có kiểm soát trên tài khoản sandbox hoặc tài khoản vận hành giới hạn trước khi mở rộng sử dụng.

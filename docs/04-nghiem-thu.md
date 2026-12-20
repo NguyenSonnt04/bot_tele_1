@@ -69,3 +69,10 @@ Tài liệu này liệt kê **30 ca nghiệm thu bắt buộc** để kiểm tra
 
 > [!CAUTION]
 > **Các lỗi nghiêm trọng chặn mở bán (Zero-tolerance blockers)**: (1) Xuất cùng một dòng tài khoản `user:pass` cho 2 đơn hàng khác nhau; (2) Nhả tài khoản khi giao dịch chưa đủ tiền; (3) Lệch bộ đếm `Còn lại` so với số dòng `AVAILABLE` thực tế trong DB; (4) Lộ chuỗi tài khoản của đơn người khác hoặc không mã hóa kho trong DB; (5) Chênh lệch giữa tiền nhận và kho xuất không truy được nguyên nhân trên màn hình Đối soát.
+# Bổ sung kết quả kiểm thử thanh toán Binance
+
+Đợt rà soát thanh toán đã chạy thành công API unit tests 106/106, Binance tests 17/17, Binance checkout tests 9/9, API E2E 62/62 và SePay/Binance E2E 26/26. Build API và web cũng thành công, `git diff --check` không phát hiện lỗi định dạng.
+
+Các kịch bản quan trọng gồm kiểm tra UID và network trước khi tạo hóa đơn, phân trang lịch sử Binance, fail-closed khi lịch sử chưa đủ, receipt mơ hồ cần admin xác nhận, trạng thái `EXCEPTION` khi không thể giao hàng, chống giao/hoàn tiền trùng và cô lập batch webhook nội địa.
+
+Các kết quả này dùng mock/local fixture. Chưa có giao dịch tiền thật trên Binance trong quá trình kiểm thử.
