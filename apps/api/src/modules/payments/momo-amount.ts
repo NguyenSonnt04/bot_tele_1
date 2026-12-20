@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { transactionBankRef } from './bank-reference';
+import { transactionBankRefs } from './bank-reference';
 import { qrMethodOf } from './payment-settings';
 
 const dayMs = 24 * 60 * 60_000;
@@ -25,7 +25,7 @@ const invoiceSettlement = {
 } satisfies Prisma.OrderSelect;
 
 function canReleasePayment(payment: Prisma.PaymentTransactionGetPayload<typeof settlement> | null, cutoff: Date) {
-  if (!payment || payment.provider !== 'THUEAPIBANK' || !transactionBankRef(payment)
+  if (!payment || payment.provider !== 'THUEAPIBANK' || !transactionBankRefs(payment).length
     || payment.createdAt > cutoff || payment.occurredAt > cutoff) return false;
   // occurredAt alone may be the server's receipt time or a synthetic midnight.
   const raw = (payment.rawPayloadJson as { transactionDate?: unknown } | null)?.transactionDate;

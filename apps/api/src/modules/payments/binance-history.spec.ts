@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { binanceReference, matchBinanceEntry, verifyBinanceReference } from './binance-history';
+import { binanceReference, checkBinancePermissions, matchBinanceEntry, verifyBinanceDestination, verifyBinanceReference } from './binance-history';
 import { BinanceMethod, validateRoutes } from './binance-routes';
 import { isBinanceReady, paymentSettings } from './payment-settings';
 
@@ -22,7 +22,7 @@ const pay = {
   receiverInfo: { binanceId: '12345678' }, orderType: 'C2C',
 };
 
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 it('does not publish legacy Pay IDs and keeps the old wallet inactive until reviewed', () => {
   const settings = paymentSettings({
@@ -81,4 +81,144 @@ it.each(['UID', 'BSC'] as const)('signs the correct read-only endpoint for %s an
   await expect(verifyBinanceReference(order(method), reference)).rejects.toThrow('Không thể xác thực');
   await expect(verifyBinanceReference({ ...order(method), botId: 43n }, reference)).rejects.toThrow('Thiếu khóa');
   expect(mock).toHaveBeenCalledTimes(2);
+});
+
+const keys = { key: 'read-only-key', secret: 'test-secret' };
+const saturated = Array.from({ length: 100 }, (_, i) => ({ ...pay, transactionId: 'OTHER_' + i }));
+
+it('searches both halves of a full Pay page without crossing the original invoice deadline', async () => {
+  const old = { ...order('UID'), reservedUntil: new Date(now - 2) };
+  const from = old.createdAt.getTime();
+  const to = old.reservedUntil.getTime();
+  const mid = from + Math.floor((to - from) / 2);
+  const seen: number[][] = [];
+  const history = [...saturated.map((item, i) => ({ ...item, transactionTime: from + i * 34 })),
+    { ...pay, transactionTime: mid + 1 }];
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const query = new URL(url).searchParams;
+    const start = Number(query.get('startTime'));
+    const end = Number(query.get('endTime'));
+    seen.push([start, end]);
+    const data = history.filter(r => r.transactionTime >= start && r.transactionTime <= end).slice(0, 100);
+    return Response.json({ code: '000000', data });
+  }));
+  await expect(verifyBinanceReference(old, pay.transactionId, keys)).resolves.toEqual({
+    occurredAt: new Date(mid + 1), depositId: null,
+  });
+  expect(seen).toEqual([[from, to], [from, mid], [mid + 1, to]]);
+});
+
+it('does not assume uniqueness from an incomplete, ambiguous or saturated Pay response', async () => {
+  const mock = vi.fn(async () => Response.json({ code: '000000', data: [pay, ...saturated.slice(1)] }));
+  vi.stubGlobal('fetch', mock);
+  await expect(verifyBinanceReference(order('UID'), pay.transactionId, keys)).rejects.toThrow('chưa đầy đủ');
+  expect(mock.mock.calls.length).toBeLessThanOrEqual(7);
+  mock.mockClear();
+  const instant = { ...order('UID'), createdAt: new Date(now), reservedUntil: new Date(now) };
+  await expect(verifyBinanceReference(instant, pay.transactionId, keys)).rejects.toThrow('chưa đầy đủ');
+  expect(mock).toHaveBeenCalledTimes(1);
+  mock.mockResolvedValueOnce(Response.json({ code: '000000', data: saturated }))
+    .mockResolvedValueOnce(Response.json({ code: '000000', data: [{ ...pay, transactionTime: now - 4000 }] }))
+    .mockResolvedValueOnce(Response.json({ code: '000000', data: [pay] }));
+  await expect(verifyBinanceReference({ ...order('UID'), reservedUntil: new Date(now) }, pay.transactionId, keys))
+    .rejects.toThrow('đúng một khoản');
+});
+
+it('stops when the total history budget expires even if a slow request returns data', async () => {
+  let elapsed = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+  const mock = vi.fn(async () => {
+    elapsed += 6500;
+    return Response.json({ code: '000000', data: elapsed === 6500 ? saturated : [pay] });
+  });
+  vi.stubGlobal('fetch', mock);
+  await expect(verifyBinanceReference(order('UID'), pay.transactionId, keys)).rejects.toThrow('chưa đầy đủ');
+  expect(mock).toHaveBeenCalledTimes(2);
+});
+
+it.each(['ETH', 'TRX'] as const)('looks up the exact %s deposit with its original time range and network-specific hash', async method => {
+  const old = { ...order(method), reservedUntil: new Date(now - 10) };
+  const wallet = method === 'TRX' ? 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE' : address;
+  old.productSnapshotJson.checkout.binance.walletAddress = wallet;
+  const txId = (method === 'TRX' ? '' : '0x') + hash;
+  const row = { ...deposit, network: method, address: wallet, insertTime: now - 10, txId };
+  const mock = vi.fn(async (_url: string) => Response.json([row]));
+  vi.stubGlobal('fetch', mock);
+  await expect(verifyBinanceReference(old, hash, keys)).resolves.toEqual({ occurredAt: old.reservedUntil, depositId: deposit.id });
+  const params = new URL(mock.mock.calls[0][0]).searchParams;
+  expect(params.get('txId')).toBe(txId);
+  expect(params.get('endTime')).toBe(String(old.reservedUntil.getTime()));
+  expect(matchBinanceEntry(old, hash, [{ ...row, insertTime: now - 9 }])).toBeUndefined();
+  expect(matchBinanceEntry(old, hash, [{ ...row, address: wallet.toUpperCase() }])?.depositId)
+    .toBe(method === 'ETH' ? deposit.id : undefined);
+});
+
+it('fails closed on malformed response types, zero invoices and invalid windows', async () => {
+  for (const bad of [{ id: 123 }, { id: '   ' }, { address: 43 }, { addressTag: false }, { amount: 1.1 }]) {
+    expect(matchBinanceEntry(order('BSC'), hash, [{ ...deposit, ...bad } as typeof deposit])).toBeUndefined();
+  }
+  for (const binanceId of [['12345678'], 9007199254740992, null]) {
+    const row = { ...pay, receiverInfo: { binanceId } } as unknown as typeof pay;
+    expect(matchBinanceEntry(order('UID'), pay.transactionId, [row])).toBeUndefined();
+  }
+  const invalid = order('UID');
+  invalid.productSnapshotJson.checkout.binance.usdtAmount = '0.00';
+  expect(matchBinanceEntry(invalid, pay.transactionId, [{ ...pay, amount: '0' }])).toBeUndefined();
+  const mock = vi.fn();
+  vi.stubGlobal('fetch', mock);
+  await expect(verifyBinanceReference({ ...invalid, reservedUntil: new Date(0) }, pay.transactionId, keys))
+    .rejects.toThrow('thời hạn');
+  expect(mock).not.toHaveBeenCalled();
+});
+
+it('rejects malformed privilege flags instead of assuming read-only access', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ enableReading: true, enableWithdrawals: 'true' })));
+  await expect(checkBinancePermissions(keys)).rejects.toThrow('quyền đọc');
+});
+
+it('verifies the configured UID against the receiving account and ignores trading flags for the account itself', async () => {
+  const route = { method: 'UID' as const, enabled: true, destination: '12345678' };
+  const mock = vi.fn(async (_url: string) => Response.json({ uid: 12345678, canDeposit: true, canTrade: true }));
+  vi.stubGlobal('fetch', mock);
+  await expect(verifyBinanceDestination(keys, route, '1.00')).resolves.toBeUndefined();
+  const url = new URL(mock.mock.calls[0][0]);
+  expect(url.pathname).toBe('/api/v3/account');
+  expect(url.searchParams.get('omitZeroBalances')).toBe('true');
+  for (const bad of [{ uid: 12345679 }, { uid: [12345678] }, { canDeposit: false }, { canDeposit: 'true' }]) {
+    mock.mockResolvedValueOnce(Response.json({ uid: 12345678, canDeposit: true, ...bad }));
+    await expect(verifyBinanceDestination(keys, route, '1.00')).rejects.toThrow('nơi nhận');
+  }
+  mock.mockResolvedValueOnce(Response.json({ uid: 9007199254740992, canDeposit: true }));
+  await expect(verifyBinanceDestination(keys, { ...route, destination: '9007199254740992' }, '1.00')).rejects.toThrow('nơi nhận');
+});
+
+it.each(['BSC', 'ETH', 'TRX'] as const)('requires a live, untagged deposit address on %s and enforces the exact deposit floor', async method => {
+  const destination = method === 'TRX' ? 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE' : address;
+  const route = { method, destination, enabled: true };
+  const network = { network: method, coin: 'USDT', depositEnable: true, depositDust: '1.01000000', withdrawMin: '12' };
+  const usdt = { coin: 'USDT', depositAllEnable: true, networkList: [network] };
+  const wallet = { coin: method === 'TRX' ? 'TRX' : 'ETH', address: method === 'TRX' ? destination : destination.toUpperCase(), tag: '', isDefault: 0 };
+  const mock = vi.fn(async (url: string) => Response.json(new URL(url).pathname.endsWith('/getall') ? [usdt] : [wallet]));
+  vi.stubGlobal('fetch', mock);
+  await expect(verifyBinanceDestination(keys, route, '1.01')).resolves.toBeUndefined();
+  const [config, list] = mock.mock.calls.map(([url]) => new URL(url));
+  expect(config.pathname).toBe('/sapi/v1/capital/config/getall');
+  expect(list.pathname).toBe('/sapi/v1/capital/deposit/address/list');
+  expect(list.searchParams.get('coin')).toBe('USDT');
+  expect(list.searchParams.get('network')).toBe(method);
+  await expect(verifyBinanceDestination(keys, route, '1.00')).rejects.toThrow('tối thiểu');
+  for (const bad of [
+    { coin: 'USDC' }, { depositAllEnable: false }, { networkList: [] },
+    { networkList: [{ ...network, depositEnable: false }] }, { networkList: [{ ...network, network: 'OTHER' }] },
+    { networkList: [{ ...network, depositDust: 'invalid' }] }, { networkList: [network, network] },
+  ]) {
+    mock.mockResolvedValueOnce(Response.json([{ ...usdt, ...bad }]));
+    await expect(verifyBinanceDestination(keys, route, '1.01')).rejects.toThrow('nơi nhận');
+  }
+  for (const bad of [{ coin: 'OTHER' }, { tag: 'memo' }, { address: 'another-wallet' }]) {
+    mock.mockResolvedValueOnce(Response.json([usdt])).mockResolvedValueOnce(Response.json([{ ...wallet, ...bad }]));
+    await expect(verifyBinanceDestination(keys, route, '1.01')).rejects.toThrow('nơi nhận');
+  }
+  mock.mockResolvedValueOnce(new Response('upstream error', { status: 503 }));
+  await expect(verifyBinanceDestination(keys, route, '1.01')).rejects.toThrow('Không thể xác thực');
 });

@@ -11,7 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AdminOrderStatus, adminOrderStatuses, OrderStatus, formatVnd } from '@bot/shared';
-import { apiDownloadCsv, apiFetch } from '../lib/api';
+import { ApiError, apiDownloadCsv, apiFetch } from '../lib/api';
 import {
   INPUT_CLS,
   Modal,
@@ -142,11 +142,19 @@ const ORDER_PILL: Record<DisplayStatus, { label: string; cls: string }> = {
 function UsdtReceipt({ order, invoice }: { order: OrderDetail; invoice: UsdtInvoice }) {
   const qc = useQueryClient();
   const [reference, setReference] = useState('');
+  const [reviewedCode, setReviewedCode] = useState('');
+  const [ambiguous, setAmbiguous] = useState(false);
   const uid = invoice.method === 'UID';
+  const expired = order.status === 'EXPIRED' || (!!order.reservedUntil && Date.parse(order.reservedUntil) <= Date.now());
+  const canConfirm = order.canEditStatus && !order.paidAt && !!order.reservedUntil
+    && ['PENDING_PAYMENT', 'EXPIRED'].includes(order.status);
   const confirm = useMutation({
     mutationFn: () => apiFetch(`/admin/orders/${order.id}/confirm-binance`, {
-      method: 'POST', body: JSON.stringify({ reference: reference.trim() }),
+      method: 'POST', body: JSON.stringify({ reference: reference.trim(), reviewedOrderCode: ambiguous ? reviewedCode.trim().toUpperCase() : undefined }),
     }),
+    onError: error => {
+      if (error instanceof ApiError && error.code === 'BINANCE_AMBIGUOUS_RECEIPT') setAmbiguous(true);
+    },
     onSuccess: async () => {
       await Promise.all(['orders', 'order-detail', 'products', 'dashboard'].map(key => qc.invalidateQueries({ queryKey: [key] })));
     },
@@ -155,16 +163,23 @@ function UsdtReceipt({ order, invoice }: { order: OrderDetail; invoice: UsdtInvo
     <p className="font-semibold">{invoice.network} · {invoice.usdtAmount} USDT</p>
     <p className="break-all font-mono text-xs">{invoice.payId || invoice.walletAddress}</p>
     <p className="text-xs text-muted-foreground">1 USDT = {invoice.usdtRateVnd.toLocaleString('vi-VN')} VND</p>
-    {order.status === 'PENDING_PAYMENT' && order.canEditStatus && <>
+    {canConfirm && <>
+      {expired && <p className="text-xs text-amber-700 dark:text-amber-300">Đơn đã hết hạn. Nếu khách chuyển đúng hạn, hệ thống sẽ ghi nhận tiền và chờ bạn chọn cấp hàng hoặc ghi nhận hoàn tiền.</p>}
       <p className="text-xs leading-relaxed">Hệ thống luôn kiểm tra khoản thu qua Binance API. Đối chiếu người gửi với khách trước khi giao.</p>
       <label className="grid gap-1.5 text-xs font-medium">
         {uid ? 'Mã giao dịch Binance' : 'TxID trên blockchain'}
         <Input className="font-mono" value={reference} maxLength={100} disabled={confirm.isPending}
-          onChange={e => { setReference(e.target.value); confirm.reset(); }} autoComplete="off" />
+          onChange={e => { setReference(e.target.value); setAmbiguous(false); setReviewedCode(''); confirm.reset(); }} autoComplete="off" />
       </label>
-      <Button type="button" disabled={!reference.trim() || confirm.isPending || confirm.isSuccess}
-        onClick={() => confirm.mutate()}>{confirm.isPending ? 'Đang xử lý…' : 'Kiểm tra và giao hàng'}</Button>
       {confirm.isError && <p role="alert" className="text-xs text-destructive">{confirm.error.message}</p>}
+      {ambiguous && <label className="grid gap-1.5 text-xs font-medium">
+        Mã đơn đã đối chiếu với khách
+        <Input value={reviewedCode} autoComplete="off" maxLength={25} disabled={confirm.isPending}
+          onChange={event => setReviewedCode(event.target.value)} />
+      </label>}
+      <Button type="button" disabled={!reference.trim() || confirm.isPending || confirm.isSuccess
+        || (ambiguous && reviewedCode.trim().toUpperCase() !== order.orderCode)}
+        onClick={() => confirm.mutate()}>{confirm.isPending ? 'Đang xử lý…' : expired ? 'Đối soát khoản đã nhận' : 'Kiểm tra và giao hàng'}</Button>
     </>}
     {order.binanceReceipt && <p className="break-all text-xs">Giao dịch đã ghi nhận · {order.binanceReceipt}</p>}
   </div>;
@@ -176,6 +191,7 @@ function OrderStatusEditor({ order }: { order: OrderDetail }) {
   const [status, setSelected] = useState<DisplayStatus>(current);
   const displayOnly = !order.statusOptions.some(option => option === status);
   const recordingRefund = status === 'REFUNDED' && order.status !== 'REFUNDED';
+  const binance = order.productSnapshotJson?.checkout?.binance;
   const refundBlocked = recordingRefund && displayOnly;
   const canSave = !refundBlocked && (status !== current || recordingRefund);
   const save = useMutation({
@@ -205,7 +221,8 @@ function OrderStatusEditor({ order }: { order: OrderDetail }) {
           <SelectContent className="z-[110]" onEscapeKeyDown={event => event.stopPropagation()}>
             {!(current in adminOrderStatuses) && <SelectItem disabled value={current}>{ORDER_PILL[current].label}</SelectItem>}
             {Object.entries(adminOrderStatuses).filter(([value]) =>
-              !order.productSnapshotJson?.testOnly || value === current || order.statusOptions.includes(value as OrderDetail['status'])
+              !(binance && !order.paidAt && ['PAID', 'DELIVERED'].includes(value)) &&
+              (!order.productSnapshotJson?.testOnly || value === current || order.statusOptions.includes(value as OrderDetail['status']))
             ).map(([value, label]) =>
               <SelectItem key={value} value={value}>{label}</SelectItem>,
             )}
@@ -221,7 +238,7 @@ function OrderStatusEditor({ order }: { order: OrderDetail }) {
       </p>}
       {canSave && <p className="text-xs text-muted-foreground">
         {displayOnly ? 'Chỉ đổi trạng thái quản trị. Thanh toán, kho và tiến trình giao hàng của bot vẫn giữ nguyên.'
-          : status === 'REFUNDED' ? `Chỉ lưu khi đã hoàn ${formatVnd(BigInt(order.partialRefundVnd ?? order.totalVnd))} cho khách. Hệ thống không tự chuyển tiền hoặc cộng số dư.`
+          : status === 'REFUNDED' ? `Chỉ lưu khi đã hoàn ${binance ? binance.usdtAmount + ' USDT' : formatVnd(BigInt(order.partialRefundVnd ?? order.totalVnd))} cho khách. Hệ thống không tự chuyển tiền hoặc cộng số dư.`
           : status === 'DELIVERED' ? 'Chỉ lưu khi đã giao hàng thủ công. Bot sẽ không gửi lại hàng.'
           : status === 'PAID' ? 'Xác nhận đã nhận tiền và bắt đầu giao hàng tự động.'
           : 'Huỷ đơn sẽ trả hàng đang giữ về kho.'}
@@ -737,9 +754,9 @@ export function OrdersPage() {
             {orderDetail.productSnapshotJson?.requireDeliveryAnswer && !orderDetail.deliveryAnswer && orderDetail.status === 'PAID' &&
               <p className="text-sm font-medium">Đã nhận tiền, đang chờ khách gửi thông tin nhận hàng.</p>}
             {orderDetail.deliveryAnswer && <section><h3 className="text-sm font-semibold">Thông tin nhận hàng</h3><p className="mt-1 whitespace-pre-wrap break-words text-sm">{orderDetail.deliveryAnswer}</p></section>}
-            {orderDetail.paymentChannelId && orderDetail.paidAt && orderDetail.status === 'EXCEPTION' && (
+            {orderDetail.canEditStatus && (orderDetail.paymentChannelId || orderDetail.binanceReceipt) && orderDetail.paidAt && orderDetail.status === 'EXCEPTION' && (
               <section className="space-y-2 rounded-md border border-border p-3 text-sm">
-                <p>Đã nhận đủ tiền. Cấp hàng sau khi bổ sung kho hoặc cập nhật nội dung sản phẩm.</p>
+                <p>Đã nhận đủ tiền, chưa giao hàng. Kiểm tra kho và xác nhận với khách trước khi cấp hàng. Nếu đã hoàn tiền, hãy ghi nhận hoàn tiền trong phần trạng thái.</p>
                 <Button size="sm" variant="outline" disabled={retryPayment.isPending} onClick={() => retryPayment.mutate(orderDetail.id)}>
                   {retryPayment.isPending ? 'Đang cấp hàng…' : 'Thử cấp hàng lại'}
                 </Button>

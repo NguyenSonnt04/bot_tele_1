@@ -287,6 +287,13 @@ export class OutboxWorker {
           const helpOrderId = typeof payload.helpOrderId === 'string' && /^\d+$/.test(payload.helpOrderId)
             ? payload.helpOrderId
             : undefined;
+          if (payload.kind === 'BINANCE_REVIEW' && (!helpOrderId || !await this.prisma.order.findFirst({
+            where: { id: BigInt(helpOrderId), botId: job.botId, botUserId: user.id, status: 'EXCEPTION', paymentMethod: 'BINANCE_USDT', paidAt: { not: null } },
+            select: { id: true },
+          }))) {
+            await this.updateClaimed(this.prisma, job, { status: OutboxStatus.DONE, lastError: null });
+            return;
+          }
           await bot.api.sendMessage(
             chatId,
             String(payload.text),
@@ -541,6 +548,28 @@ export class OutboxWorker {
     };
   }
 
+  private async removePaymentMessage(
+    bot: Awaited<ReturnType<TelegramManagerService['getOrCreateBot']>>,
+    chatId: number, messageId: number,
+  ) {
+    const warning = 'Thông tin thanh toán này đã hết hiệu lực. Không chuyển tiền theo tin nhắn cũ. Mở mục Đơn hàng để kiểm tra.';
+    // Telegram can refuse deletion of older messages. Replace the instructions
+    // where possible. Keep rate limits and network failures visible to the retry queue.
+    for (const operation of ['delete', 'text', 'caption'] as const) {
+      try {
+        if (operation === 'delete') await bot.api.deleteMessage(chatId, messageId);
+        else if (operation === 'text') await bot.api.editMessageText(chatId, messageId, warning, { reply_markup: new InlineKeyboard() });
+        else await bot.api.editMessageCaption(chatId, messageId, { caption: warning, reply_markup: new InlineKeyboard() });
+        return true;
+      } catch (err) {
+        const failure = err as { error_code?: number; description?: string };
+        if (failure?.error_code !== 400) throw err;
+        if (/message (?:to (?:delete|edit) )?not found|message is not modified/i.test(failure.description ?? '')) return true;
+      }
+    }
+    return false;
+  }
+
   private async updatePaymentMessage(
     bot: Awaited<ReturnType<TelegramManagerService['getOrCreateBot']>>,
     chatId: number,
@@ -549,9 +578,13 @@ export class OutboxWorker {
   ) {
     const messageId = Number(payload.messageId);
     if (Number.isSafeInteger(messageId) && messageId > 0) {
-      // Bots can only delete messages younger than 48 hours; older QR messages just lose their buttons.
-      await bot.api.deleteMessage(chatId, messageId).catch(() =>
-        bot.api.editMessageReplyMarkup(chatId, messageId, { reply_markup: new InlineKeyboard() }).catch(() => undefined));
+      const removed = await this.removePaymentMessage(bot, chatId, messageId);
+      if (!removed) {
+        await bot.api.sendMessage(chatId, 'Không dùng lại thông tin thanh toán trong tin nhắn cũ. Hãy mở Đơn hàng để kiểm tra trạng thái.', {
+          reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
+          reply_markup: new InlineKeyboard().text('📦 Đơn hàng', 'orders:list'),
+        });
+      }
     }
     if (payload.purpose === 'removeOnly') return;
     const order = await this.prisma.order.findFirst({
@@ -568,7 +601,9 @@ export class OutboxWorker {
     let text: string;
     if (order.status === 'EXPIRED' || order.status === 'CANCELLED') {
       const paid = order.allocations.reduce((sum, row) => sum + row.allocatedVnd, 0n);
-      if (order.status === 'EXPIRED' && paid > 0n) {
+      if (order.paymentMethod === 'BINANCE_USDT') {
+        text = `Đơn ${code} đã ${order.status === 'EXPIRED' ? 'hết hạn thanh toán' : 'huỷ'}. Không chuyển USDT theo thông tin cũ. Nếu đã gửi, hãy liên hệ hỗ trợ và cung cấp mã giao dịch hoặc TxID.`;
+      } else if (order.status === 'EXPIRED' && paid > 0n) {
         text = `⌛ Đơn ${code} đã hết hạn thanh toán. Shop đã nhận một phần tiền (${formatVnd(paid)}).\nKhông chuyển thêm tiền. Bấm Liên hệ hỗ trợ và gửi biên lai để shop kiểm tra.`;
       } else {
         text = order.status === 'EXPIRED'
@@ -751,7 +786,8 @@ export class OutboxWorker {
       return;
     }
 
-    const msg = errObj?.description ?? errObj?.message ?? String(err);
+    const msg = job.jobType === ORDER_PAYMENT_UI ? 'Chưa cập nhật được tin thanh toán trên Telegram.'
+      : errObj?.description ?? errObj?.message ?? String(err);
     const maxAttempts = 5;
     const isFinal = job.attempts >= maxAttempts;
     this.logger.warn(`Outbox job #${job.id} error (attempt ${job.attempts}): ${msg}`);

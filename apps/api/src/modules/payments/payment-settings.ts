@@ -69,6 +69,7 @@ export type PaymentSettings = {
 export type BinanceCheckoutSnapshot = {
   method?: BinanceMethod;
   verify?: boolean;
+  expiresAtMs?: number;
   usdtAmount: string;
   usdtRateVnd: number;
   payId: string;

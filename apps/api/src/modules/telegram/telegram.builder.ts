@@ -41,6 +41,10 @@ export interface TelegramBotDeps {
 const pendingTicketOrderByUser = new Map<string, bigint>();
 const pendingQtyProductByUser = new Map<string, { productId: bigint; minQty: number; maxQty: number; preorder?: boolean }>();
 const lastUiMessageIdByChat = new Map<string, number>();
+const customerOrderLabels: Record<OrderStatus, string> = {
+  PENDING_PAYMENT: 'Chờ thanh toán', PAID: 'Đã thanh toán', DELIVERED: 'Đã giao hàng',
+  EXPIRED: 'Hết hạn thanh toán', CANCELLED: 'Đã huỷ', EXCEPTION: 'Shop đang kiểm tra', REFUNDED: 'Đã hoàn tiền',
+};
 let defaultPremiumIconsCache: { expiresAt: number; stickers: Awaited<ReturnType<Bot['api']['getForumTopicIconStickers']>> } | null = null;
 
 function chunkArray<T>(arr: T[], size: number): T[][] {
@@ -1373,7 +1377,7 @@ export function createShopBot(
 
       await renderOrder(ctx, user.id, order.id);
       const { deliveryPrompt } = order.productSnapshotJson as { deliveryPrompt?: string };
-      if (deliveryPrompt && !order.deliveryAnswer) await requestDeliveryAnswer(ctx, order.orderCode, deliveryPrompt);
+      if (deliveryPrompt && !order.deliveryAnswer && awaitingPayment(order)) await requestDeliveryAnswer(ctx, order.orderCode, deliveryPrompt);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể tạo đơn';
       await acknowledgeCallback(ctx, { text: msg.slice(0, 190), show_alert: true });
@@ -1398,14 +1402,14 @@ export function createShopBot(
     const orderId = BigInt(ctx.match[1]);
     const order = await findOwnedOrder(user.id, orderId);
     if (!order) return acknowledgeCallback(ctx, { text: 'Không tìm thấy đơn hàng' });
-    // A QR that never reached the buyer is re-sent instead of only reporting the status.
+    // Reopen an invoice whose separate UID message or QR was not recorded.
     const usdt = binanceInvoice(order);
-    const qrDelivered = (!order.paymentChannelId && !(usdt?.method && usdt.walletAddress)) || order.paymentMessageId !== null;
-    if (usdt && awaitingPayment(order) && qrDelivered) {
+    const paymentShown = (!order.paymentChannelId && order.paymentMethod !== 'BINANCE_USDT') || order.paymentMessageId !== null;
+    if (usdt?.method && awaitingPayment(order) && paymentShown) {
       return acknowledgeCallback(ctx, { show_alert: true,
         text: 'Shop chưa xác nhận đơn ' + order.orderCode + '. Nếu đã chuyển, gửi mã giao dịch qua Liên hệ hỗ trợ. Không chuyển lại.' });
     }
-    if (awaitingPayment(order) && paidSoFar(order) === 0n && qrDelivered) {
+    if (!usdt && awaitingPayment(order) && paidSoFar(order) === 0n && paymentShown) {
       const minutes = order.reservedUntil
         ? Math.max(1, Math.ceil((order.reservedUntil.getTime() - Date.now()) / 60_000)) : null;
       return acknowledgeCallback(ctx, {
@@ -1458,8 +1462,11 @@ export function createShopBot(
     try {
       await deps.ordersService.cancelOrder(orderId);
       const ui = await getBotConfig();
-      const kb = new InlineKeyboard().text('🔁 Mua lại', `buy:${owned.productId}:${owned.quantity}`).row();
-      await safeEditOrReply(ctx, `Đơn hàng <b>${escapeHtml(owned.orderCode)}</b> đã được huỷ.`, navigationRow(kb, ui));
+      const usdt = owned.paymentMethod === 'BINANCE_USDT';
+      const kb = usdt ? new InlineKeyboard().text('💬 Liên hệ hỗ trợ', `ord:help:${owned.id}`).row()
+        : new InlineKeyboard().text('🔁 Mua lại', `buy:${owned.productId}:${owned.quantity}`).row();
+      const warning = usdt ? '\nKhông chuyển USDT cho đơn này. Nếu đã gửi, hãy liên hệ hỗ trợ và cung cấp mã giao dịch.' : '';
+      await safeEditOrReply(ctx, `Đơn hàng <b>${escapeHtml(owned.orderCode)}</b> đã được huỷ.${warning}`, navigationRow(kb, ui));
       const current = ctx.callbackQuery.message?.message_id;
       if (isPhotoCallback(ctx)) await ctx.deleteMessage().catch(() => undefined);
       if (owned.paymentMessageId && owned.paymentMessageId !== current && ctx.chat) {
@@ -1506,14 +1513,15 @@ export function createShopBot(
     const orders = await deps.prisma.order.findMany({
       where, skip, take,
       orderBy: { id: 'desc' },
-      select: { id: true, orderCode: true, productSnapshotJson: true, status: true },
+      select: { id: true, orderCode: true, productSnapshotJson: true, status: true, reservedUntil: true },
     });
 
     const kb = new InlineKeyboard();
     for (const o of orders) {
       const snap = o.productSnapshotJson as { name?: string };
+      const status = o.status === 'PENDING_PAYMENT' && !awaitingPayment(o) ? 'EXPIRED' : o.status;
       kb.text(
-        `${o.orderCode} · ${snap.name ?? ''} (${o.status})`.slice(0, 60),
+        `${o.orderCode} · ${customerOrderLabels[status]} · ${snap.name ?? ''}`.slice(0, 64),
         `ord:view:${o.id}${page > 1 ? ':' + page : ''}`,
       ).row();
     }
@@ -1559,8 +1567,8 @@ export function createShopBot(
     const expired = pending && !!order.reservedUntil && order.reservedUntil <= new Date();
     const status = order.status === OrderStatus.PAID
       ? snap.deliveryPrompt && !order.deliveryAnswer ? 'Đã thanh toán · Chờ thông tin nhận hàng' : purchase?.status === 'REVIEW' ? 'Đã thanh toán · Shop đang kiểm tra' : 'Đã thanh toán · Chờ giao hàng'
-      : expired || order.status === OrderStatus.EXPIRED ? 'Hết hạn thanh toán'
-        : pending ? 'Chờ thanh toán' : order.status === 'REFUNDED' ? 'Đã hoàn tiền' : order.status;
+      : expired ? customerOrderLabels.EXPIRED : order.status === 'EXCEPTION' && order.paidAt
+        ? 'Đã thanh toán · Shop đang kiểm tra' : customerOrderLabels[order.status];
     let lines = [
       `<b>Đơn hàng ${escapeHtml(order.orderCode)}</b>`,
       `Sản phẩm: ${escapeHtml(snap.name ?? order.product.name)} × ${order.quantity}`,
@@ -1580,7 +1588,11 @@ export function createShopBot(
     // The MoMo identifier is valid only for the original total. A partial
     // payment needs a bank transfer with the order code for the remainder.
     const momoOffset = invoice?.paidVnd === 0n ? invoice.momoOffsetVnd : 0;
-    const binance = pending && !expired ? binanceInvoice(order) : undefined;
+    const usdt = order.paymentMethod === 'BINANCE_USDT';
+    const snapshot = binanceInvoice(order);
+    const binance = usdt && pending && !expired && order.reservedUntil && snapshot?.method ? snapshot : undefined;
+    const closed = expired || order.status === 'EXPIRED' || order.status === 'CANCELLED';
+    const unavailable = usdt && pending && !expired && !binance;
     if (bank && invoice) {
       const due = escapeHtml(formatVnd(invoice.dueVnd, ui.currencyLabel));
       lines = [
@@ -1612,14 +1624,17 @@ export function createShopBot(
         '',
         'ℹ️ <b>Thông tin nhận USDT:</b>',
       ];
-      if (binance.payId) lines.push(`🆔 ${binance.method ? 'Binance ID' : 'Binance Pay ID (cũ)'}: <code>${escapeHtml(binance.payId)}</code>`);
-      if (binance.accountName) lines.push(`👤 Tên tài khoản: ${escapeHtml(binance.accountName)}`);
-      if (binance.walletAddress) lines.push(`💼 Địa chỉ ví (${escapeHtml(binance.network)}): <code>${escapeHtml(binance.walletAddress)}</code>`);
-      if (binance.method && binance.walletAddress) {
+      // Keep the destination only on the separately tracked message, never on a reusable menu.
+      if (binance.walletAddress) {
+        lines.push(`Mạng: <b>${escapeHtml(binance.network)}</b>`);
         lines.push('⚠️ Chỉ gửi USDT trên đúng mạng ghi trên hóa đơn. Phí rút do người gửi trả. Kiểm tra số tiền thực nhận sau phí.');
       } else {
-        lines.push(`📝 Ghi chú / Nội dung: <code>${escapeHtml(order.orderCode)}</code>`);
+        lines.push('Kiểm tra Binance ID và hạn thanh toán trong tin nhắn riêng của đơn này.');
       }
+    } else if (usdt && (closed || unavailable)) {
+      lines.push('', 'Không chuyển USDT cho đơn này. Nếu đã chuyển, hãy liên hệ hỗ trợ và gửi mã giao dịch hoặc TxID.');
+    } else if (order.status === 'EXCEPTION') {
+      lines.push('', 'Không chuyển thêm tiền. Liên hệ hỗ trợ để kiểm tra việc giao hàng hoặc hoàn tiền.');
     } else if (pending && !expired && !order.paymentChannelId) {
       lines.push('', escapeHtml(ui.paymentGuide));
     }
@@ -1660,7 +1675,7 @@ export function createShopBot(
 
       kb.text('🔁 Mua lại', `buy:${order.productId}:${order.quantity}`)
         .text('🛠 Bảo hành', `ticket:open:${order.id}`).row();
-    } else if (pending && !expired) {
+    } else if (pending && !expired && !unavailable) {
       kb.text('🔄 Kiểm tra thanh toán', `ord:chk:${order.id}`);
       if (!invoice || invoice.paidVnd === 0n) kb.text('❌ Huỷ đơn', `ord:cancel:${order.id}`);
       if (binance?.method) {
@@ -1670,12 +1685,14 @@ export function createShopBot(
       kb.text('🛒 Mua đơn mới', 'ord:new').row();
     } else if (order.status === OrderStatus.PAID) {
       kb.text('🔄 Kiểm tra lại', `ord:view:${order.id}`).row();
-    } else if (expired || order.status === OrderStatus.EXPIRED || order.status === OrderStatus.CANCELLED) {
-      kb.text('🔁 Mua lại', `buy:${order.productId}:${order.quantity}`).row();
+      kb.text('💬 Liên hệ hỗ trợ', `ord:help:${order.id}`).row();
+    } else if (closed || unavailable || order.status === 'EXCEPTION' || order.status === 'REFUNDED') {
+      if (closed && !usdt && !invoice?.paidVnd) kb.text('🔁 Mua lại', `buy:${order.productId}:${order.quantity}`).row();
+      if (unavailable) kb.text('❌ Huỷ đơn', `ord:cancel:${order.id}`).row();
       kb.text('💬 Liên hệ hỗ trợ', `ord:help:${order.id}`).row();
     }
 
-    if (snap.deliveryPrompt && !order.deliveryAnswer && ['PENDING_PAYMENT', 'PAID', 'DELIVERED'].includes(order.status)) {
+    if (!closed && !unavailable && snap.deliveryPrompt && !order.deliveryAnswer && ['PENDING_PAYMENT', 'PAID', 'DELIVERED'].includes(order.status)) {
       kb.text('Gửi thông tin nhận hàng', 'form:' + order.id).row();
     }
     navigationRow(kb, ui, page);
@@ -1683,7 +1700,50 @@ export function createShopBot(
       await safeEditOrReply(ctx, lines.join('\n'), renderQr ? new InlineKeyboard() : kb);
       if (sourceIsPhoto && !renderQr) await ctx.deleteMessage().catch(() => undefined);
     }
-    if (usdtAddress || (bank && invoice)) {
+    // Settlement, expiry and another view can race Telegram uploads. Only keep
+    // the latest message for the same pending amount, including text-only UID transfers.
+    async function trackPaymentMessage(id: bigint, messageId: number) {
+      let obsolete: number | null;
+      try {
+        obsolete = await deps.prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT id FROM orders WHERE id = ${id} FOR UPDATE`;
+          const current = await tx.order.findUnique({
+            where: { id },
+            select: {
+              status: true, reservedUntil: true, paymentMessageId: true,
+              allocations: { select: { allocatedVnd: true } },
+            },
+          });
+          if (!current || current.status !== 'PENDING_PAYMENT' || !current.reservedUntil
+            || current.reservedUntil <= new Date() || paidSoFar(current) !== (invoice?.paidVnd ?? 0n)) return messageId;
+          await tx.order.update({ where: { id }, data: { paymentMessageId: messageId } });
+          return current.paymentMessageId !== messageId ? current.paymentMessageId : null;
+        });
+      } catch (err) {
+        if (ctx.chat) await ctx.api.deleteMessage(ctx.chat.id, messageId).catch(() => undefined);
+        throw err;
+      }
+      if (obsolete && ctx.chat) await ctx.api.deleteMessage(ctx.chat.id, obsolete).catch(() => undefined);
+    }
+    if (binance?.method === 'UID') {
+      const uidText = [
+        `Đơn <b>#${escapeHtml(order.orderCode)}</b> · ${escapeHtml(binance.usdtAmount)} USDT`,
+        `🆔 Binance ID: <code>${escapeHtml(binance.payId)}</code>`,
+        ...(binance.accountName ? [`Tên tài khoản: ${escapeHtml(binance.accountName)}`] : []),
+        `Nội dung: <code>${escapeHtml(order.orderCode)}</code>`,
+        deadline, 'Chỉ chuyển một lần. Nếu đã gửi USDT, không chuyển lại.',
+      ].join('\n');
+      try {
+        const message = await ctx.reply(uidText, { parse_mode: 'HTML', reply_markup: new InlineKeyboard()
+          .text('📝 Gửi mã giao dịch Binance', `ticket:open:${order.id}`).row()
+          .text('🔄 Kiểm tra thanh toán', `ord:chk:${order.id}`) });
+        await trackPaymentMessage(order.id, message.message_id);
+      } catch {
+        await ctx.reply('Không thể cập nhật thông tin Binance. Đừng chuyển tiền theo tin nhắn cũ. Mở lại đơn để kiểm tra.', {
+          reply_markup: new InlineKeyboard().text('Xem đơn', `ord:view:${order.id}`).text('Liên hệ hỗ trợ', `ord:help:${order.id}`),
+        });
+      }
+    } else if (usdtAddress || (bank && invoice)) {
       try {
         let photo: InputFile;
         let caption: string;
@@ -1716,23 +1776,7 @@ export function createShopBot(
         } else {
           messageId = (await ctx.replyWithPhoto(photo, { caption, reply_markup: kb })).message_id;
         }
-        // A transfer can settle while Telegram uploads the photo. Recheck the
-        // amount under the same order lock as allocation before keeping a QR.
-        const obsolete = await deps.prisma.$transaction(async tx => {
-          await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order.id} FOR UPDATE`;
-          const current = await tx.order.findUnique({
-            where: { id: order.id },
-            select: {
-              status: true, reservedUntil: true, paymentMessageId: true,
-              allocations: { select: { allocatedVnd: true } },
-            },
-          });
-          if (!current || current.status !== 'PENDING_PAYMENT' || !current.reservedUntil
-            || current.reservedUntil <= new Date() || paidSoFar(current) !== (invoice?.paidVnd ?? 0n)) return messageId;
-          await tx.order.update({ where: { id: order.id }, data: { paymentMessageId: messageId } });
-          return current.paymentMessageId !== messageId ? current.paymentMessageId : null;
-        });
-        if (obsolete && ctx.chat) await ctx.api.deleteMessage(ctx.chat.id, obsolete).catch(() => undefined);
+        await trackPaymentMessage(order.id, messageId);
       } catch (err) {
         if (sourceIsPhoto) {
           const unchanged = err instanceof GrammyError && err.description.includes('message is not modified');
@@ -1760,7 +1804,9 @@ export function createShopBot(
       status: { in: ['PENDING_PAYMENT', 'PAID', 'DELIVERED'] }, deliveryAnswer: null,
     } });
     const prompt = order && (order.productSnapshotJson as { deliveryPrompt?: string }).deliveryPrompt;
-    if (!order || !prompt) return acknowledgeCallback(ctx, { text: 'Đơn này không còn nhận thông tin.' });
+    if (!order || !prompt || (order.status === 'PENDING_PAYMENT' && !awaitingPayment(order))) {
+      return acknowledgeCallback(ctx, { text: 'Đơn này không còn nhận thông tin.' });
+    }
     await acknowledgeCallback(ctx);
     await requestDeliveryAnswer(ctx, order.orderCode, prompt);
   });
@@ -1837,8 +1883,9 @@ export function createShopBot(
 
     await acknowledgeCallback(ctx);
     const invoice = binanceInvoice(order);
-    if (invoice?.method && order.status !== OrderStatus.DELIVERED) {
-      await ctx.reply(`Gửi ${invoice.method === 'UID' ? 'mã giao dịch Binance' : 'TxID'} của khoản ${invoice.usdtAmount} USDT (${invoice.network}) cho đơn ${order.orderCode}. Shop sẽ kiểm tra trước khi giao. Không gửi mật khẩu hoặc khóa ví.`);
+    if (invoice && order.status !== OrderStatus.DELIVERED) {
+      const reference = invoice.method ? invoice.method === 'UID' ? 'mã giao dịch Binance' : 'TxID' : 'mã giao dịch Binance hoặc TxID';
+      await ctx.reply(`Mô tả vấn đề của đơn ${order.orderCode}. Nếu đã chuyển USDT, gửi ${reference}, số tiền và thời gian chuyển. Không chuyển lại, không gửi mật khẩu hoặc khóa ví.`);
       return;
     }
     await ctx.reply(order.status === OrderStatus.DELIVERED

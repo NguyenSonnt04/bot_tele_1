@@ -60,6 +60,9 @@ class AdminStatusDto {
 class ConfirmBinanceDto {
   @Matches(/^[A-Za-z0-9_-]{4,100}$/)
   reference: string;
+
+  @IsOptional() @Matches(/^[A-Z0-9]{3,25}$/)
+  reviewedOrderCode?: string;
 }
 
 class ConfirmManualDto {
@@ -113,7 +116,7 @@ export class OrdersController {
 
   @Post(':id/confirm-binance')
   confirmBinance(@Param('id') id: string, @Body() dto: ConfirmBinanceDto, @CurrentAdmin() admin: { id: bigint }) {
-    return this.ordersService.confirmBinancePayment(BigInt(id), admin.id, dto.reference);
+    return this.ordersService.confirmBinancePayment(BigInt(id), admin.id, dto.reference, dto.reviewedOrderCode);
   }
 
   @Post(':id/confirm-manual')

@@ -57,6 +57,12 @@ export function forceLogout(reason: 'expired' | 'manual' = 'expired') {
   }
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+  }
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
@@ -96,7 +102,7 @@ export async function apiFetch<T>(
       data?.message && Array.isArray(data.message)
         ? data.message.join(', ')
         : data?.message || `Lỗi HTTP ${res.status}`;
-    throw new Error(msg);
+    throw new ApiError(msg, typeof data?.code === 'string' ? data.code : undefined);
   }
 
   return data as T;

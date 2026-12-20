@@ -7,10 +7,22 @@ import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { config } from 'dotenv';
 import type { Update } from 'grammy/types';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 config({ path: resolve(__dirname, '../../../../.env') });
 const loadApi = createRequire(resolve(__dirname, '../../dist/src/app.module.js'));
+
+function mockBinanceWallet(url: string, addresses: Record<string, string>) {
+  const { pathname, searchParams } = new URL(url);
+  if (pathname === '/sapi/v1/capital/config/getall') {
+    return Response.json([{ coin: 'USDT', depositAllEnable: true, networkList: Object.keys(addresses).map(network =>
+      ({ network, coin: 'USDT', depositEnable: true, depositDust: '0.01' })) }]);
+  }
+  if (pathname === '/sapi/v1/capital/deposit/address/list') {
+    const network = searchParams.get('network')!;
+    return Response.json([{ coin: network === 'TRX' ? 'TRX' : 'ETH', address: addresses[network], tag: '', isDefault: 1 }]);
+  }
+}
 
 describe('VietQR web checkout with SePay', () => {
   const prisma = new PrismaClient();
@@ -33,6 +45,7 @@ describe('VietQR web checkout with SePay', () => {
   let seq = 0;
   let expireCallback = false;
   let duringPhotoUpload: (() => Promise<void>) | undefined;
+  let duringUidSend: (() => Promise<void>) | undefined;
   let membership: 'member' | 'left' = 'member';
   let sendMessageErrorForChat: { chatId: number; error: { ok: false; error_code: number; description: string } } | null = null;
   let bot: import('grammy').Bot;
@@ -112,6 +125,7 @@ describe('VietQR web checkout with SePay', () => {
         }
         receipts.push(payload as typeof receipts[number]);
         markups.set(msg.text, msg.reply_markup);
+        if (msg.text.includes('🆔 Binance ID:')) await duringUidSend?.();
       }
       if (method === 'editMessageText') edits.push(payload as typeof edits[number]);
       if (method === 'sendPhoto') {
@@ -199,13 +213,15 @@ describe('VietQR web checkout with SePay', () => {
   }
 
   async function sepay(id: string, amount: number, content: string, options: {
-    invalid?: boolean; wrongAccount?: boolean; oldSignature?: boolean; out?: boolean; referenceCode?: string | number;
+    invalid?: boolean; wrongAccount?: boolean; oldSignature?: boolean; out?: boolean;
+    referenceCode?: string | number; referenceNumber?: string | number;
   } = {}) {
     const transactionDate = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
     const raw = JSON.stringify({
       id, gateway: 'Vietcombank', accountNumber: options.wrongAccount ? '000000' : accountNumber, transactionDate,
       content, transferType: options.out ? 'out' : 'in', transferAmount: amount,
       ...(options.referenceCode !== undefined ? { referenceCode: options.referenceCode } : {}),
+      ...(options.referenceNumber !== undefined ? { referenceNumber: options.referenceNumber } : {}),
     }, null, 2);
     const timestamp = String(Math.floor(Date.now() / 1000) - (options.oldSignature ? 301 : 0));
     const signature = createHmac('sha256', options.invalid ? 'wrong-secret' : webhookSecret).update(timestamp + '.' + raw).digest('hex');
@@ -698,15 +714,30 @@ describe('VietQR web checkout with SePay', () => {
       ...['UID', 'BSC', 'TRX', 'ETH'].map(m => `buy:${item.id}:1:${m}:25000`), `pay:${item.id}:1`,
     ]);
     expect(await prisma.order.count({ where: { productId: item.id, paymentMethod: 'BINANCE_USDT' } })).toBe(0);
+    const localFetch = globalThis.fetch;
+    const wallets = { BSC: '0x' + 'a'.repeat(40), ETH: '0x' + 'b'.repeat(40), TRX: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE' };
+    let accountUid = 99887765;
+    vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
+      if (!String(url).startsWith('https://api.binance.com/')) return localFetch(url, options);
+      if (String(url).includes('/api/v3/account?')) return Response.json({ uid: accountUid, canDeposit: true });
+      return mockBinanceWallet(String(url), wallets) ?? new Response(null, { status: 400 });
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    await tap(buyer, `buy:${item.id}:1:UID`);
+    expect(await prisma.order.count({ where: { productId: item.id, paymentMethod: 'BINANCE_USDT' } })).toBe(0);
+    accountUid = 99887766;
     const binanceView = await tap(buyer, `buy:${item.id}:1:UID`);
     expect(binanceView?.text).toContain('Thanh toán Binance (USDT)');
     expect(binanceView?.text).toContain('1.00');
-    expect(binanceView?.text).toContain('99887766');
+    expect(binanceView?.text).not.toContain('99887766');
+    expect(receipts.at(-1)?.text).toContain('Binance ID: <code>99887766</code>');
+    expect(receipts.at(-1)?.text).toContain('Hạn thanh toán');
     expect(binanceView?.text).not.toContain('0x');
     const binanceOrder = await prisma.order.findFirstOrThrow({
       where: { botId, productId: item.id, paymentMethod: 'BINANCE_USDT' },
     });
     expect(binanceOrder.status).toBe('PENDING_PAYMENT');
+    expect(binanceOrder.paymentMessageId).toBe(1);
     await tap(buyer, `ticket:open:${binanceOrder.id}`);
     expect(receipts.at(-1)?.text).toContain('mã giao dịch Binance');
     const ticketReply = await sendText(buyer, 'M_P_123456789');
@@ -715,23 +746,62 @@ describe('VietQR web checkout with SePay', () => {
     const reference = 'M_P_' + randomBytes(12).toString('hex');
     const realFetch = globalThis.fetch;
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
-      if (!String(url).startsWith('https://api.binance.com/')) return realFetch(url, options);
+      if (!String(url).startsWith('https://api.binance.com/sapi/v1/pay/transactions?')) return realFetch(url, options);
       return Response.json({ code: '000000', data: [{ transactionId: reference, amount: '1.00', currency: 'USDT',
         orderType: 'C2C', receiverInfo: { binanceId: '99887766' }, transactionTime: Date.now() }] });
     });
     try {
       const confirm = await request(`admin/orders/${binanceOrder.id}/confirm-binance`, 'POST', { reference }, adminToken);
       expect(confirm.status).toBe(201);
+      const cleanup = await prisma.jobOutbox.findFirstOrThrow({ where: {
+        botId, jobType: 'ORDER_PAYMENT_UI', payloadJson: { path: ['orderId'], equals: String(binanceOrder.id) },
+      } });
+      const deletions = deleted.length;
+      await processJob(cleanup);
+      expect(deleted.slice(deletions)).toContainEqual({ chat_id: buyer, message_id: binanceOrder.paymentMessageId });
+      const paidView = await tap(buyer, `ord:chk:${binanceOrder.id}`);
+      expect(paidView?.text).toContain('Đã thanh toán');
+      expect(paidView?.text).not.toContain('99887766');
+      expect(paidView?.reply_markup.inline_keyboard.flat().map(b => b.callback_data)).toContain(`ord:help:${binanceOrder.id}`);
       await deliver(binanceOrder.id);
       expect(receipts.at(-1)?.text).toContain('Thanh toán thành công!');
 
       await tap(buyer, `buy:${item.id}:1:UID`);
       const second = await prisma.order.findFirstOrThrow({ where: { productId: item.id, status: 'PENDING_PAYMENT' } });
       expect((await request(`admin/orders/${second.id}/confirm-binance`, 'POST', { reference }, adminToken)).status).toBe(409);
-      await tap(buyer, `ord:cancelok:${second.id}`);
+      const cancelled = await tap(buyer, `ord:cancelok:${second.id}`);
+      expect(cancelled?.text).toContain('Không chuyển USDT');
+      expect(cancelled?.reply_markup.inline_keyboard.flat().map(b => b.callback_data)).toContain(`ord:help:${second.id}`);
+      for (const status of ['PAID', 'DELIVERED']) {
+        expect((await request(`admin/orders/${second.id}/admin-status`, 'POST', {
+          previousStatus: 'CANCELLED', previousDisplay: 'CANCELLED', status,
+        }, adminToken)).status).toBe(409);
+      }
     } finally {
       spy.mockRestore();
     }
+    // Cancellation can happen while Telegram sends the separate UID message.
+    // The admin notice must still be queued even though no message ID was saved yet.
+    const cancelledDuringSend = deleted.length;
+    const previousOrders = await prisma.order.count({ where: { productId: item.id } });
+    duringUidSend = async () => {
+      const row = await prisma.order.findFirstOrThrow({ where: { productId: item.id, status: 'PENDING_PAYMENT' } });
+      expect(row.paymentMessageId).toBeNull();
+      expect((await request(`admin/orders/${row.id}/cancel`, 'POST', undefined, adminToken)).status).toBe(201);
+    };
+    try {
+      await tap(buyer, `buy:${item.id}:1:UID`);
+    } finally {
+      duringUidSend = undefined;
+    }
+    const cancelledOrder = await prisma.order.findFirstOrThrow({ where: { productId: item.id }, orderBy: { id: 'desc' } });
+    expect(await prisma.order.count({ where: { productId: item.id } })).toBe(previousOrders + 1);
+    expect(cancelledOrder).toMatchObject({ status: 'CANCELLED', paymentMessageId: null });
+    expect(deleted.slice(cancelledDuringSend)).toContainEqual({ chat_id: buyer, message_id: 1 });
+    await processJob(await prisma.jobOutbox.findFirstOrThrow({ where: {
+      botId, jobType: 'ORDER_PAYMENT_UI', payloadJson: { path: ['orderId'], equals: String(cancelledOrder.id) },
+    } }));
+    expect(receipts.at(-1)?.text).toContain('Không chuyển USDT theo thông tin cũ');
     for (const [method, label] of [['BSC', 'BEP20'], ['TRX', 'TRC20'], ['ETH', 'ERC20']]) {
       const view = await tap(buyer, `buy:${item.id}:1:${method}`);
       expect(view?.text).toContain(label);
@@ -767,6 +837,8 @@ describe('VietQR web checkout with SePay', () => {
         return Response.json({ enableReading: true, enableInternalTransfer: key !== pair.key });
       }
       if (key !== pair.key) return new Response(null, { status: 403 });
+      const wallet = mockBinanceWallet(String(url), { ETH: destination });
+      if (wallet) return wallet;
       return Response.json([{ amount, address: destination, coin: 'USDT', network: 'ETH', txId: '0x' + reference,
         status: 1, travelRuleStatus: 0, insertTime: Date.now(), id: 'long-deposit-id' }]);
     });
@@ -793,16 +865,30 @@ describe('VietQR web checkout with SePay', () => {
       await tap(buyer, `buy:${item.id}:1:ETH`, undefined, 87170);
       expect(await prisma.order.count({ where: { productId: item.id } })).toBe(1);
       const row = await prisma.order.findFirstOrThrow({ where: { productId: item.id } });
+      // Another buyer can have the same amount and receiving address (mixed-case EVM).
+      const sameWallet = [{ method: 'ETH', destination: '0x' + 'A'.repeat(40), enabled: true }];
+      expect((await request(path, 'PATCH', { binanceRoutes: sameWallet }, adminToken)).status).toBe(200);
+      await tap(80772997, `buy:${item.id}:1:ETH`, undefined, 87171);
+      const other = await prisma.order.findFirstOrThrow({ where: { productId: item.id, id: { not: row.id } } });
       const saved = await request(path, 'PATCH', { ...config, usdtRateVnd: 30000, binanceVerify: false }, adminToken);
       expect(saved.body.binanceVerify).toBe(true);
       // Existing unpaid invoices that used to allow manual settlement must also call Binance.
       await prisma.$executeRaw`UPDATE orders SET product_snapshot_json = jsonb_set(product_snapshot_json, '{checkout,binance,verify}', 'false'::jsonb) WHERE id = ${row.id}`;
-      const confirm = () => request(`admin/orders/${row.id}/confirm-binance`, 'POST', { reference }, adminToken);
+      const confirm = (reviewedOrderCode?: string) => request(`admin/orders/${row.id}/confirm-binance`, 'POST', { reference, reviewedOrderCode }, adminToken);
       expect((await confirm()).status).toBe(409);
       expect(await prisma.paymentAllocation.count({ where: { orderId: row.id } })).toBe(0);
       amount = '1.10000000';
-      const responses = await Promise.all([confirm(), confirm()]);
+      const ambiguous = await confirm();
+      expect(ambiguous.status).toBe(409);
+      expect(ambiguous.body.code).toBe('BINANCE_AMBIGUOUS_RECEIPT');
+      expect((await confirm(other.orderCode)).status).toBe(409);
+      expect(await prisma.paymentAllocation.count({ where: { orderId: { in: [row.id, other.id] } } })).toBe(0);
+      expect((await request(`admin/orders/${other.id}/cancel`, 'POST', {}, adminToken)).status).toBe(201);
+      expect((await confirm()).body.code).toBe('BINANCE_AMBIGUOUS_RECEIPT');
+      const responses = await Promise.all([confirm(row.orderCode), confirm(row.orderCode)]);
       expect(responses.map(r => r.status).sort()).toEqual([201, 409]);
+      expect((await request(`admin/orders/${other.id}/confirm-binance`, 'POST', { reference, reviewedOrderCode: other.orderCode }, adminToken)).status).toBe(409);
+      expect(await prisma.paymentAllocation.count({ where: { orderId: other.id } })).toBe(0);
       expect(await prisma.paymentAllocation.count({ where: { orderId: row.id } })).toBe(1);
       expect(await prisma.jobOutbox.count({ where: { jobType: 'DELIVER_ORDER', botId,
         payloadJson: { path: ['orderId'], equals: String(row.id) } } })).toBe(1);
@@ -818,6 +904,137 @@ describe('VietQR web checkout with SePay', () => {
       await prisma.product.update({ where: { id: item.id }, data: { isActive: false } });
     }
   });
+
+  it.each(['sold-out', 'before-sweep', 'after-sweep', 'expired-supplier', 'refund-race'] as const)(
+    'keeps a verified Binance credit for review and never auto-delivers (%s)', async scenario => {
+      const supplierOrder = scenario === 'expired-supplier';
+      const expired = scenario !== 'sold-out';
+      const uid = {
+        'sold-out': '75001001', 'before-sweep': '75001002', 'after-sweep': '75001003',
+        'expired-supplier': '75001004', 'refund-race': '75001005',
+      }[scenario];
+      const user = await prisma.botUser.create({ data: { botId, telegramUserId: BigInt(uid) } });
+      const crypto = app.get(loadApi('./common/crypto/crypto.service').CryptoService);
+      const supplier = supplierOrder ? await prisma.supplierConnection.create({ data: {
+        botId, name: 'Review USDT', endpoint: 'https://supplier.example/api', walletId: 'review', apiKeyEncrypted: crypto.encrypt('test'),
+      } }) : null;
+      const item = await prisma.product.create({ data: {
+        botId, name: 'Binance ' + scenario, priceVnd: 25000n,
+        ...(supplier ? { stockMode: 'SUPPLIER_API' as const, supplierId: supplier.id, supplierSku: 'SKU-1', supplierMaxCostVnd: 10000n } : {}),
+      } });
+      const addStock = (name: string) => prisma.productAccount.create({ data: {
+        botId, productId: item.id, searchHint: name, credentialEncrypted: crypto.encrypt(name), credentialHash: crypto.hashCredential(name),
+      } });
+      const stock = supplier ? null : await addStock('usdt-' + scenario);
+      const settings = `admin/payments/settings?bot_id=${botId}`;
+      const previous = (await request(settings, 'GET', undefined, adminToken)).body.settings;
+      vi.stubEnv('BINANCE_API_KEY_' + botId, 'test-read-only');
+      vi.stubEnv('BINANCE_API_SECRET_' + botId, 'not-a-real-secret');
+      const reference = 'PAY_' + randomBytes(12).toString('hex');
+      const realFetch = globalThis.fetch;
+      let transactionTime = Date.now();
+      const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+        if (!String(url).startsWith('https://api.binance.com/')) return realFetch(url, options);
+        if (String(url).includes('/api/v3/account?')) return Response.json({ uid: Number(uid), canDeposit: true });
+        return Response.json({ code: '000000', data: [{ transactionId: reference, amount: '1.00', currency: 'USDT',
+          orderType: 'C2C', receiverInfo: { binanceId: uid }, transactionTime }] });
+      });
+      const availability = supplier ? vi.spyOn(orders, 'availableFromSupplier').mockResolvedValue(1) : null;
+      try {
+        expect((await request(settings, 'PATCH', {
+          binanceEnabled: true, binanceRoutes: [{ method: 'UID', enabled: true, destination: uid }],
+          usdtRateVnd: 25000, reserveStock: expired,
+        }, adminToken)).status).toBe(200);
+        const row = await orders.createAndReserve({ botId, botUserId: user.id, productId: item.id, quantity: 1, binance: 'UID' });
+        const path = 'admin/orders/' + row.id;
+        const confirm = () => request(path + '/confirm-binance', 'POST', { reference }, adminToken);
+        const retry = () => request(path + '/retry-payment-delivery', 'POST', undefined, adminToken);
+        const jobs = () => prisma.jobOutbox.count({ where: {
+          botId, jobType: { in: ['DELIVER_ORDER', 'SUPPLIER_PURCHASE', 'DELIVER_SUPPLIER_ORDER'] },
+          payloadJson: { path: ['orderId'], equals: String(row.id) },
+        } });
+        if (expired) {
+          const now = Date.now();
+          await prisma.order.update({ where: { id: row.id }, data: {
+            createdAt: new Date(now - 120000), reservedUntil: new Date(now - 60000),
+          } });
+          if (scenario !== 'before-sweep') await orders.releaseExpiredReservations();
+          if (scenario === 'after-sweep') {
+            const expiry = await prisma.jobOutbox.findFirstOrThrow({ where: {
+              botId, jobType: 'ORDER_PAYMENT_UI', payloadJson: { path: ['orderId'], equals: String(row.id) },
+            } });
+            await processJob(expiry);
+            expect(receipts.at(-1)?.text).toContain('Không chuyển USDT theo thông tin cũ');
+            expect(markups.get(receipts.at(-1)!.text)?.inline_keyboard.flat().map(b => b.callback_data)).toContain(`ord:help:${row.id}`);
+          }
+          const current = scenario === 'before-sweep' ? 'PENDING_PAYMENT' : 'EXPIRED';
+          for (const status of ['PAID', 'DELIVERED']) {
+            expect((await request(path + '/admin-status', 'POST', {
+              previousStatus: current, previousDisplay: current, status,
+            }, adminToken)).status).toBe(409);
+          }
+          transactionTime = now - 59000;
+          expect((await confirm()).status).toBe(409);
+          expect(await prisma.paymentAllocation.count({ where: { orderId: row.id } })).toBe(0);
+          transactionTime = now - 90000;
+        } else {
+          await prisma.productAccount.delete({ where: { id: stock!.id } });
+          transactionTime = Date.now();
+        }
+        expect((await confirm()).body).toMatchObject({ needsReview: true, deliveredCount: 0 });
+        expect((await confirm()).status).toBe(409);
+        expect(await prisma.paymentAllocation.count({ where: { orderId: row.id, allocatedVnd: 25000n } })).toBe(1);
+        expect(await prisma.order.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+          status: 'EXCEPTION', paidAt: new Date(transactionTime), reservedUntil: null,
+        });
+        expect(await prisma.productAccount.count({ where: { orderId: row.id } })).toBe(0);
+        expect(await jobs()).toBe(0);
+        expect((await request(path, 'GET', undefined, adminToken)).body.statusOptions).toContain('REFUNDED');
+        const reviewView = await tap(Number(uid), `ord:view:${row.id}`);
+        expect(reviewView?.text).toContain('Đã thanh toán · Shop đang kiểm tra');
+        expect(reviewView?.text).not.toContain('EXCEPTION');
+        expect(reviewView?.text).not.toContain(uid);
+        expect(reviewView?.reply_markup.inline_keyboard.flat().map(b => b.callback_data)).toContain(`ord:help:${row.id}`);
+        const recordRefund = () => request(path + '/status', 'POST', { previousStatus: 'EXCEPTION', status: 'REFUNDED' }, adminToken);
+        if (scenario === 'refund-race') {
+          const [refund, fulfill] = await Promise.all([recordRefund(), retry()]);
+          expect([refund.status, fulfill.status].sort()).toEqual([201, 409]);
+          const refunded = refund.status === 201;
+          expect((await prisma.order.findUniqueOrThrow({ where: { id: row.id } })).status).toBe(refunded ? 'REFUNDED' : 'PAID');
+          expect(await prisma.productAccount.count({ where: { orderId: row.id, status: 'SOLD' } })).toBe(refunded ? 0 : 1);
+          expect(await jobs()).toBe(refunded ? 0 : 1);
+          expect((await retry()).status).toBe(409);
+        } else if (supplier) {
+          expect((await recordRefund()).status).toBe(201);
+          expect((await retry()).status).toBe(409);
+          expect(await jobs()).toBe(0);
+          const oldNotice = await prisma.jobOutbox.findFirstOrThrow({ where: {
+            botId, jobType: 'PAYMENT_NOTICE', payloadJson: { path: ['helpOrderId'], equals: String(row.id) },
+          } });
+          const count = receipts.length;
+          await processJob(oldNotice);
+          expect(receipts).toHaveLength(count);
+        } else {
+          if (!expired) {
+            expect((await retry()).status).toBe(409);
+            await addStock('usdt-restocked');
+          }
+          expect((await Promise.all([retry(), retry()])).map(r => r.status).sort()).toEqual([201, 409]);
+          expect(await jobs()).toBe(1);
+          expect(await prisma.productAccount.count({ where: { orderId: row.id, status: 'SOLD' } })).toBe(1);
+          await deliver(row.id);
+          expect((await prisma.order.findUniqueOrThrow({ where: { id: row.id } })).status).toBe('DELIVERED');
+        }
+      } finally {
+        availability?.mockRestore();
+        spy.mockRestore();
+        await request(settings, 'PATCH', {
+          reserveStock: previous.reserveStock, binanceEnabled: previous.binanceEnabled,
+          binanceRoutes: previous.binanceRoutes, usdtRateVnd: previous.usdtRateVnd,
+        }, adminToken);
+        await prisma.product.update({ where: { id: item.id }, data: { isActive: false } });
+      }
+    });
 
   it('manually matches an unmatched transfer and reclaims stock for an expired order', async () => {
     const { row } = await purchase(80770002, 1);
@@ -1000,6 +1217,17 @@ describe('VietQR web checkout with SePay', () => {
       transferType: 'IN', transferAmount: 15000, content: pay2s.row.orderCode,
     };
     expect((await webhook(`pay2s/${pay2sId}`, { Authorization: 'Bearer incorrect' }, [pay2sTransfer])).status).toBe(401);
+    // Invalid rows must not suppress valid siblings or authorize a different bank account.
+    const mixedPay2s = [
+      { ...pay2sTransfer, id: ref + '70', accountNumber: '000000' },
+      pay2sTransfer,
+      { ...pay2sTransfer, id: ref + '71', transferAmount: -15000 },
+    ];
+    expect((await webhook(`pay2s/${pay2sId}`, { Authorization: 'Bearer ' + webhookSecret }, mixedPay2s)).status).toBe(400);
+    expect(await prisma.paymentAllocation.count({ where: { orderId: pay2s.row.id } })).toBe(1);
+    expect(await prisma.paymentTransaction.count({ where: {
+      provider: 'PAY2S', providerTxId: { in: [ref + '70', ref + '71'] },
+    } })).toBe(0);
     expect((await webhook(`pay2s/${pay2sId}`, { Authorization: 'Bearer ' + webhookSecret }, [pay2sTransfer])).body).toEqual({ success: true });
     const thueTransfer = { type: 'IN', transactionID: 'T-' + ref, amount: '15000', description: thue.row.orderCode };
     const [year, month, day] = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10).split('-');
@@ -1515,8 +1743,59 @@ describe('VietQR web checkout with SePay', () => {
       where: { provider_providerTxId: { provider: 'SEPAY', providerTxId: ref + '95' } },
     })).toBeNull();
 
+    // Both aliases are checked even when the bank's reference is in the second field.
+    expect((await sepay(ref + '96', 15000, 'second-reference', {
+      referenceCode: 'ALIAS-' + ref, referenceNumber: bankRefFirst.toLowerCase(),
+    })).status).toBe(200);
+    expect(await prisma.paymentTransaction.findUnique({
+      where: { provider_providerTxId: { provider: 'SEPAY', providerTxId: ref + '96' } },
+    })).toBeNull();
+    expect((await request(`admin/payments/transactions/bank?bot_id=${botId}`, 'POST', {
+      channelId: String(vcbBankId), reference: 'UNKNOWN', amountVnd: '15000',
+      content: 'placeholder', occurredAt: new Date().toISOString(),
+    }, adminToken)).status).toBe(400);
+
     // Restore primary SePay channel as active for any subsequent tests
     expect((await request(`admin/payments/channels/${channelId}?bot_id=${botId}`, 'PATCH', { status: 'active' }, adminToken)).status).toBe(200);
+    const sourceOrder = await purchase(80770204, 1, item.id);
+    const newOrder = await purchase(80770205, 1, item.id);
+    const bankRow = await prisma.paymentTransaction.findFirstOrThrow({
+      where: { channelId: BigInt(vcbBankId), transferContent: 'no-code-bank' },
+    });
+    expect(bankRow.rawPayloadJson).toMatchObject({ reference: bankRefFirst });
+    const manuallyAssign = (id: bigint, orderCode: string) =>
+      request(`admin/payments/transactions/${id}/match?bot_id=${botId}`, 'POST', { orderCode, reason: 'Đối chiếu sao kê' }, adminToken);
+    expect((await manuallyAssign(bankRow.id, sourceOrder.row.orderCode)).status).toBe(201);
+    const bySePayId = (providerTxId: string) => prisma.paymentTransaction.findUnique({
+      where: { provider_providerTxId: { provider: 'SEPAY', providerTxId } },
+    });
+    // BANK(A) -> SePay(B,A) -> SePay(B) must not release goods twice.
+    expect((await sepay(ref + '97', 15000, newOrder.row.orderCode, { referenceCode: 'ALIAS-' + ref })).status).toBe(200);
+    expect(await bySePayId(ref + '97')).toBeNull();
+    // A different amount is held for accounting review, not silently lost or automatically allocated.
+    expect((await sepay(ref + '98', 7000, newOrder.row.orderCode, { referenceCode: 'ALIAS-' + ref })).status).toBe(200);
+    expect(await bySePayId(ref + '98')).toMatchObject({ amountVnd: 7000n, matchStatus: 'DUPLICATE' });
+    expect(await prisma.paymentAllocation.count({ where: { orderId: newOrder.row.id } })).toBe(0);
+    // Reverse delivery order: the same provider retries with another alias and whitespace.
+    const invoice = await purchase(80770206, 1, item.id);
+    const original = '\t\r\nFIRST-' + ref + '\t';
+    const alternate = 'OTHER-' + ref;
+    expect((await sepay(ref + '101', 15000, invoice.row.orderCode, { referenceNumber: original })).status).toBe(200);
+    expect((await sepay(ref + '101', 15000, invoice.row.orderCode, {
+      referenceCode: alternate, referenceNumber: original,
+    })).status).toBe(200);
+    expect((await bySePayId(ref + '101'))?.rawPayloadJson).toMatchObject({ referenceNumber: original });
+    expect((await sepay(ref + '102', 15000, newOrder.row.orderCode, { referenceCode: alternate })).status).toBe(200);
+    const duplicate = await bySePayId(ref + '102');
+    expect(duplicate?.matchStatus).toBe('DUPLICATE');
+    expect((await manuallyAssign(duplicate!.id, newOrder.row.orderCode)).status).toBe(409);
+    expect((await request(`admin/payments/transactions/bank?bot_id=${botId}`, 'POST', {
+      channelId: String(vcbBankId), reference: original.trim().toLowerCase(), amountVnd: '15000',
+      content: newOrder.row.orderCode, occurredAt: new Date().toISOString(),
+    }, adminToken)).status).toBe(409);
+    expect(await prisma.paymentAllocation.count({ where: { orderId: invoice.row.id } })).toBe(1);
+    expect(await prisma.paymentAllocation.count({ where: { orderId: newOrder.row.id } })).toBe(0);
+    await orders.cancelOrder(newOrder.row.id);
     await prisma.product.update({ where: { id: item.id }, data: { isActive: false } });
   });
 
@@ -1932,6 +2211,29 @@ describe('VietQR web checkout with SePay', () => {
     for (const o of [wOrd1, wOrd2, wOrd3]) {
       expect(await prisma.paymentAllocation.count({ where: { orderId: o.row.id } })).toBe(1);
     }
+
+    // Parsing and record validation also run independently, including across retries.
+    const validRows = await Promise.all([80770507, 80770508].map(buyer => purchase(buyer, 1, item.id)));
+    const mixed = [
+      { ...webhookBatch[0], transactionID: 'VALID1-' + ref, description: validRows[0].row.orderCode },
+      null,
+      { ...webhookBatch[1], transactionID: 'INVALID-' + ref, amount: '0' },
+      { ...webhookBatch[2], transactionID: 'VALID2-' + ref, description: validRows[1].row.orderCode },
+    ];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(`${baseUrl}/api/payments/thueapibank/${isoChannelId}`, {
+        method: 'POST', headers: { signature: webhookSecret, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transactions: mixed }),
+      });
+      expect(response.status).toBe(400);
+    }
+    for (const { row } of validRows) {
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: row.id } })).status).toBe('PAID');
+      expect(await prisma.paymentAllocation.count({ where: { orderId: row.id } })).toBe(1);
+    }
+    expect(await prisma.paymentTransaction.count({
+      where: { channelId: BigInt(isoChannelId), providerTxId: { endsWith: ':INVALID-' + ref } },
+    })).toBe(0);
 
     expect((await request(`admin/payments/channels/${channelId}?bot_id=${botId}`, 'PATCH', { status: 'active' }, adminToken)).status).toBe(200);
     await prisma.product.update({ where: { id: item.id }, data: { isActive: false } });

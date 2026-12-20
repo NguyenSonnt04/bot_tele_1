@@ -1,4 +1,4 @@
-import { PaymentProvider, Prisma } from '@prisma/client';
+import type { PaymentProvider } from '@prisma/client';
 
 const placeholderBankRefs = new Set(['NULL', 'NONE', 'NA', 'N/A', 'UNDEFINED', 'UNKNOWN']);
 
@@ -12,20 +12,18 @@ export function normalizeBankRef(value: unknown, minLength = 1): string | undefi
   return upper;
 }
 
-export function extractPayloadBankRef(payload: unknown): string | undefined {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
-  const data = payload as Record<string, unknown>;
-  return normalizeBankRef(data.referenceCode, 3) ?? normalizeBankRef(data.referenceNumber, 3);
-}
-
-export function transactionBankRef(tx: {
+export function transactionBankRefs(tx: {
   provider: PaymentProvider;
   providerTxId: string;
-  rawPayloadJson: Prisma.JsonValue;
-}): string | undefined {
+  rawPayloadJson: unknown;
+}): string[] {
   if (tx.provider === 'BANK' || tx.provider === 'THUEAPIBANK') {
     const parts = tx.providerTxId.split(':');
-    return parts.length >= 3 ? normalizeBankRef(parts.slice(2).join(':')) : undefined;
+    const ref = parts.length >= 3 ? normalizeBankRef(parts.slice(2).join(':')) : undefined;
+    return ref ? [ref] : [];
   }
-  return extractPayloadBankRef(tx.rawPayloadJson);
+  const data = tx.rawPayloadJson as Record<string, unknown> | null;
+  const refs = [normalizeBankRef(data?.referenceCode, 3), normalizeBankRef(data?.referenceNumber, 3)];
+  // All callers lock the same aliases in the same order, regardless of provider field order.
+  return [...new Set(refs.filter((ref): ref is string => !!ref))].sort();
 }
