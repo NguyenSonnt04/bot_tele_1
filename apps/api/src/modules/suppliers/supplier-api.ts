@@ -1,14 +1,34 @@
 import { ConflictException, Injectable } from '@nestjs/common';
+import { RoboticVn } from './roboticvn';
+import { DUPLICATE_SUPPLIER_ITEMS } from './supplier-credentials';
+import { money, object, quantity } from './supplier-values';
 import { CryptoService } from '../../common/crypto/crypto.service';
-import { normalizePublicSupplierEndpoint, requestPublicSupplier } from './public-supplier-http';
+import type { SupplierApiFormat } from '@prisma/client';
+import { normalizePublicSupplierEndpoint, requestPublicSupplier, SupplierHttpError } from './public-supplier-http';
 
-type Connection = { endpoint: string; apiKeyEncrypted: string; isActive: boolean; walletId: string };
+type Endpoint = { endpoint: string; apiFormat?: SupplierApiFormat };
+type Credentials = Endpoint & { apiKeyEncrypted: string };
+type Connection = Credentials & { isActive: boolean; walletId: string };
 type Stock = { sku: string; minMinutes: number; maxCostVnd: bigint };
 
 export const NASTELE_ENDPOINT = 'https://nastele.online/api/partner';
 
-export function isNastele(endpoint: string) {
-  return endpoint === NASTELE_ENDPOINT;
+export const ROBOTICVN_ENDPOINT = 'https://api.roboticvn.com/api/v2';
+export const CLONZEN_ENDPOINT = 'https://api.clonzen.tech/api/v1';
+
+export function supplierFormat({ endpoint, apiFormat }: Endpoint): SupplierApiFormat {
+  if (endpoint === ROBOTICVN_ENDPOINT) return 'ROBOTICVN';
+  if (endpoint === NASTELE_ENDPOINT) return 'NASTELE';
+  if (endpoint === CLONZEN_ENDPOINT) return 'CLONZEN';
+  return apiFormat ?? 'GENERIC';
+}
+
+export function isNastele(connection: Endpoint) {
+  return supplierFormat(connection) === 'NASTELE';
+}
+
+export function requiresOrderLookup(connection: Endpoint) {
+  return isNastele(connection) || supplierFormat(connection) === 'ROBOTICVN';
 }
 
 export function nasteleProductId(sku: string) {
@@ -17,19 +37,8 @@ export function nasteleProductId(sku: string) {
   return id;
 }
 
-function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ConflictException('Shop nguồn trả dữ liệu không hợp lệ.');
-  return value as Record<string, unknown>;
-}
-
 export function supplierHasEnoughTime(expiresAt: Date | null, minMinutes: number) {
   return expiresAt ? expiresAt.getTime() > Date.now() + minMinutes * 60_000 : minMinutes === 0;
-}
-
-function money(value: unknown) {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
-  if (typeof value === 'string' && /^\d{1,18}$/.test(value)) return BigInt(value);
-  throw new ConflictException('Shop nguồn trả số tiền không hợp lệ.');
 }
 
 function date(value: unknown) {
@@ -52,7 +61,7 @@ export class SupplierApi {
   constructor(private readonly crypto: CryptoService) {}
 
   endpoints(): Record<string, string> {
-    const defaults = { Nastele: NASTELE_ENDPOINT };
+    const defaults = { Nastele: NASTELE_ENDPOINT, Clonzen: CLONZEN_ENDPOINT, RoboticVN: ROBOTICVN_ENDPOINT };
     try {
       const entries: unknown = JSON.parse(process.env.SUPPLIER_API_ENDPOINTS ?? '{}');
       if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return defaults;
@@ -67,75 +76,103 @@ export class SupplierApi {
     }
   }
 
-  private async request(connection: Pick<Connection, 'endpoint' | 'apiKeyEncrypted'>, path: string, body?: object, catalog = false): Promise<Record<string, unknown>> {
+  private async configuredRequest(url: string, headers: Record<string, string>, content?: string): Promise<unknown> {
+    const res = await fetch(url, {
+      method: content ? 'POST' : 'GET',
+      headers,
+      body: content,
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      throw new SupplierHttpError(res.status);
+    }
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error('Missing response body');
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 256_000) {
+        await reader.cancel();
+        throw new Error('Response too large');
+      }
+      chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  }
+
+  private async request(connection: Credentials, path: string, body?: object): Promise<Record<string, unknown>> {
+    const format = supplierFormat(connection);
     try {
       const key = this.crypto.decrypt(connection.apiKeyEncrypted);
       const headers: Record<string, string> = {
-        ...(isNastele(connection.endpoint) ? { 'X-API-Key': key } : { Authorization: 'Bearer ' + key }),
+        ...(format === 'GENERIC' ? { Authorization: 'Bearer ' + key } : { 'X-Api-Key': key }),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       };
       const content = body ? JSON.stringify(body) : undefined;
-      if (!Object.values(this.endpoints()).includes(connection.endpoint)) {
-        const endpoint = normalizePublicSupplierEndpoint(connection.endpoint);
-        return object(await requestPublicSupplier(new URL(endpoint + path), headers, content));
+      const response = object(Object.values(this.endpoints()).includes(connection.endpoint)
+        ? await this.configuredRequest(connection.endpoint + path, headers, content)
+        : await requestPublicSupplier(new URL(normalizePublicSupplierEndpoint(connection.endpoint) + path), headers, content));
+      if (format === 'GENERIC' || format === 'ROBOTICVN') return response;
+      if (response.success !== true) throw new Error('Supplier rejected request');
+      if (path === '/products' && Array.isArray(response.data)) return { products: response.data };
+      return object(response.data);
+    } catch (error) {
+      if (error instanceof SupplierHttpError) {
+        if (error.status === 401) throw new ConflictException('Shop nguồn từ chối API key. Kiểm tra lại shop và API key.');
+        if (error.status === 403) throw new ConflictException('Shop nguồn từ chối truy cập. Kiểm tra quyền đại lý và IP được phép.');
+        if (error.status === 429) throw new ConflictException('Shop nguồn giới hạn số lần gọi API. Vui lòng thử lại sau.');
+        if (error.status === 404 && format === 'CLONZEN' && path.startsWith('/orders/')) throw error;
+        if (error.status === 404) throw new ConflictException('Không tìm thấy dữ liệu yêu cầu tại shop nguồn.');
       }
-      const res = await fetch(connection.endpoint + path, {
-        method: body ? 'POST' : 'GET',
-        headers,
-        body: content,
-        redirect: 'error',
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!res.ok) {
-        await res.body?.cancel();
-        throw new Error('Supplier HTTP error');
-      }
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error('Missing response body');
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > 256_000) {
-          await reader.cancel();
-          throw new Error('Response too large');
-        }
-        chunks.push(value);
-      }
-      const data: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const response = object(data);
-      if (!isNastele(connection.endpoint)) return response;
-      if (response.success === true) {
-        if (catalog && Array.isArray(response.data)) return { products: response.data };
-        return object(response.data);
-      }
-    } catch {
       throw new ConflictException('Không nhận được phản hồi hợp lệ từ shop nguồn.');
     }
-    throw new ConflictException('Không nhận được phản hồi hợp lệ từ shop nguồn.');
   }
 
-  async catalog(connection: Connection) {
-    if (!isNastele(connection.endpoint)) throw new ConflictException('Kết nối này chưa hỗ trợ danh sách sản phẩm.');
-    const { products } = await this.request(connection, '/products', undefined, true);
-    if (!Array.isArray(products)) throw new ConflictException('Nastele không trả danh sách sản phẩm hợp lệ.');
+  robotic(connection: Credentials) {
+    if (supplierFormat(connection) !== 'ROBOTICVN') throw new ConflictException('Kết nối không dùng API RoboticVN.');
+    return new RoboticVn((path, body) => this.request(connection, path, body));
+  }
+
+  private async products(connection: Connection) {
+    const format = supplierFormat(connection);
+    if (format === 'GENERIC') throw new ConflictException('Kết nối này chưa hỗ trợ danh sách sản phẩm.');
+    const { products } = await this.request(connection, '/products');
+    if (!Array.isArray(products)) throw new ConflictException('Shop nguồn không trả danh sách sản phẩm hợp lệ.');
     return products.map(raw => {
-      const { id, name, price, stock } = object(raw);
-      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || typeof name !== 'string'
-        || typeof stock !== 'number' || !Number.isSafeInteger(stock) || stock < 0) {
-        throw new ConflictException('Nastele trả thông tin sản phẩm không hợp lệ.');
+      const row = object(raw);
+      const { id, name, price, stock } = row;
+      const sku = format === 'NASTELE' ? String(quantity(id, 1)) : id;
+      if (typeof sku !== 'string' || !sku || sku !== sku.trim() || sku.length > 150 || typeof name !== 'string') {
+        throw new ConflictException('Shop nguồn trả thông tin sản phẩm không hợp lệ.');
       }
-      return { sku: String(id), name, priceVnd: money(price), stock };
+      return { sku, name, priceVnd: money(price), stock: quantity(stock),
+        minQuantity: format === 'CLONZEN' ? quantity(row.min_quantity ?? 1, 1) : 1,
+        tiers: row.pricing_tiers };
     });
   }
 
-  async wallet(connection: Pick<Connection, 'endpoint' | 'apiKeyEncrypted'>) {
+  async catalog(connection: Connection, productId?: string) {
+    if (supplierFormat(connection) === 'ROBOTICVN') {
+      const api = this.robotic(connection);
+      return productId === undefined ? api.products() : api.variants(productId);
+    }
+    return (await this.products(connection)).map(({ sku, name, priceVnd, stock, minQuantity }) => ({
+      sku, name, priceVnd, stock, ...(minQuantity > 1 ? { minQuantity } : {}),
+    }));
+  }
+
+  async wallet(connection: Credentials) {
+    if (supplierFormat(connection) === 'ROBOTICVN') return this.robotic(connection).wallet();
     const data = await this.request(connection, '/balance');
-    if (isNastele(connection.endpoint)) {
-      if (data.currency !== 'VND') throw new ConflictException('Ví Nastele phải dùng VND.');
-      return { id: 'nastele', balanceVnd: money(data.balance) };
+    const format = supplierFormat(connection);
+    if (format !== 'GENERIC') {
+      if (data.currency !== 'VND') throw new ConflictException('Ví shop nguồn phải dùng VND.');
+      return { id: format.toLowerCase(), balanceVnd: money(data.balance) };
     }
     if (typeof data.walletId !== 'string' || !data.walletId.trim() || data.walletId.length > 150) {
       throw new ConflictException('Shop nguồn chưa cung cấp mã ví hợp lệ.');
@@ -151,7 +188,11 @@ export class SupplierApi {
 
   async availability(connection: Connection, stock: Stock, limit: number) {
     if (!connection.isActive) throw new ConflictException('Shop nguồn đang tạm ngừng bán.');
-    if (isNastele(connection.endpoint)) return this.nasteleAvailability(connection, stock, limit);
+    if (supplierFormat(connection) === 'ROBOTICVN') {
+      if (stock.minMinutes !== 0) throw new ConflictException('RoboticVN không cung cấp hạn dùng từng món.');
+      return this.robotic(connection).availability(stock.sku, stock.maxCostVnd, limit, () => this.balance(connection));
+    }
+    if (supplierFormat(connection) !== 'GENERIC') return this.catalogAvailability(connection, stock, limit);
     const [balance, data] = await Promise.all([
       this.balance(connection),
       this.request(connection, '/stock?' + new URLSearchParams({ sku: stock.sku })),
@@ -170,33 +211,65 @@ export class SupplierApi {
     return Number(balance / price);
   }
 
-  private async nasteleAvailability(connection: Connection, stock: Stock, limit: number) {
-    if (stock.minMinutes !== 0) throw new ConflictException('Nastele không cung cấp hạn dùng từng món.');
-    const productId = nasteleProductId(stock.sku);
-    const [balance, data] = await Promise.all([
-      this.balance(connection), this.request(connection, '/products/' + productId),
+  private async catalogAvailability(connection: Connection, stock: Stock, limit: number) {
+    if (stock.minMinutes !== 0) throw new ConflictException('Shop nguồn không cung cấp hạn dùng từng món.');
+    const [balance, product] = await Promise.all([
+      this.balance(connection), this.productPricing(connection, stock.sku),
     ]);
-    if (data.id !== productId || typeof data.stock !== 'number' || !Number.isSafeInteger(data.stock) || data.stock < 0) {
-      throw new ConflictException('Nastele trả mã hàng hoặc số lượng tồn không hợp lệ.');
-    }
-    const basePrice = money(data.price);
-    const tiers = (Array.isArray(data.wholesale_tiers) ? data.wholesale_tiers : []).map(raw => {
-      const tier = object(raw);
-      if (typeof tier.minQuantity !== 'number' || !Number.isSafeInteger(tier.minQuantity) || tier.minQuantity < 1) {
-        throw new ConflictException('Nastele trả bậc giá sỉ không hợp lệ.');
-      }
-      return { minQuantity: tier.minQuantity, unitPrice: money(tier.unitPrice) };
-    }).sort((a, b) => b.minQuantity - a.minQuantity);
-    for (let qty = Math.min(data.stock, limit); qty > 0; qty--) {
-      const cost = tiers.find(tier => qty >= tier.minQuantity)?.unitPrice ?? basePrice;
+    for (let qty = Math.min(product.stock, limit); qty >= product.minQuantity; qty--) {
+      const cost = product.tiers.find(tier => qty >= tier.minQuantity)?.unitPrice ?? product.priceVnd;
       if (cost <= stock.maxCostVnd && cost * BigInt(qty) <= balance) return qty;
     }
     return 0;
   }
 
-  async buy(connection: Connection, input: Stock & { quantity: number; requestKey: string; orderCode: string }) {
-    if (isNastele(connection.endpoint)) {
-      if (input.minMinutes !== 0) throw new ConflictException('Nastele không cung cấp hạn dùng từng món.');
+  private async productPricing(connection: Connection, sku: string) {
+    if (isNastele(connection)) {
+      const id = nasteleProductId(sku);
+      const data = await this.request(connection, '/products/' + id);
+      if (data.id !== id) throw new ConflictException('Nastele trả mã hàng không hợp lệ.');
+      return { stock: quantity(data.stock), minQuantity: 1, priceVnd: money(data.price),
+        tiers: this.priceTiers(data.wholesale_tiers, true) };
+    }
+    const product = (await this.products(connection)).find(item => item.sku === sku);
+    if (!product) throw new ConflictException('Không tìm thấy mã hàng bên nguồn.');
+    return { ...product, tiers: this.priceTiers(product.tiers, false) };
+  }
+
+  private priceTiers(value: unknown, nastele: boolean) {
+    if (value == null) return [];
+    if (!Array.isArray(value)) throw new ConflictException('Shop nguồn trả bậc giá sỉ không hợp lệ.');
+    return value.map(raw => {
+      const tier = object(raw);
+      return { minQuantity: quantity(nastele ? tier.minQuantity : tier.quantity, 1),
+        unitPrice: money(nastele ? tier.unitPrice : tier.price) };
+    }).sort((a, b) => b.minQuantity - a.minQuantity);
+  }
+
+  async buy(connection: Connection, input: Stock & { quantity: number; requestKey: string; orderCode: string; upstreamOrderId?: string | null }, retry = false) {
+    if (supplierFormat(connection) !== 'GENERIC' && input.minMinutes !== 0) {
+      throw new ConflictException('Shop nguồn không cung cấp hạn dùng từng món.');
+    }
+    if (supplierFormat(connection) === 'ROBOTICVN') {
+      if (!input.upstreamOrderId) throw new ConflictException('Thiếu mã đơn RoboticVN. Kiểm tra lịch sử mua hàng.');
+      const result = await this.robotic(connection).delivery(input.upstreamOrderId, input.sku, input.quantity);
+      return this.receipt(result, input);
+    }
+    if (supplierFormat(connection) === 'CLONZEN') {
+      const result = await this.clonzenOrder(connection, input, retry);
+      if (result.request_id !== input.requestKey || result.product_id !== input.sku || result.quantity !== input.quantity) {
+        throw new ConflictException('Thông tin đơn từ shop nguồn không khớp với yêu cầu mua.');
+      }
+      if (result.status === 'PROCESSING') throw new ConflictException('Shop nguồn đang xử lý đơn. Cần tra cứu lại.');
+      if (result.status === 'FAILED') {
+        return { ...this.receipt({ orderId: result.order_id, costVnd: 0, items: [] }, input),
+          issue: 'Shop nguồn báo đơn thất bại và đã hoàn tiền. Kiểm tra ví trước khi xử lý.' };
+      }
+      if (result.status !== 'COMPLETED') throw new ConflictException('Trạng thái đơn bên nguồn không hợp lệ.');
+      const items = Array.isArray(result.items) ? result.items.map(content => ({ content })) : [];
+      return this.receipt({ orderId: result.order_id, costVnd: result.amount, items }, input);
+    }
+    if (isNastele(connection)) {
       const result = await this.request(connection, '/orders', { productId: nasteleProductId(input.sku), qty: input.quantity });
       if (typeof result.orderId !== 'number' || !Number.isSafeInteger(result.orderId) || result.orderId < 1) {
         throw new ConflictException('Nastele trả mã đơn không hợp lệ.');
@@ -219,6 +292,19 @@ export class SupplierApi {
     return this.receipt(result, input);
   }
 
+  private async clonzenOrder(connection: Connection, input: { sku: string; quantity: number; requestKey: string }, retry: boolean) {
+    if (!/^[\w.:-]{1,100}$/.test(input.requestKey)) throw new ConflictException('Mã yêu cầu mua không hợp lệ.');
+    if (retry) {
+      try {
+        return await this.request(connection, '/orders/' + input.requestKey);
+      } catch (error) {
+        // A previous request may never have reached the shop. Reuse its idempotency key.
+        if (!(error instanceof SupplierHttpError && error.status === 404)) throw error;
+      }
+    }
+    return this.request(connection, '/orders', { product_id: input.sku, quantity: input.quantity, request_id: input.requestKey });
+  }
+
   private receipt(result: Record<string, unknown>, input: Stock & { quantity: number }) {
     if (typeof result.orderId !== 'string' || !/^[\w.:-]{1,150}$/.test(result.orderId)) {
       throw new ConflictException('Phản hồi của shop nguồn thiếu mã đơn hợp lệ.');
@@ -239,7 +325,7 @@ export class SupplierApi {
         else hasExpiry = false;
         return item.content;
       });
-      if (new Set(items.map(item => item.trim())).size !== items.length) throw new Error('Duplicate items');
+      if (new Set(items.map(item => item.trim())).size !== items.length) issue = DUPLICATE_SUPPLIER_ITEMS;
     } catch {
       issue = 'Shop nguồn đã trả mã đơn nhưng hàng giao thiếu, trùng hoặc có dữ liệu không hợp lệ.';
     }

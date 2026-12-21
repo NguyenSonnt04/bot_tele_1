@@ -76,6 +76,15 @@ class MatchTransferDto {
   reason: string;
 }
 
+class ReviewTransferDto {
+  @IsIn(['INDEPENDENT', 'DUPLICATE'])
+  decision: 'INDEPENDENT' | 'DUPLICATE';
+
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString() @MinLength(10) @MaxLength(500)
+  reason: string;
+}
+
 class ShopCancelDto {
   @Matches(/^[A-Z0-9]{3,25}$/)
   orderCode: string;
@@ -205,9 +214,24 @@ export class PaymentsController {
 
   @Get()
   list(@Query('bot_id') botId: string, @Query('before') before: string | undefined,
-    @Query('provider') provider: DomesticProvider | undefined, @CurrentAdmin() admin: { id: bigint }) {
+    @Query('provider') provider: DomesticProvider | undefined, @CurrentAdmin() admin: { id: bigint },
+    @Query('channels_only') channelsOnly?: string, @Query('channel_id') channelId?: string,
+    @Query('direction') direction?: 'IN' | 'OUT', @Query('search') search?: string, @Query('limit') limit?: string,
+    @Query('review') review?: string) {
     if (provider !== undefined && !domesticProviders.includes(provider)) throw new BadRequestException('Phương thức không hợp lệ.');
-    return this.payments.list(parseId(botId), admin.id, before ? parseId(before) : undefined, provider);
+    if (direction !== undefined && direction !== 'IN' && direction !== 'OUT') throw new BadRequestException('Loại giao dịch không hợp lệ.');
+    if (search !== undefined && (typeof search !== 'string' || search.length > 100)) throw new BadRequestException('Từ khóa không hợp lệ.');
+    if (limit !== undefined && (typeof limit !== 'string' || !/^([1-9]|[1-4]\d|50)$/.test(limit))) throw new BadRequestException('Số dòng không hợp lệ.');
+    return this.payments.list(parseId(botId), admin.id, before ? parseId(before) : undefined, provider,
+      channelsOnly === 'true', channelId === undefined ? undefined : parseId(channelId),
+      { direction, search: search?.trim(), limit: limit ? Number(limit) : undefined, review: review === 'true' });
+  }
+
+  @Post('channels/:id/check-connection')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  checkConnection(@Param('id') id: string, @Query('bot_id') botId: string, @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.checkConnection(parseId(botId), parseId(id), admin.id);
   }
 
   @Post('channels')
@@ -241,6 +265,11 @@ export class PaymentsController {
   @Post('transactions/:id/match')
   match(@Param('id') id: string, @Query('bot_id') botId: string, @Body() body: MatchTransferDto, @CurrentAdmin() admin: { id: bigint }) {
     return this.payments.match(parseId(botId), parseId(id), admin.id, body.orderCode, body.reason.trim());
+  }
+
+  @Post('transactions/:id/review')
+  review(@Param('id') id: string, @Query('bot_id') botId: string, @Body() body: ReviewTransferDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.review(parseId(botId), parseId(id), admin.id, body.decision, body.reason);
   }
 }
 

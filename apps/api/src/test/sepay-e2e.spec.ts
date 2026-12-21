@@ -2491,4 +2491,56 @@ describe('VietQR web checkout with SePay', () => {
       await prisma.product.update({ where: { id: item.id }, data: { isActive: false } });
     }
   });
+
+  it.each(['BANK', 'SEPAY'])('P0-01 holds a second report without a comparable reference, %s first', async first => {
+    const crypto = app.get(loadApi('./common/crypto/crypto.service').CryptoService);
+    const item = await prisma.product.create({ data: {
+      botId, name: 'Đối soát P0', priceVnd: 15000n,
+      stockMode: 'INFINITE', infiniteContentEncrypted: crypto.encrypt('test-content'),
+    } });
+    const bank = await prisma.paymentChannel.findFirst({ where: { botId, provider: 'BANK', accountNumber } })
+      ?? await prisma.paymentChannel.create({ data: {
+        botId, provider: 'BANK', accountNumber, bankBin: '970436', bankCode: 'Vietcombank', accountHolder: 'SHOP TEST',
+      } });
+    const { row } = await purchase(first === 'BANK' ? 80772101 : 80772102, 1, item.id);
+    const bankReport = () => request(`admin/payments/transactions/bank?bot_id=${botId}`, 'POST', {
+      channelId: String(bank.id), amountVnd: '7500', reference: 'FT-' + row.id,
+      content: row.orderCode, occurredAt: new Date().toISOString(),
+    }, adminToken);
+    const id = String(Date.now()) + String(row.id);
+    const sepayReport = () => sepay(id, 7500, 'VCB ' + row.orderCode + ' CK', {
+      referenceCode: first === 'BANK' ? '-' : 'UNKNOWN',
+    });
+    const responses = first === 'BANK' ? [await bankReport(), await sepayReport()] : [await sepayReport(), await bankReport()];
+    expect(responses.map(result => result.status).sort()).toEqual([200, 201]);
+    await sepayReport();
+    const allocated = () => prisma.paymentAllocation.findMany({ where: { orderId: row.id } });
+    const jobs = () => prisma.jobOutbox.count({ where: {
+      botId, jobType: 'DELIVER_ORDER', payloadJson: { path: ['orderId'], equals: String(row.id) },
+    } });
+    expect((await allocated()).map(a => a.allocatedVnd)).toEqual([7500n]);
+    expect(await jobs()).toBe(0);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: row.id } })).status).toBe('PENDING_PAYMENT');
+    const pending = await request(`admin/payments?bot_id=${botId}&review=true&search=${row.orderCode}`, 'GET', undefined, adminToken);
+    expect(pending.body.transactions).toHaveLength(1);
+    const [held] = pending.body.transactions;
+    expect(held).toMatchObject({ matchStatus: 'REVIEW', allocations: [], amountVnd: 7500 });
+    expect(held.review.candidates[0].provider).toBe(first);
+    expect(held.rawPayloadJson).toBeUndefined();
+    const base = `admin/payments/transactions/${held.id}`;
+    expect((await request(`${base}/match?bot_id=${botId}`, 'POST', {
+      orderCode: row.orderCode, reason: 'Không bỏ qua đối soát',
+    }, adminToken)).status).toBe(409);
+    const resolve = () => request(`${base}/review?bot_id=${botId}`, 'POST', {
+      decision: first === 'BANK' ? 'INDEPENDENT' : 'DUPLICATE', reason: 'Đã đối chiếu chứng từ ngân hàng thử nghiệm',
+    }, adminToken);
+    expect((await Promise.all([resolve(), resolve()])).map(res => res.status).sort()).toEqual([201, 409]);
+    await sepayReport();
+    expect(await jobs()).toBe(first === 'BANK' ? 1 : 0);
+    expect(await allocated()).toHaveLength(first === 'BANK' ? 2 : 1);
+    expect(await prisma.auditLog.count({ where: { botId, action: 'BANK_TRANSFER_REVIEW', targetId: String(held.id) } })).toBe(1);
+    expect((await request(`${base}/match?bot_id=${botId}`, 'POST', {
+      orderCode: row.orderCode, reason: 'Không thể ghép lại',
+    }, adminToken)).status).toBe(409);
+  });
 });

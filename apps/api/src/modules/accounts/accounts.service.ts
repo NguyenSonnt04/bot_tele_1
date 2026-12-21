@@ -11,6 +11,7 @@ import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { PlanService } from '../../common/plan/plan.service';
 import { ProductsService } from '../products/products.service';
+import { conflictsWithInventory, lockCredentialHashes, supplierCredentialHash } from '../suppliers/supplier-credentials';
 import type { RestockOptionsDto } from '../products/restock-options.dto';
 
 const BULK_CHUNK_SIZE = 1000;
@@ -30,6 +31,7 @@ export class AccountsService {
     const [product] = await tx.$queryRaw<{ stockMode: string }[]>`SELECT stock_mode AS "stockMode" FROM products WHERE id = ${productId} FOR UPDATE`;
     if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
     if (product.stockMode === 'SUPPLIER_API') throw new BadRequestException('Sản phẩm API lấy hàng khi có đơn thanh toán.');
+    return product.stockMode;
   }
 
   async listForProduct(actorId: bigint, params: {
@@ -170,9 +172,13 @@ export class AccountsService {
       ? (dto.checkDuplicate ?? true)
       : false;
 
-    const hash = this.crypto.hashCredential(normalized);
     const { account, notice } = await this.prisma.$transaction(async tx => {
-      await this.assertLocalImport(tx, productId);
+      const mode = await this.assertLocalImport(tx, productId);
+      const hash = supplierCredentialHash(this.crypto, normalized);
+      if (mode !== 'INFINITE') {
+        await lockCredentialHashes(tx, [hash], true);
+        if (await conflictsWithInventory(tx, [hash], [], true)) throw new BadRequestException('Tài khoản trùng với hàng API.');
+      }
       if (effectiveCheckDuplicate && await tx.productAccount.findFirst({
         where: { productId, credentialHash: hash },
         select: { id: true },
@@ -255,19 +261,20 @@ export class AccountsService {
     let totalAdded = 0;
 
     const notice = await this.prisma.$transaction(async tx => {
-      await this.assertLocalImport(tx, productId);
-      for (let i = 0; i < parsed.uniqueLines.length; i += BULK_CHUNK_SIZE) {
-        const chunk = parsed.uniqueLines.slice(i, i + BULK_CHUNK_SIZE);
-        const hashedChunk = chunk.map((line) => ({
-          line,
-          hash: this.crypto.hashCredential(line),
-        }));
+      const mode = await this.assertLocalImport(tx, productId);
+      const hashed = parsed.uniqueLines.map(line => ({ line, hash: this.crypto.hashCredential(line) }));
+      const toInsert: { encrypted: string; hash: string; hint: string }[] = [];
+      for (let i = 0; i < hashed.length; i += BULK_CHUNK_SIZE) {
+        const hashedChunk = hashed.slice(i, i + BULK_CHUNK_SIZE);
 
         let existingHashes = new Set<string>();
-        if (checkDuplicate) {
+        if (checkDuplicate || mode !== 'INFINITE') {
           const found = await tx.productAccount.findMany({
             where: {
-              productId,
+              OR: [
+                ...(checkDuplicate ? [{ productId }] : []),
+                ...(mode !== 'INFINITE' ? [{ product: { stockMode: 'SUPPLIER_API' as const } }] : []),
+              ],
               credentialHash: { in: hashedChunk.map((x) => x.hash) },
             },
             select: { credentialHash: true },
@@ -275,27 +282,45 @@ export class AccountsService {
           existingHashes = new Set(found.map((f) => f.credentialHash));
         }
 
-        const toInsert: Prisma.ProductAccountCreateManyInput[] = [];
         for (const item of hashedChunk) {
-          if (checkDuplicate && existingHashes.has(item.hash)) {
+          if (existingHashes.has(item.hash)) {
             dbDuplicateCount++;
             continue;
           }
           toInsert.push({
-            botId: product.botId,
-            productId,
-            credentialEncrypted: this.crypto.encrypt(item.line),
-            credentialHash: item.hash,
-            searchHint: this.crypto.extractSearchHint(item.line),
-            status: AccountStatus.AVAILABLE,
+            encrypted: this.crypto.encrypt(item.line),
+            hash: item.hash,
+            hint: this.crypto.extractSearchHint(item.line),
           });
         }
 
-        if (toInsert.length > 0) {
-          const res = await tx.productAccount.createMany({
-            data: toInsert,
-          });
-          totalAdded += res.count;
+      }
+      if (toInsert.length) {
+        // One statement lets the AFTER INSERT guard acquire ordered locks only
+        // after encryption and stock counter work. Never hold all buckets for
+        // the duration of a large import, blocking unrelated supplier orders.
+        const hashes = toInsert.map(row => row.hash);
+        try {
+          totalAdded = await tx.$executeRaw`
+            INSERT INTO product_accounts (bot_id, product_id, credential_encrypted, credential_hash, search_hint, updated_at)
+            SELECT ${product.botId}, ${productId}, encrypted, hash, hint, CURRENT_TIMESTAMP
+            FROM unnest(${toInsert.map(row => row.encrypted)}::text[], ${hashes}::text[],
+              ${toInsert.map(row => row.hint)}::text[]) AS batch(encrypted, hash, hint)
+          `;
+        } catch (error) {
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.meta?.code === '23505') {
+            throw new BadRequestException('Tài khoản vừa trùng với hàng API. Hãy kiểm tra và nhập lại lô.');
+          }
+          throw error;
+        }
+        if (mode !== 'INFINITE') {
+          // Repeat the check under lock even during rollout before triggers are installed.
+          await lockCredentialHashes(tx, hashes, true);
+          for (let i = 0; i < hashes.length; i += BULK_CHUNK_SIZE) {
+            if (await conflictsWithInventory(tx, hashes.slice(i, i + BULK_CHUNK_SIZE), [], true)) {
+              throw new BadRequestException('Tài khoản trùng với hàng API.');
+            }
+          }
         }
       }
       return this.productsService.queueRestock(tx, productId, actorId, dto, totalAdded);
@@ -375,9 +400,13 @@ export class AccountsService {
       throw new BadRequestException('Nội dung tài khoản không được để trống');
     }
 
-    const hash = this.crypto.hashCredential(normalized);
     const updated = await this.prisma.$transaction(async tx => {
-      await this.assertLocalImport(tx, account.productId);
+      const mode = await this.assertLocalImport(tx, account.productId);
+      const hash = supplierCredentialHash(this.crypto, normalized);
+      if (mode !== 'INFINITE') {
+        await lockCredentialHashes(tx, [hash], true);
+        if (await conflictsWithInventory(tx, [hash], [], true)) throw new BadRequestException('Tài khoản trùng với hàng API.');
+      }
       const duplicate = await tx.productAccount.findFirst({
         where: { productId: account.productId, credentialHash: hash, id: { not: account.id } },
         select: { id: true },

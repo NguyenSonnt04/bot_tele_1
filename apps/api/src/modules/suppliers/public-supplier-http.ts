@@ -2,6 +2,12 @@ import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 
+export class SupplierHttpError extends Error {
+  constructor(readonly status: number) {
+    super('Supplier HTTP error');
+  }
+}
+
 const blocked = new BlockList();
 for (const [address, prefix] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
@@ -50,7 +56,7 @@ export async function requestPublicSupplier(url: URL, headers: Record<string, st
       res.on('error', reject);
       if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
         res.destroy();
-        reject(new Error('Supplier HTTP error'));
+        reject(new SupplierHttpError(res.statusCode ?? 0));
         return;
       }
       const chunks: Buffer[] = [];

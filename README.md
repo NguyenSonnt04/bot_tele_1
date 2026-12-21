@@ -65,11 +65,19 @@ Hệ thống gồm **Bot Telegram bán hàng tự động** và **Web Admin đa 
 
 **Bán hàng → Nguồn hàng API** dùng để kết nối shop và theo dõi số dư. Chủ bot nạp tiền trực tiếp bên shop nguồn. Trong **Sản phẩm & kho**, chọn loại **Nguồn hàng API**, gắn mã hàng và đặt giới hạn giá vốn, hạn sử dụng. Worker đặt hàng sau khi admin xác nhận thu tiền và kiểm tra hạn trước khi giao. Đơn cần đối soát có trạng thái xử lý riêng trong **Đơn hàng**.
 
-### Kết nối shop đầu tiên
+### Kết nối shop nguồn
+
+Nếu nâng cấp cơ sở dữ liệu cũ, chạy `node scripts/with-env.mjs npm --workspace @bot/api exec -- prisma db execute --schema prisma/schema.prisma --file prisma/add-supplier-format.sql`, rồi chạy `npm run db:generate` khi API đã dừng. Kết nối cũ giữ nguyên URL và API key.
+
+Với **Clonzen**, chọn **Thêm kết nối → Clonzen**, nhập tên shop và API key rồi chọn **Kiểm tra và lưu**. Trong **Sản phẩm & kho**, chọn mặt hàng theo tên và đặt hạn tối thiểu bằng 0 nếu hàng tính hạn từ lúc kích hoạt. Bot kiểm tra tồn, số dư, số lượng tối thiểu và giá theo bậc trước khi đặt. Nếu giá thực tế vượt trần, đơn sẽ chờ đối soát. Đơn đang xử lý được tra cứu lại theo cùng `request_id`. Xem [tài liệu Clonzen](https://api.clonzen.tech/api-docs).
 
 Nastele có sẵn trong **Thêm kết nối**. Chọn Nastele và nhập API key. Khi tạo sản phẩm dùng nguồn Nastele, chọn mặt hàng theo tên trong danh sách API để hệ thống lưu ID. Chỉ bật giao tự động cho hàng đã xác nhận tính hạn từ lúc kích hoạt bằng cách đặt hạn còn lại tối thiểu bằng 0. Nếu mất phản hồi lúc mua, đối soát trong lịch sử Nastele. Nếu cần đổi key, tạo kết nối mới và cập nhật sản phẩm. Nastele hỗ trợ kiểm tra giá trước khi mua. Trần giá vốn không được gửi kèm lệnh mua, nên cần đối soát nếu giá thực tế vượt trần.
 
-Để tự thêm shop tương thích, chọn **Shop khác · Nhập URL API**, nhập URL gốc HTTPS công khai và API key. Adapter dùng chung yêu cầu định dạng dưới đây và xác thực `Authorization: Bearer <key>`. Máy chủ cũng có thể khai báo sẵn địa chỉ qua `SUPPLIER_API_ENDPOINTS`.
+Với **RoboticVN**, chọn **Thêm kết nối → RoboticVN**, nhập tên và API key rồi chọn **Kiểm tra và lưu**. BotDesk dùng [API v2](https://api.roboticvn.com/api/v2/docs) và số dư VND. Trong **Sản phẩm & kho**, chọn sản phẩm rồi chọn gói giao tự động. Gói nâng cấp thủ công hoặc chỉ có giá USD không được hỗ trợ. Đặt hạn tối thiểu bằng 0 cho hàng tính hạn từ lúc kích hoạt. Bot kiểm tra báo giá và tồn trước khi đặt, lưu mã đơn nguồn rồi mới lấy hàng. Khi đã có mã đơn, **Lấy lại hàng theo mã đơn** chỉ đọc lại đơn đó. Nếu mất phản hồi trước khi nhận mã đơn, hãy kiểm tra lịch sử RoboticVN để tránh mua hai lần.
+
+Khi thêm kết nối, chọn một shop có sẵn trong danh sách. Với Clonzen, Nastele và RoboticVN, hãy tạo kết nối mới nếu cần đổi key.
+
+**API chung** yêu cầu định dạng dưới đây và xác thực `Authorization: Bearer <key>`. Máy chủ cũng có thể khai báo sẵn địa chỉ qua `SUPPLIER_API_ENDPOINTS`.
 
 | API | Yêu cầu |
 | --- | --- |

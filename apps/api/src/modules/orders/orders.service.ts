@@ -33,7 +33,8 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { accountingRoles, assertBotAccess, customerReadRoles, hasBotAccess } from '../../common/guards/bot-access';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
-import { isNastele, SupplierApi } from '../suppliers/supplier-api';
+import { requiresOrderLookup, supplierFormat, supplierHasEnoughTime, SupplierApi } from '../suppliers/supplier-api';
+import { DUPLICATE_SUPPLIER_ITEMS, safeSupplierDelivery, saveSupplierItems } from '../suppliers/supplier-credentials';
 import { DELIVER_SUPPLIER_ORDER, SUPPLIER_PURCHASE, supplierDeliveryPayload } from '../suppliers/supplier-fulfillment';
 
 type SaleSnapshot = { testOnly?: boolean; requireDeliveryAnswer?: boolean; deliveryPrompt?: string };
@@ -55,8 +56,8 @@ function checkoutPrice(product: { priceVnd: bigint; settingsJson: Prisma.JsonVal
 }
 
 const supplierDetails = {
-  status: true, requestedAt: true, upstreamOrderId: true, costVnd: true, expiresAt: true, issue: true, sku: true,
-  supplier: { select: { name: true, endpoint: true } },
+  status: true, requestedAt: true, upstreamOrderId: true, costVnd: true, expiresAt: true, issue: true, sku: true, minMinutes: true,
+  supplier: { select: { name: true, endpoint: true, apiFormat: true } },
 } satisfies Prisma.SupplierPurchaseSelect;
 
 @Injectable()
@@ -222,7 +223,7 @@ export class OrdersService {
       select: { id: true },
     });
     if (active) return [];
-    return order.status === 'PAID' && (!purchase || purchase.upstreamOrderId)
+    return order.status === 'PAID' && (!purchase || (purchase.upstreamOrderId && await safeSupplierDelivery(db, order.id, order.quantity)))
       ? ['DELIVERED', 'REFUNDED'] : ['REFUNDED'];
   }
 
@@ -361,7 +362,8 @@ export class OrdersService {
     const snapshot = order.productSnapshotJson as { stockMode?: StockMode };
     const stockMode = snapshot.stockMode ?? order.product.stockMode;
     const hasAllocatedGoods = purchase
-      ? Boolean(purchase.status !== 'QUEUED' && purchase.upstreamOrderId && soldCount === order.quantity)
+      ? Boolean(purchase.status !== 'QUEUED' && purchase.upstreamOrderId && soldCount === order.quantity &&
+          purchase.issue !== DUPLICATE_SUPPLIER_ITEMS && await safeSupplierDelivery(this.prisma, order.id, order.quantity))
       : stockMode === StockMode.ACCOUNT_POOL
         ? soldCount === order.quantity
         : stockMode === StockMode.INFINITE && Boolean(order.deliveryContent || order.product.infiniteContentEncrypted);
@@ -384,7 +386,11 @@ export class OrdersService {
       partialRefundVnd: partialVnd > 0n ? String(partialVnd) : null,
       canRetryDelivery: order.status === OrderStatus.PAID && !waitingForAnswer(order) && hasAllocatedGoods && !hasActiveDelivery,
       supplierPurchase: purchase && {
-        ...purchase, needsReconciliation: Boolean(purchase.requestedAt && !purchase.upstreamOrderId && isNastele(purchase.supplier.endpoint)),
+        ...purchase, needsReconciliation: Boolean(purchase.requestedAt && !purchase.upstreamOrderId && requiresOrderLookup(purchase.supplier)),
+        canFetchDelivery: Boolean(purchase.upstreamOrderId && !soldCount && purchase.issue !== DUPLICATE_SUPPLIER_ITEMS &&
+          supplierFormat(purchase.supplier) === 'ROBOTICVN'),
+        canReplaceItems: Boolean(canEditStatus && order.status === 'PAID' && purchase.status === 'REVIEW' &&
+          purchase.upstreamOrderId && purchase.issue === DUPLICATE_SUPPLIER_ITEMS && !hasActiveDelivery),
       },
       botUser: {
         ...order.botUser,
@@ -1152,7 +1158,8 @@ export class OrdersService {
       let payloadJson: Prisma.InputJsonObject;
 
       if (purchase) {
-        if (purchase.status === 'QUEUED' || !purchase.upstreamOrderId || soldCount !== order.quantity) {
+        if (purchase.status === 'QUEUED' || !purchase.upstreamOrderId || soldCount !== order.quantity ||
+          purchase.issue === DUPLICATE_SUPPLIER_ITEMS || !await safeSupplierDelivery(tx, order.id, order.quantity)) {
           throw new ConflictException('Đơn nguồn API chưa có đủ hàng đã cấp để gửi lại.');
         }
         await tx.supplierPurchase.updateMany({
@@ -1220,6 +1227,41 @@ export class OrdersService {
     });
   }
 
+  async replaceSupplierItems(orderId: bigint, actorId: bigint, items: string[], expiresAt: Date | null = null) {
+    return this.prisma.$transaction(async tx => {
+      const order = await this.lockOrderForPayment(tx, orderId);
+      if (!order) throw new NotFoundException('Không tìm thấy đơn hàng.');
+      await assertBotAccess(tx, actorId, order.botId, accountingRoles);
+      const purchase = order.supplierPurchase;
+      if (order.status !== 'PAID' || !order.paidAt || purchase?.status !== 'REVIEW' || !purchase.upstreamOrderId ||
+        purchase.issue !== DUPLICATE_SUPPLIER_ITEMS || waitingForAnswer(order) ||
+        !(await this.statusOptions(tx, order, 0n)).includes('REFUNDED')) {
+        throw new ConflictException('Chỉ đổi hàng cho đơn trùng đã thanh toán và không còn tác vụ đang chạy.');
+      }
+      if (!supplierHasEnoughTime(expiresAt, purchase.minMinutes)) {
+        throw new BadRequestException('Hàng đổi chưa có hạn sử dụng hợp lệ hoặc không đủ hạn.');
+      }
+      // A legacy delivery queued before the guard was deployed can already have SOLD rows.
+      const isolated = await tx.productAccount.updateMany({
+        where: { orderId, status: 'SOLD' },
+        data: { status: 'DEFECTIVE', defectReason: 'Cách ly lô API trùng trước khi đổi hàng.' },
+      });
+      if (!await saveSupplierItems(tx, this.crypto, order, items)) {
+        throw new ConflictException('Cần đúng số lượng tài khoản mới, không trùng trong lô hoặc với kho.');
+      }
+      await tx.supplierPurchase.update({ where: { orderId }, data: { status: 'ACQUIRED', issue: null, expiresAt } });
+      await tx.jobOutbox.create({ data: {
+        botId: order.botId, jobType: DELIVER_SUPPLIER_ORDER, payloadJson: supplierDeliveryPayload(order),
+      } });
+      await tx.auditLog.create({ data: {
+        actorId, botId: order.botId, action: 'SUPPLIER_REPLACE_DUPLICATES', targetType: 'orders', targetId: String(orderId),
+        metadataRedacted: { quantity: items.length, isolated: isolated.count, previousExpiry: purchase.expiresAt?.toISOString() ?? null,
+          expiresAt: expiresAt?.toISOString() ?? null },
+      } });
+      return { queued: true };
+    });
+  }
+
   async retrySupplierOrder(orderId: bigint, actorId: bigint) {
     return this.prisma.$transaction(async tx => {
       const locked = await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
@@ -1235,11 +1277,14 @@ export class OrdersService {
       await assertBotAccess(tx, actorId, order.botId, accountingRoles);
       const purchase = order.supplierPurchase;
       if (order.status !== 'PAID' || purchase?.status !== 'REVIEW') throw new ConflictException('Đơn này chưa thể thử lại.');
+      if (purchase.issue === DUPLICATE_SUPPLIER_ITEMS || (order._count.accounts &&
+        !await safeSupplierDelivery(tx, order.id, order.quantity))) throw new ConflictException(DUPLICATE_SUPPLIER_ITEMS);
       const canDeliver = Boolean(purchase.upstreamOrderId && order._count.accounts === order.quantity);
-      if (purchase.requestedAt && !purchase.upstreamOrderId && isNastele(purchase.supplier.endpoint)) {
-        throw new ConflictException('Kiểm tra lịch sử đơn Nastele trước khi xử lý. Lệnh mua này không thể gửi lại.');
+      if (purchase.requestedAt && !purchase.upstreamOrderId && requiresOrderLookup(purchase.supplier)) {
+        throw new ConflictException('Kiểm tra lịch sử đơn tại shop nguồn trước khi xử lý. Lệnh mua này không thể gửi lại.');
       }
-      if (purchase.upstreamOrderId && !canDeliver) throw new ConflictException('Đối soát với shop nguồn theo mã đơn trước khi xử lý.');
+      const canFetchDelivery = !order._count.accounts && supplierFormat(purchase.supplier) === 'ROBOTICVN';
+      if (purchase.upstreamOrderId && !canDeliver && !canFetchDelivery) throw new ConflictException('Đối soát với shop nguồn theo mã đơn trước khi xử lý.');
       const activeJob = await tx.jobOutbox.findFirst({
         where: {
           botId: order.botId,

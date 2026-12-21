@@ -1,5 +1,6 @@
 import { config as loadEnv } from 'dotenv';
 import { resolve } from 'path';
+import { readFileSync } from 'node:fs';
 import { PrismaClient } from '@prisma/client';
 
 loadEnv({ path: resolve(__dirname, '../../../.env') });
@@ -72,6 +73,8 @@ const STATEMENTS = [
 ];
 
 async function main() {
+  const guard = readFileSync(resolve(__dirname, 'guard-supplier-credentials.sql'), 'utf8');
+  await prisma.$transaction(guard.split('-- statement-breakpoint').map(sql => prisma.$executeRawUnsafe(sql)));
   for (const sql of STATEMENTS) {
     await prisma.$executeRawUnsafe(sql);
   }

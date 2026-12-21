@@ -1,4 +1,5 @@
 import { customerOrders } from '../orders/sales-filter';
+import { conflictsWithInventory } from '../suppliers/supplier-credentials';
 import { iconLookup, premiumIcons } from './premium-icons';
 import { orderListPage } from './order-list';
 import { quickMenu } from './quick-menu';
@@ -1662,6 +1663,9 @@ export function createShopBot(
         const encrypted = order.deliveryContent?.encrypted ?? order.product.infiniteContentEncrypted;
         const content = encrypted ? deps.crypto.decrypt(encrypted) : '(Trống)';
         lines.push('', `» <b>Nội dung:</b>\n<pre><code class="language-chép">${escapeHtml(content)}</code></pre>`);
+      } else if (await conflictsWithInventory(deps.prisma, order.accounts.map(a => a.credentialHash),
+        order.accounts.map(a => a.id), !purchase)) {
+        lines.push('', 'Shop cần kiểm tra tài khoản. Vui lòng liên hệ hỗ trợ trước khi sử dụng.');
       } else {
         const credentials = order.accounts.length <= 10
           ? escapeHtml(order.accounts.map(a => deps.crypto.decrypt(a.credentialEncrypted)).join('\n')) : null;
@@ -1824,6 +1828,8 @@ export function createShopBot(
         status: OrderStatus.DELIVERED,
       },
       include: {
+        supplierPurchase: { select: { status: true } },
+        product: { select: { stockMode: true } },
         accounts: {
           where: {
             status: { in: [AccountStatus.SOLD, AccountStatus.WARRANTY_REPLACED] },
@@ -1834,6 +1840,12 @@ export function createShopBot(
     });
     if (!order) return;
 
+    const mode = (order.productSnapshotJson as { stockMode?: string }).stockMode ?? order.product.stockMode;
+    if (mode === 'INFINITE' || !order.accounts.length) return acknowledgeCallback(ctx);
+    if (await conflictsWithInventory(deps.prisma, order.accounts.map(a => a.credentialHash),
+      order.accounts.map(a => a.id), !order.supplierPurchase && mode !== 'SUPPLIER_API')) {
+      return acknowledgeCallback(ctx, { text: 'Shop cần kiểm tra tài khoản. Vui lòng liên hệ hỗ trợ.', show_alert: true });
+    }
     const text = order.accounts
       .map((a) => deps.crypto.decrypt(a.credentialEncrypted))
       .join('\n');

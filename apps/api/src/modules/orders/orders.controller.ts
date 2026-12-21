@@ -8,7 +8,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { IsEnum, IsIn, IsInt, IsOptional, IsString, Matches, Min } from 'class-validator';
+import { ArrayNotEmpty, IsArray, IsEnum, IsIn, IsInt, IsISO8601, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
 import { OrderStatus } from '@prisma/client';
 import { AdminOrderStatus } from '@bot/shared';
 import { editableStatuses, visibleStatuses } from './admin-status';
@@ -33,6 +33,14 @@ class CreateTestOrderDto {
   @IsOptional()
   @IsString()
   idempotencyKey?: string;
+}
+
+class ReplaceSupplierItemsDto {
+  @IsArray() @ArrayNotEmpty() @IsString({ each: true }) @MaxLength(8000, { each: true })
+  items: string[];
+
+  @IsOptional() @IsISO8601({ strict: true })
+  expiresAt?: string;
 }
 
 class RecordStatusDto {
@@ -145,6 +153,11 @@ export class OrdersController {
   @Post(':id/cancel')
   cancel(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
     return this.ordersService.cancelOrder(BigInt(id), admin.id);
+  }
+
+  @Post(':id/replace-supplier-items')
+  replaceSupplierItems(@Param('id') id: string, @Body() dto: ReplaceSupplierItemsDto, @CurrentAdmin() admin: { id: bigint }) {
+    return this.ordersService.replaceSupplierItems(BigInt(id), admin.id, dto.items, dto.expiresAt ? new Date(dto.expiresAt) : null);
   }
 
   @Post(':id/retry-supplier')

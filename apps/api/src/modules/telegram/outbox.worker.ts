@@ -18,6 +18,7 @@ import { dueProductNoticeIds } from './product-notice-queue';
 import { queueShopNotice } from './shop-notices';
 import { ORDER_PAYMENT_UI, withIcon } from './payment-message';
 import { supplierHasEnoughTime } from '../suppliers/supplier-api';
+import { conflictsWithInventory, DUPLICATE_SUPPLIER_ITEMS } from '../suppliers/supplier-credentials';
 import { DELIVER_SUPPLIER_ORDER, SUPPLIER_PURCHASE } from '../suppliers/supplier-fulfillment';
 
 class DeliveryError extends Error {}
@@ -416,6 +417,7 @@ export class OutboxWorker {
     // Older local orders were marked delivered when the job was enqueued.
     const legacyDelivery = !supplierDelivery && order.status === 'DELIVERED';
     if (order.status !== 'PAID' && !legacyDelivery) return;
+    if (order.supplierPurchase && !supplierDelivery) throw new DeliveryError('Đơn nguồn cần tác vụ giao hàng API.');
     if (supplierDelivery) {
       const purchase = order.supplierPurchase;
       if (order.status !== 'PAID' || purchase?.status !== 'ACQUIRED' || order.accounts.length !== order.quantity) {
@@ -446,6 +448,10 @@ export class OutboxWorker {
       : 'Bao đăng nhập lần đầu';
 
     const infinite = !reward && !supplierDelivery && (snap.stockMode ?? order.product.stockMode) === StockMode.INFINITE;
+    // Also protect previously queued deliveries and legacy data predating the database guard.
+    if (!infinite && order.accounts.length && await conflictsWithInventory(
+      this.prisma, order.accounts.map(a => a.credentialHash), order.accounts.map(a => a.id), !supplierDelivery,
+    )) throw new DeliveryError(DUPLICATE_SUPPLIER_ITEMS);
     let creds: string[] = [];
     if (infinite) {
       const encrypted = order.deliveryContent?.encrypted ?? order.product.infiniteContentEncrypted;
@@ -681,9 +687,12 @@ export class OutboxWorker {
           tickets: { some: { id: BigInt(String(payload.ticketId)), botId, botUserId } },
         },
       },
-      select: { credentialEncrypted: true },
+      select: { id: true, credentialHash: true, credentialEncrypted: true, product: { select: { stockMode: true } } },
     });
     if (!acc) throw new DeliveryError('Tài khoản đổi không còn khớp với đơn hàng đã giao.');
+    if (await conflictsWithInventory(this.prisma, [acc.credentialHash], [acc.id], acc.product.stockMode !== 'SUPPLIER_API')) {
+      throw new DeliveryError(DUPLICATE_SUPPLIER_ITEMS);
+    }
     const plain = this.crypto.decrypt(acc.credentialEncrypted);
     const orderCode = String(payload.orderCode);
     if (plain.length > 3800) {

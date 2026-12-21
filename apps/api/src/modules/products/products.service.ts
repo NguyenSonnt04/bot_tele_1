@@ -15,7 +15,8 @@ import { AuditService } from '../../common/audit/audit.service';
 import { PlanService } from '../../common/plan/plan.service';
 
 import { BotUiConfig, ProductSettings, readProductSettings, validateProductSettings } from '@bot/shared';
-import { isNastele, nasteleProductId } from '../suppliers/supplier-api';
+import { supplierFormat, nasteleProductId } from '../suppliers/supplier-api';
+import { roboticSku } from '../suppliers/roboticvn';
 
 type SupplierMapping = {
   supplierId?: number | null;
@@ -126,11 +127,13 @@ export class ProductsService {
     if (!input.id || !input.sku || !input.maxCost || input.maxCost > priceVnd || maxQuantity > 100) {
       throw new BadRequestException('Chọn shop và mã hàng, đặt giá vốn tối đa không vượt giá bán và số lượng tối đa không quá 100.');
     }
-    const supplier = await this.prisma.supplierConnection.findFirst({ where: { id: input.id, botId }, select: { id: true, endpoint: true } });
+    const supplier = await this.prisma.supplierConnection.findFirst({ where: { id: input.id, botId }, select: { id: true, endpoint: true, apiFormat: true } });
     if (!supplier) throw new BadRequestException('Shop nguồn không thuộc bot này.');
-    if (isNastele(supplier.endpoint)) {
-      nasteleProductId(input.sku);
-      if (input.minMinutes !== 0) throw new BadRequestException('Chỉ gắn mã Nastele tính hạn từ lúc kích hoạt. Hãy đặt hạn tối thiểu bằng 0.');
+    const format = supplierFormat(supplier);
+    if (format === 'NASTELE') nasteleProductId(input.sku);
+    if (format === 'ROBOTICVN') roboticSku(input.sku);
+    if (format !== 'GENERIC' && input.minMinutes !== 0) {
+      throw new BadRequestException('Chỉ gắn mã hàng tính hạn từ lúc kích hoạt. Hãy đặt hạn tối thiểu bằng 0.');
     }
     return { supplierId: supplier.id, supplierSku: input.sku, supplierMinMinutes: input.minMinutes ?? 0, supplierMaxCostVnd: input.maxCost };
   }

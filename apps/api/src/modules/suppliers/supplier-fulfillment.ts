@@ -4,7 +4,8 @@ import { Prisma } from '@prisma/client';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { queueShopNotice } from '../telegram/shop-notices';
-import { isNastele, SupplierApi } from './supplier-api';
+import { requiresOrderLookup, supplierFormat, SupplierApi } from './supplier-api';
+import { DUPLICATE_SUPPLIER_ITEMS, saveSupplierItems } from './supplier-credentials';
 
 export const SUPPLIER_PURCHASE = 'SUPPLIER_PURCHASE';
 export const DELIVER_SUPPLIER_ORDER = 'DELIVER_SUPPLIER_ORDER';
@@ -61,10 +62,13 @@ export class SupplierFulfillment {
       return;
     }
 
-    const nastele = isNastele(purchase.supplier.endpoint);
+    const robotic = supplierFormat(purchase.supplier) === 'ROBOTICVN';
+    const noReplay = requiresOrderLookup(purchase.supplier);
+    let upstreamOrderId = purchase.upstreamOrderId;
     let requested = Boolean(purchase.requestedAt);
+    let receipt: Awaited<ReturnType<SupplierApi['buy']>> | undefined;
     try {
-      if (nastele && requested) throw new ConflictException('Đơn Nastele đang chờ đối soát.');
+      if (noReplay && requested && !(robotic && upstreamOrderId)) throw new ConflictException('Đơn nguồn đang chờ đối soát.');
       if (!purchase.supplier.isActive) throw new ConflictException('Shop nguồn đang tạm ngừng bán.');
       if (!purchase.requestedAt) {
         const available = await this.api.availability(purchase.supplier, purchase, order.quantity);
@@ -74,34 +78,58 @@ export class SupplierFulfillment {
             where: ownsJob, data: { nextRunAt: new Date(Date.now() + 60_000) },
           });
           if (!owned.count) return false;
-          await tx.supplierPurchase.update({ where: { orderId }, data: { requestedAt: new Date() } });
+          const claimed = await tx.supplierPurchase.updateMany({
+            where: { orderId, status: 'QUEUED', requestedAt: null }, data: { requestedAt: new Date() },
+          });
+          if (!claimed.count) {
+            await tx.jobOutbox.updateMany({ where: ownsJob, data: { status: 'DONE' } });
+            return false;
+          }
           return true;
         });
         if (!marked) return;
         requested = true;
       }
-      const result = await this.api.buy(purchase.supplier, { ...purchase, quantity: order.quantity, orderCode: order.orderCode });
+      if (robotic && !upstreamOrderId) {
+        const id = await this.api.robotic(purchase.supplier).placeOrder(purchase.sku, order.quantity);
+        // Never repeat a wallet debit. Persist the ID before the first delivery lookup.
+        const saved = await this.db.supplierPurchase.updateMany({
+          where: { orderId, status: 'QUEUED', upstreamOrderId: null }, data: { upstreamOrderId: id },
+        });
+        if (!saved.count) throw new ConflictException('Cần đối soát mã đơn RoboticVN.');
+        upstreamOrderId = id;
+      }
+      const result = await this.api.buy(purchase.supplier, {
+        ...purchase, upstreamOrderId, quantity: order.quantity, orderCode: order.orderCode,
+      }, Boolean(purchase.requestedAt));
+      receipt = result;
       await this.db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
         const owned = await tx.jobOutbox.updateMany({
-          where: ownsJob, data: { status: 'DONE', lastError: result.issue },
+          where: ownsJob, data: { status: 'DONE' },
         });
         if (!owned.count) return;
+        const current = await tx.supplierPurchase.findUnique({ where: { orderId }, select: { status: true } });
+        if (current?.status !== 'QUEUED') return;
+        let issue = result.issue;
+        if (result.canSaveItems && (await tx.productAccount.count({ where: { orderId } }) ||
+          !await saveSupplierItems(tx, this.crypto, order, result.items))) {
+          issue = DUPLICATE_SUPPLIER_ITEMS;
+        }
         await tx.supplierPurchase.update({
           where: { orderId },
           data: {
-            status: result.issue ? 'REVIEW' : 'ACQUIRED', upstreamOrderId: result.upstreamOrderId,
-            costVnd: result.costVnd, expiresAt: result.expiresAt, issue: result.issue,
+            status: issue ? 'REVIEW' : 'ACQUIRED', upstreamOrderId: result.upstreamOrderId,
+            costVnd: result.costVnd, expiresAt: result.expiresAt, issue,
           },
         });
-        if (result.canSaveItems && result.items.length > 0 && await tx.productAccount.count({ where: { orderId } }) === 0) {
-          await tx.productAccount.createMany({ data: result.items.map(credential => ({
-            botId: order.botId, productId: order.productId, orderId, status: 'SOLD', soldAt: new Date(),
-            credentialEncrypted: this.crypto.encrypt(credential),
-            credentialHash: this.crypto.hashCredential(credential), searchHint: 'Hàng API',
-          })) });
-        }
-        if (result.issue) {
-          await queueShopNotice(tx, order.botId, 'orders', 'Đơn API ' + order.orderCode + ' cần kiểm tra. ' + result.issue);
+        await tx.jobOutbox.update({ where: { id: job.id }, data: { lastError: issue } });
+        if (issue) {
+          if (issue === DUPLICATE_SUPPLIER_ITEMS) await tx.auditLog.create({ data: {
+            botId: order.botId, targetType: 'orders', targetId: String(orderId), action: 'SUPPLIER_DUPLICATE_REVIEW',
+            metadataRedacted: { quantity: order.quantity, costVnd: String(result.costVnd) },
+          } });
+          await queueShopNotice(tx, order.botId, 'orders', 'Đơn API ' + order.orderCode + ' cần kiểm tra. ' + issue);
           return;
         }
         await tx.jobOutbox.create({ data: {
@@ -109,11 +137,12 @@ export class SupplierFulfillment {
         } });
       });
     } catch (err) {
-      const needsReconciliation = nastele && requested;
-      const issue = needsReconciliation
-        ? 'Chưa xác định được kết quả lệnh mua. Kiểm tra lịch sử Nastele trước khi xử lý tiếp.'
+      const needsReconciliation = noReplay && requested && !upstreamOrderId;
+      const issue = receipt ? 'Đã nhận mã đơn nguồn nhưng chưa lưu được hàng. Đối soát trước khi xử lý.'
+        : needsReconciliation
+        ? 'Chưa xác định được kết quả lệnh mua. Kiểm tra lịch sử shop nguồn trước khi xử lý tiếp.'
         : err instanceof ConflictException ? err.message : 'Lỗi xử lý dữ liệu đơn hàng API.';
-      const terminal = needsReconciliation || attempts >= 3;
+      const terminal = !!receipt || needsReconciliation || attempts >= 3;
       // Only shorten retries before any purchase request has been made.
       const retryMs = requested ? 15_000 : 3_000;
       await this.db.$transaction(async tx => {
@@ -122,7 +151,13 @@ export class SupplierFulfillment {
           data: { status: terminal ? 'FAILED' : 'PENDING', lastError: issue, nextRunAt: new Date(Date.now() + attempts * retryMs) },
         });
         if (!owned.count) return;
-        await tx.supplierPurchase.update({ where: { orderId }, data: { issue, ...(terminal ? { status: 'REVIEW' } : {}) } });
+        const updated = await tx.supplierPurchase.updateMany({
+          where: { orderId, status: 'QUEUED' },
+          data: { issue, ...(terminal ? { status: 'REVIEW' } : {}), ...(receipt ? {
+            upstreamOrderId: receipt.upstreamOrderId, costVnd: receipt.costVnd, expiresAt: receipt.expiresAt,
+          } : {}) },
+        });
+        if (!updated.count) return;
         if (terminal) await queueShopNotice(tx, order.botId, 'orders', 'Đơn API ' + order.orderCode + ' cần kiểm tra. ' + issue);
       });
     }

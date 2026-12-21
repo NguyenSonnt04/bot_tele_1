@@ -1,0 +1,9 @@
+DO $$ BEGIN
+  CREATE TYPE "SupplierApiFormat" AS ENUM ('GENERIC', 'NASTELE', 'CLONZEN');
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+ALTER TYPE "SupplierApiFormat" ADD VALUE IF NOT EXISTS 'ROBOTICVN';
+
+ALTER TABLE supplier_connections
+  ADD COLUMN IF NOT EXISTS api_format "SupplierApiFormat" NOT NULL DEFAULT 'GENERIC';

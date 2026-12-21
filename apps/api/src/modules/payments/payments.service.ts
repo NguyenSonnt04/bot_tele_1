@@ -2,7 +2,7 @@ import {
   BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnauthorizedException,
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { PaymentProvider, Prisma, TransactionMatchStatus } from '@prisma/client';
+import { PaymentProvider, PaymentTransaction, Prisma, TransactionMatchStatus } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { formatVnd } from '@bot/shared';
@@ -13,7 +13,11 @@ import { OrdersService } from '../orders/orders.service';
 import { queueShopNotice } from '../telegram/shop-notices';
 import { queuePaymentMessageCleanup } from '../telegram/payment-message';
 import { normalizeBankRef, transactionBankRefs } from './bank-reference';
-import { lockBankAccount, pendingTopupKey, relatedBankTransfers } from './bank-reconciliation';
+import { historyStart, pruneHistoryBatch } from './payment-history';
+import {
+  bankReview, BankReview, evidenceKey, lockBankAccount, pendingTopupKey, relatedBankTransfers,
+  reportsKey, reviewKey, storedRefs, suspectTransfers, transferCodes,
+} from './bank-reconciliation';
 import { findMomoTarget } from './momo-amount';
 import { validateRoutes } from './binance-routes';
 import { binanceCredentials, checkBinancePermissions, BinanceCredentials } from './binance-history';
@@ -39,6 +43,7 @@ type TransferData = {
   hasBankTime?: boolean;
   direction: 'IN' | 'OUT'; rawPayloadJson: Prisma.InputJsonObject;
 };
+type BankChannel = { id: bigint; botId: bigint; provider: PaymentProvider; bankBin: string; accountNumber: string };
 
 const dayMs = 24 * 60 * 60 * 1000;
 
@@ -216,24 +221,74 @@ export class PaymentsService {
     });
   }
 
-  async list(botId: bigint, actorId: bigint, before?: bigint, provider: DomesticProvider = 'SEPAY') {
+  async list(botId: bigint, actorId: bigint, before?: bigint, provider?: DomesticProvider, channelsOnly = false,
+    channelId?: bigint, filters: { direction?: 'IN' | 'OUT'; search?: string; limit?: number; review?: boolean } = {}) {
     await assertBotAccess(this.prisma, actorId, botId, accountingRoles);
-    const [channels, rows] = await Promise.all([
+    const limit = Math.min(filters.limit ?? 10, 10);
+    const selectedProvider = provider ?? (filters.review ? { in: [...domesticProviders] } : 'SEPAY');
+    const where: Prisma.PaymentTransactionWhereInput = {
+      botId, provider: selectedProvider, channelId, direction: filters.direction,
+      ...(filters.review ? { rawPayloadJson: { path: [reviewKey, 'state'], equals: 'PENDING' } }
+        : { occurredAt: { gte: historyStart() } }),
+    };
+    if (filters.search) {
+      const contains = filters.search.replace(/[\\%_]/g, '\\$&');
+      const text = { contains, mode: 'insensitive' as const };
+      where.OR = [
+        { transferContent: text }, { providerTxId: text }, { allocations: { some: { order: { orderCode: text } } } },
+      ];
+    }
+    const [channels, rows, total] = await Promise.all([
       this.prisma.paymentChannel.findMany({
-        where: { botId, provider }, select: channelSelect, orderBy: { id: 'desc' },
+        where: { botId, provider: selectedProvider, id: channelId }, select: channelSelect, orderBy: { id: 'desc' },
       }),
-      this.prisma.paymentTransaction.findMany({
-        where: { botId, provider, ...(before ? { id: { lt: before } } : {}) },
-        orderBy: { id: 'desc' }, take: 51,
+      channelsOnly ? [] : this.prisma.paymentTransaction.findMany({
+        where: { ...where, ...(before ? { id: { lt: before } } : {}) },
+        orderBy: { id: 'desc' }, take: limit + 1,
         select: {
           id: true, providerTxId: true, direction: true, amountVnd: true, transferContent: true,
-          occurredAt: true, matchStatus: true,
+          occurredAt: true, matchStatus: true, provider: true, channelId: true, rawPayloadJson: true,
           walletDeposit: { select: { user: { select: { telegramUserId: true } } } },
           allocations: { select: { allocatedVnd: true, order: { select: { id: true, orderCode: true } } } },
         },
       }),
+      !channelsOnly && (channelId || filters.review) ? this.prisma.paymentTransaction.count({ where }) : undefined,
     ]);
-    return { channels, transactions: rows.slice(0, 50), next: rows.length > 50 ? rows[49].id : null };
+    if (channelId !== undefined && !channels.length) throw new NotFoundException('Không tìm thấy tài khoản nhận tiền.');
+    const page = rows.slice(0, limit);
+    const ids = page.flatMap(row => bankReview(row.rawPayloadJson)?.candidateIds ?? []);
+    const candidates = ids.length ? await this.prisma.paymentTransaction.findMany({
+      where: { botId, id: { in: ids.map(BigInt) } },
+      select: { id: true, provider: true, providerTxId: true, amountVnd: true, occurredAt: true,
+        transferContent: true, matchStatus: true, rawPayloadJson: true },
+    }) : [];
+    const transactions = page.map(({ rawPayloadJson, ...row }) => {
+      const review = bankReview(rawPayloadJson);
+      const references = storedRefs({ ...row, rawPayloadJson });
+      if (review?.state !== 'PENDING') return { ...row, references };
+      return { ...row, references, matchStatus: 'REVIEW', review: {
+        candidateIds: review.candidateIds, reason: review.reason,
+        candidates: candidates.filter(candidate => review.candidateIds.includes(String(candidate.id)))
+          .map(({ rawPayloadJson, ...candidate }) => ({
+            ...candidate, references: storedRefs({ ...candidate, rawPayloadJson }),
+            matchStatus: bankReview(rawPayloadJson)?.state === 'PENDING' ? 'REVIEW' : candidate.matchStatus,
+          })),
+      } };
+    });
+    return { channels, transactions, next: rows.length > limit ? rows[limit - 1].id : null, total };
+  }
+
+  @Cron('0 0 0 * * *', { timeZone: 'Asia/Ho_Chi_Minh', waitForCompletion: true })
+  async pruneBankHistory() {
+    const cutoff = historyStart();
+    let after = 0n;
+    for (;;) {
+      const last = await this.prisma.$transaction(tx => pruneHistoryBatch(tx, cutoff, after), {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+      });
+      if (last === null) return;
+      after = last;
+    }
   }
 
   async createChannel(botId: bigint, actorId: bigint, input: ChannelInput) {
@@ -303,6 +358,65 @@ export class PaymentsService {
 
   private nextIdleSync = 0;
 
+  private async fetchAcbHistory(token: string) {
+    const response = await fetch('https://thueapibank.vn/historyapiacbv2/' + token, {
+      headers: { Accept: 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (response.status === 429) this.acbRetryAt = Date.now() + 120_000;
+    if (!response.ok) return { error: response.status } as const;
+    const payload = await response.json();
+    if (payload?.status !== 'success' || !Array.isArray(payload.transactions)) return { error: 'invalid' } as const;
+    return { transactions: payload.transactions } as const;
+  }
+
+  async checkConnection(botId: bigint, channelId: bigint, actorId: bigint) {
+    await assertBotAccess(this.prisma, actorId, botId, accountingRoles);
+    const channel = await this.prisma.paymentChannel.findFirst({
+      where: { id: channelId, botId, provider: { in: ['THUEAPIBANK', 'SEPAY', 'PAY2S'] } },
+      select: { provider: true, bankBin: true, webhookSecretEncrypted: true },
+    });
+    if (!channel) throw new NotFoundException('Không tìm thấy tài khoản kết nối tự động.');
+    const polling = thueApiBankAcbPolling();
+    if (channel.provider === 'THUEAPIBANK' && channel.bankBin === acbBankBin && polling?.id === channelId) {
+      const limited = { status: 'error', message: 'ThueApiBank đang giới hạn yêu cầu. Vui lòng thử lại sau 2 phút.' };
+      if (Date.now() < this.acbRetryAt) return limited;
+      try {
+        // Probe the read endpoint only. Never import transfers or send alerts from a check.
+        const result = await this.fetchAcbHistory(polling.token);
+        if (result.error === 429) return limited;
+        if (result.error) return {
+          status: 'error', message: result.error === 'invalid'
+            ? 'ThueApiBank không trả về lịch sử giao dịch hợp lệ. Kiểm tra token ACB.'
+            : `ThueApiBank trả về HTTP ${result.error}. Kiểm tra token ACB và trạng thái dịch vụ.`,
+        };
+        return { status: 'connected', message: 'Kết nối thành công. Đã đọc được lịch sử ACB từ ThueApiBank.' };
+      } catch {
+        // A network error can include the token in the URL.
+        return { status: 'error', message: 'Không đọc được phản hồi từ ThueApiBank. Vui lòng thử lại.' };
+      }
+    }
+
+    let secret: string | undefined;
+    try {
+      secret = channel.webhookSecretEncrypted ? this.crypto.decrypt(channel.webhookSecretEncrypted)
+        : channel.provider === 'THUEAPIBANK' ? thueApiBankEnvSecret(channelId) : undefined;
+    } catch {
+      return { status: 'error', message: 'Không đọc được khóa webhook. Hãy cập nhật khóa rồi thử lại.' };
+    }
+    if (!secret || !/^\S{16,500}$/.test(secret)) {
+      return { status: 'error', message: 'Chưa có khóa webhook hợp lệ. Hãy cập nhật khóa để nhận giao dịch.' };
+    }
+    const latest = await this.prisma.paymentTransaction.findFirst({
+      where: { botId, channelId, provider: channel.provider }, orderBy: { createdAt: 'desc' }, select: { createdAt: true },
+    });
+    return {
+      status: 'webhook', lastReceivedAt: latest?.createdAt ?? null,
+      message: 'Đã cấu hình khóa webhook. Cần gửi webhook thử từ nhà cung cấp để xác nhận kết nối hiện tại.',
+    };
+  }
+
   @Cron('*/5 * * * * *', { waitForCompletion: true })
   async syncAcbOnSchedule() {
     const config = thueApiBankAcbPolling();
@@ -332,22 +446,16 @@ export class PaymentsService {
         where: { id: config.id, provider: 'THUEAPIBANK', bankBin: acbBankBin },
       });
       if (!channel) return;
-      const response = await fetch('https://thueapibank.vn/historyapiacbv2/' + config.token, {
-        headers: { Accept: 'application/json' },
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok) {
-        if (response.status === 429) this.acbRetryAt = Date.now() + 120_000;
-        this.logger.warn(`ThueApiBank ACB trả HTTP ${response.status}.`);
+      const result = await this.fetchAcbHistory(config.token);
+      if (typeof result.error === 'number') {
+        this.logger.warn(`ThueApiBank ACB trả HTTP ${result.error}.`);
         await this.alertAcbSyncIssue(
           channel.botId,
-          `Đồng bộ ThueApiBank ACB lỗi HTTP ${response.status}. Kiểm tra token API hoặc trạng thái ThueApiBank.`,
+          `Đồng bộ ThueApiBank ACB lỗi HTTP ${result.error}. Kiểm tra token API hoặc trạng thái ThueApiBank.`,
         );
         return;
       }
-      const payload = await response.json();
-      if (payload?.status !== 'success' || !Array.isArray(payload.transactions)) {
+      if (result.error === 'invalid') {
         this.logger.warn('ThueApiBank ACB không trả danh sách giao dịch hợp lệ.');
         await this.alertAcbSyncIssue(
           channel.botId,
@@ -357,11 +465,13 @@ export class PaymentsService {
       }
 
       const transfers: TransferData[] = [];
+      const cutoff = historyStart();
       let invalidCount = 0;
-      for (const row of payload.transactions) {
-        if (row?.type !== 'IN') continue;
+      for (const row of result.transactions) {
+        if (row?.type !== 'IN' && row?.type !== 'OUT') continue;
         try {
           const transfer = readThueTransfer(row, channel.bankBin + ':' + channel.accountNumber.toUpperCase(), true);
+          if (transfer.occurredAt < cutoff) continue;
           const start = transfer.occurredAt.getTime();
           const end = start + (transfer.dayOnly ? dayMs - 1 : 999);
           if (end >= channel.createdAt.getTime() && start <= Date.now() + (transfer.dayOnly ? 0 : 60_000)) {
@@ -384,22 +494,28 @@ export class PaymentsService {
         return;
       }
       transfers.sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
-      const keys = [...new Set(transfers.map(t => t.providerTxId.toUpperCase()))];
       const recorded = await this.prisma.$queryRaw<{ key: string }[]>`
         SELECT UPPER(provider_tx_id) AS key
         FROM payment_transactions
-        WHERE provider::text IN ('THUEAPIBANK', 'BANK')
-          AND direction::text = 'IN'
-          AND NOT (provider::text = 'BANK' AND match_status = 'UNMATCHED'
-            AND raw_payload_json @> ${JSON.stringify({ [pendingTopupKey]: true })}::jsonb)
-          AND UPPER(provider_tx_id) IN (${Prisma.join(keys)})
+        WHERE provider::text = 'THUEAPIBANK'
+          AND (UPPER(provider_tx_id), direction::text, amount_vnd) IN (
+            ${Prisma.join(transfers.map(t => Prisma.sql`(${t.providerTxId.toUpperCase()}, ${t.direction}, ${t.amountVnd})`))}
+          )
+        GROUP BY provider_tx_id, direction, amount_vnd
+        HAVING NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${JSON.stringify(transfers.map(t =>
+            [t.providerTxId.toUpperCase(), t.direction, String(t.amountVnd)]))}::jsonb) AS entry
+          WHERE entry->>0 = UPPER(provider_tx_id) AND (entry->>1 <> direction::text OR entry->>2 <> amount_vnd::text)
+        )
       `;
       const existingIds = new Set(recorded.map(t => t.key));
+      const seen = new Set<string>();
       const pendingTransfers: TransferData[] = [];
       for (const transfer of transfers) {
         const key = transfer.providerTxId.toUpperCase();
-        if (!existingIds.has(key)) {
-          existingIds.add(key);
+        const identity = key + ':' + transfer.direction + ':' + transfer.amountVnd;
+        if (!existingIds.has(key) && !seen.has(identity)) {
+          seen.add(identity);
           pendingTransfers.push(transfer);
         }
       }
@@ -503,6 +619,7 @@ export class PaymentsService {
           }
           transfer = { ...parsed, rawPayloadJson: data as Prisma.InputJsonObject };
         }
+        if (transfer.occurredAt < historyStart()) continue;
         await this.prisma.$transaction(async tx => {
           const [locked] = await tx.$queryRaw<{ id: bigint }[]>`
             SELECT id FROM payment_channels WHERE id = ${channel.id} AND provider::text = ${provider} FOR SHARE
@@ -526,6 +643,7 @@ export class PaymentsService {
       await tx.$queryRaw`SELECT id FROM payment_channels WHERE id = ${channelId} AND bot_id = ${botId} AND provider::text = 'BANK' FOR SHARE`;
       const channel = await tx.paymentChannel.findFirst({ where: { id: channelId, botId, provider: 'BANK' } });
       if (!channel) throw new NotFoundException('Không tìm thấy tài khoản ngân hàng.');
+      if (occurredAt < historyStart()) throw new BadRequestException('Chỉ ghi nhận giao dịch trong 15 ngày gần nhất.');
       if (!normalizeBankRef(reference, 3)) throw new BadRequestException('Mã tham chiếu ngân hàng không hợp lệ.');
       const saved = await this.recordTransfer(tx, channel, {
         providerTxId: `${channel.bankBin}:${channel.accountNumber.toUpperCase()}:${reference.toUpperCase()}`, amountVnd, content, occurredAt,
@@ -543,18 +661,22 @@ export class PaymentsService {
     return this.prisma.$transaction(async tx => {
       await assertBotAccess(tx, actorId, botId, accountingRoles);
       await tx.$queryRaw`SELECT id FROM bots WHERE id = ${botId} FOR NO KEY UPDATE`;
-      const [channel] = await tx.$queryRaw<{ active: boolean }[]>`
-        SELECT is_active AS active FROM payment_channels
-        WHERE id = ${channelId} AND bot_id = ${botId} AND provider::text = 'BANK' FOR UPDATE
+      const [channel] = await tx.$queryRaw<{ active: boolean; provider: DomesticProvider }[]>`
+        SELECT is_active AS active, provider::text AS provider FROM payment_channels
+        WHERE id = ${channelId} AND bot_id = ${botId}
+          AND provider::text IN (${Prisma.join([...domesticProviders])}) FOR UPDATE
       `;
       if (!channel) throw new NotFoundException('Không tìm thấy tài khoản ngân hàng.');
-      if (channel.active || await tx.order.count({ where: { paymentChannelId: channelId } })
-        || await tx.paymentTransaction.count({ where: { channelId } })) {
-        throw new ConflictException('Chỉ xóa được tài khoản đã tạm dừng và chưa có đơn hoặc giao dịch.');
+      if (channel.active) throw new ConflictException('Hãy tạm dừng tài khoản trước khi xóa.');
+      if (await tx.order.findFirst({ where: { paymentChannelId: channelId }, select: { id: true } })
+        || await tx.paymentTransaction.findFirst({ where: { channelId }, select: { id: true } })
+        || await tx.walletDeposit.findFirst({ where: { channelId }, select: { id: true } })) {
+        throw new ConflictException('Tài khoản đã có đơn hàng, giao dịch hoặc yêu cầu nạp ví. Hãy giữ ở trạng thái tạm dừng để bảo toàn lịch sử.');
       }
       await tx.paymentChannel.delete({ where: { id: channelId } });
       await tx.auditLog.create({ data: {
         actorId, botId, action: 'BANK_ACCOUNT_DELETE', targetType: 'payment_channels', targetId: String(channelId),
+        metadataRedacted: { provider: channel.provider },
       } });
       return { success: true };
     });
@@ -562,10 +684,9 @@ export class PaymentsService {
 
   private async recordTransfer(
     tx: Prisma.TransactionClient,
-    channel: { id: bigint; botId: bigint; provider: PaymentProvider; bankBin: string; accountNumber: string },
+    channel: BankChannel,
     transfer: TransferData,
   ) {
-    const channelId = channel.id;
     await lockBankAccount(tx, channel, transfer.direction);
     const related = await relatedBankTransfers(tx, channel, { ...transfer, provider: channel.provider }, 'record');
     const sameMovement = related.some(row => row.amountVnd === transfer.amountVnd && (
@@ -578,6 +699,7 @@ export class PaymentsService {
     // or infer a recipient from just an amount, a different memo, or another bot.
     const prior = sameMovement && thue && transfer.direction === 'IN' && topup && related.length === 1
       && !related[0].allocated && related[0].provider !== channel.provider
+      && !bankReview(related[0].rawPayloadJson)
       ? await tx.paymentTransaction.findFirst({ where: {
         id: related[0].id, botId: channel.botId, matchStatus: 'UNMATCHED', direction: 'IN',
         rawPayloadJson: { path: [pendingTopupKey], equals: true },
@@ -590,30 +712,69 @@ export class PaymentsService {
         : transfer.dayOnly
           ? prior.occurredAt < transfer.occurredAt || prior.occurredAt.getTime() >= transfer.occurredAt.getTime() + dayMs
           : Math.abs(prior.occurredAt.getTime() - transfer.occurredAt.getTime()) > dayMs))) return undefined;
-    if ((sameMovement && !prior) || (channel.provider === 'BANK' && related.length)) return undefined;
+    if (sameMovement && channel.provider !== 'BANK') {
+      const original = related.find(row => row.provider !== channel.provider && row.amountVnd === transfer.amountVnd);
+      if (original) {
+        // Retain the source id and original payload even if we reuse the receipt.
+        // An identical retry without its former reference must still be recognized.
+        const identity = { provider: channel.provider, providerTxId: transfer.providerTxId };
+        const report = { ...identity, payload: transfer.rawPayloadJson };
+        await tx.$executeRaw`
+          UPDATE payment_transactions SET raw_payload_json = jsonb_set(raw_payload_json, ARRAY[${reportsKey}]::text[],
+            COALESCE(raw_payload_json->${reportsKey}::text, '[]'::jsonb) || ${JSON.stringify([report])}::jsonb)
+          WHERE id = ${original.id} AND NOT COALESCE((raw_payload_json->${reportsKey}::text)
+            @> ${JSON.stringify([identity])}::jsonb, false)
+        `;
+      }
+    }
+    if (sameMovement && !prior) return undefined;
     // Different provider IDs with a shared reference, or the same reference
     // reused for a different amount, need review before any credit is applied.
     const repeatedReference = !prior && related.length > 0;
+    const suspect = transfer.direction === 'IN' && !repeatedReference
+      ? await suspectTransfers(tx, channel, { ...transfer, provider: channel.provider }, prior?.id) : [];
+    if (prior && suspect.length) return undefined;
     const awaitTopup = transfer.direction === 'IN' && !thue && topup && !transfer.code
       && transactionBankRefs({ ...transfer, provider: channel.provider }).length > 0;
     const transaction = prior ?? (await tx.paymentTransaction.createManyAndReturn({
       data: {
-        botId: channel.botId, channelId, provider: channel.provider, providerTxId: transfer.providerTxId, direction: transfer.direction,
+        botId: channel.botId, channelId: channel.id, provider: channel.provider, providerTxId: transfer.providerTxId, direction: transfer.direction,
         amountVnd: transfer.amountVnd, occurredAt: transfer.occurredAt, transferContent: transfer.content,
         rawPayloadJson: awaitTopup ? { ...transfer.rawPayloadJson, [pendingTopupKey]: true } : transfer.rawPayloadJson,
       },
       skipDuplicates: true,
     }))[0];
     if (!transaction || transfer.direction === 'OUT') return transaction;
-    if (repeatedReference) {
-      await tx.paymentTransaction.update({ where: { id: transaction.id }, data: { matchStatus: 'DUPLICATE' } });
+    if (repeatedReference || suspect.length) {
+      const ids = (repeatedReference ? related : suspect).map(row => row.id);
+      const review: BankReview = {
+        state: 'PENDING', candidateIds: ids.map(String), code: transfer.code, dayOnly: !!transfer.dayOnly,
+        hasBankTime: !!transfer.hasBankTime, reason: repeatedReference ? 'Trùng mã tham chiếu ngân hàng.'
+          : 'Cùng tài khoản và số tiền, chưa đủ bằng chứng đây là hai lần chuyển độc lập.',
+      };
+      await tx.$executeRaw`
+        UPDATE payment_transactions SET raw_payload_json =
+          jsonb_set(raw_payload_json, ARRAY[${evidenceKey}]::text[], 'true'::jsonb)
+        WHERE id IN (${Prisma.join(ids)})
+      `;
+      await tx.paymentTransaction.update({ where: { id: transaction.id }, data: {
+        matchStatus: repeatedReference ? 'DUPLICATE' : 'UNMATCHED',
+        rawPayloadJson: { ...(transaction.rawPayloadJson as Prisma.JsonObject), [reviewKey]: review },
+      } });
       await queueShopNotice(tx, channel.botId, 'orders',
-        `Giao dịch ${transaction.providerTxId} trùng mã tham chiếu ngân hàng. Vui lòng đối soát trước khi giao hàng.`);
+        `Giao dịch #${transaction.id} (${formatVnd(transaction.amountVnd)}) đang chờ đối soát. ${review.reason} Kiểm tra mục Thanh toán trước khi giao hoặc cộng ví.`);
       return transaction;
     }
+    return this.applyTransfer(tx, channel, transfer, transaction, prior);
+  }
 
-    const codes = new Set(transfer.content.toUpperCase().match(/[A-Z0-9]+/g));
-    if (transfer.code) codes.add(transfer.code);
+  private async applyTransfer(
+    tx: Prisma.TransactionClient, channel: BankChannel, transfer: TransferData,
+    transaction: PaymentTransaction, prior: PaymentTransaction | null,
+  ) {
+    const channelId = channel.id;
+    const thue = channel.provider === 'THUEAPIBANK';
+    const codes = transferCodes(transfer.content, transfer.code);
     const sameAccountChannels = codes.size ? await tx.paymentChannel.findMany({
       where: {
         botId: channel.botId,
@@ -696,24 +857,65 @@ export class PaymentsService {
     return transaction;
   }
 
-  async match(botId: bigint, id: bigint, actorId: bigint, orderCode: string, reason: string) {
+  private async lockReceipt(tx: Prisma.TransactionClient, botId: bigint, id: bigint, actorId: bigint) {
+    await assertBotAccess(tx, actorId, botId, accountingRoles);
+    const source = await tx.paymentTransaction.findFirst({
+      where: { id, botId, direction: 'IN', provider: { in: [...domesticProviders] } },
+      select: { channel: { select: { id: true, provider: true, botId: true, bankBin: true, accountNumber: true } } },
+    });
+    if (source?.channel?.botId !== botId) throw new NotFoundException('Không tìm thấy tài khoản nhận tiền.');
+    await lockBankAccount(tx, source.channel, 'IN');
+    const [locked] = await tx.$queryRaw<{ id: bigint }[]>`
+      SELECT id FROM payment_transactions WHERE id = ${id} AND bot_id = ${botId} AND channel_id = ${source.channel.id}
+        AND provider::text IN (${Prisma.join(domesticProviders)}) AND direction = 'IN' FOR UPDATE
+    `;
+    if (!locked) throw new NotFoundException('Không tìm thấy giao dịch tiền vào.');
+    const row = await tx.paymentTransaction.findUniqueOrThrow({ where: { id } });
+    return { ...row, channel: source.channel };
+  }
+
+  async review(botId: bigint, id: bigint, actorId: bigint, decision: 'INDEPENDENT' | 'DUPLICATE', reason: string) {
+    if (!['INDEPENDENT', 'DUPLICATE'].includes(decision) || reason.trim().length < 10 || reason.length > 500) {
+      throw new BadRequestException('Cần ghi rõ chứng từ và lý do đối soát từ 10 đến 500 ký tự.');
+    }
     return this.prisma.$transaction(async tx => {
-      await assertBotAccess(tx, actorId, botId, accountingRoles);
-      const source = await tx.paymentTransaction.findFirst({
-        where: { id, botId, direction: 'IN', provider: { in: [...domesticProviders] } },
-        select: { channel: { select: { bankBin: true, accountNumber: true } } },
-      });
-      if (!source?.channel) throw new NotFoundException('Không tìm thấy tài khoản nhận tiền.');
-      await lockBankAccount(tx, source.channel, 'IN');
-      const [locked] = await tx.$queryRaw<{ id: bigint }[]>`
-        SELECT id FROM payment_transactions WHERE id = ${id} AND bot_id = ${botId}
-          AND provider::text IN (${Prisma.join(domesticProviders)}) AND direction = 'IN' FOR UPDATE
-      `;
-      if (!locked) throw new NotFoundException('Không tìm thấy giao dịch tiền vào.');
-      const transaction = await tx.paymentTransaction.findUniqueOrThrow({
-        where: { id },
-        include: { channel: { select: { botId: true, bankBin: true, accountNumber: true } } },
-      });
+      const row = await this.lockReceipt(tx, botId, id, actorId);
+      const review = bankReview(row.rawPayloadJson);
+      if (review?.state !== 'PENDING' || !['UNMATCHED', 'DUPLICATE'].includes(row.matchStatus)
+        || await tx.paymentAllocation.findFirst({ where: { transactionId: id } })
+        || await tx.walletDeposit.findUnique({ where: { transactionId: id } })
+        || await tx.refund.findFirst({ where: { transactionId: id } })) {
+        throw new ConflictException('Giao dịch đã được xử lý hoặc không chờ đối soát.');
+      }
+      const payload = { ...(row.rawPayloadJson as Prisma.JsonObject), [reviewKey]: { ...review, state: decision } };
+      await tx.paymentTransaction.update({ where: { id }, data: {
+        matchStatus: decision === 'DUPLICATE' ? 'DUPLICATE' : 'UNMATCHED', rawPayloadJson: payload,
+      } });
+      if (decision === 'INDEPENDENT') {
+        await this.applyTransfer(tx, row.channel, {
+          providerTxId: row.providerTxId, amountVnd: row.amountVnd, content: row.transferContent,
+          occurredAt: row.occurredAt, direction: row.direction, code: review.code, dayOnly: review.dayOnly,
+          hasBankTime: review.hasBankTime, rawPayloadJson: payload,
+        }, row, null);
+      }
+      const result = await tx.paymentTransaction.findUniqueOrThrow({ where: { id }, select: { matchStatus: true } });
+      await tx.auditLog.create({ data: {
+        actorId, botId, action: 'BANK_TRANSFER_REVIEW', targetType: 'payment_transactions', targetId: String(id),
+        metadataRedacted: { decision, reason: reason.trim(), candidateIds: review.candidateIds, provider: row.provider,
+          amountVnd: String(row.amountVnd), previousStatus: row.matchStatus, status: result.matchStatus },
+      } });
+      return result;
+    });
+  }
+
+  async match(botId: bigint, id: bigint, actorId: bigint, orderCode: string, reason: string) {
+    const result = await this.prisma.$transaction(async tx => {
+      const transaction = await this.lockReceipt(tx, botId, id, actorId);
+      const review = bankReview(transaction.rawPayloadJson);
+      if (review && review.state !== 'INDEPENDENT') {
+        throw new ConflictException('Giao dịch trùng hoặc đang chờ đối soát, không thể ghép thủ công.');
+      }
+      if (!review && transaction.occurredAt < historyStart()) throw new NotFoundException('Giao dịch đã quá hạn sao kê.');
       if (await tx.walletDeposit.findUnique({ where: { transactionId: id } })) {
         throw new ConflictException('Giao dịch đã được cộng vào ví.');
       }
@@ -724,9 +926,31 @@ export class PaymentsService {
       const assigned = await tx.paymentAllocation.aggregate({ where: { transactionId: id }, _sum: { allocatedVnd: true } });
       const available = transaction.amountVnd - (assigned._sum.allocatedVnd ?? 0n);
       if (available <= 0n) throw new ConflictException('Giao dịch đã được gán hết.');
-      const related = await relatedBankTransfers(tx, source.channel, transaction, 'manual');
-      if (related.some(row => row.id !== id && row.amountVnd === transaction.amountVnd && row.allocated)) {
-        throw new ConflictException('Giao dịch ngân hàng này đã được gán tiền trước đó, không thể ghép trùng.');
+      const related = await relatedBankTransfers(tx, transaction.channel, transaction, 'manual');
+      if (!review && !assigned._sum.allocatedVnd) {
+        const conflicts = await suspectTransfers(tx, transaction.channel, {
+          ...transaction, content: transaction.transferContent, code: orderCode,
+        }, id);
+        const ids = new Set([
+          ...related.filter(row => row.id !== id && row.amountVnd === transaction.amountVnd && row.allocated),
+          ...conflicts.filter(row => row.walletDeposit || row.allocations.length || row.matchStatus === 'MATCHED'),
+        ].map(row => row.id));
+        if (ids.size) {
+          const raw = transaction.rawPayloadJson as Prisma.JsonObject;
+          const code = raw.code ?? raw.paymentCode;
+          const pending: BankReview = {
+            state: 'PENDING', candidateIds: [...ids].map(String), reason: 'Có khoản liên quan đã phân bổ hoặc cộng ví.',
+            code: typeof code === 'string' ? code.trim().toUpperCase() : '', dayOnly: false, hasBankTime: false,
+          };
+          await tx.$executeRaw`
+            UPDATE payment_transactions SET raw_payload_json =
+              jsonb_set(raw_payload_json, ARRAY[${evidenceKey}]::text[], 'true'::jsonb)
+            WHERE id IN (${Prisma.join([...ids])})
+          `;
+          await tx.paymentTransaction.update({ where: { id }, data: { rawPayloadJson: { ...raw, [reviewKey]: pending } } });
+          await queueShopNotice(tx, botId, 'orders', `Giao dịch #${id} nghi trùng, cần kiểm tra trong mục Thanh toán.`);
+          return null;
+        }
       }
       const target = await tx.order.findFirst({
         where: { botId, orderCode, paymentChannelId: { not: null } },
@@ -756,6 +980,9 @@ export class PaymentsService {
       } });
       return { matchStatus: status };
     });
+    // Commit the hold even though the attempted manual allocation was rejected.
+    if (!result) throw new ConflictException('Giao dịch ngân hàng nghi trùng, cần đối soát trước khi ghép.');
+    return result;
   }
 
   private async allocate(

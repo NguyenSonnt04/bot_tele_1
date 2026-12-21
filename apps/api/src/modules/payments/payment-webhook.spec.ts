@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { PaymentsService } from './payments.service';
+
+afterEach(() => { vi.useRealTimers(); });
 
 function webhook(provider: 'THUEAPIBANK' | 'PAY2S') {
   const account = {
@@ -25,6 +27,7 @@ it('refuses ambiguous ACB transaction IDs while processing neighboring transfers
 });
 
 it('rejects calendar rollover in Pay2s timestamps without losing a valid leap day', async () => {
+  vi.useFakeTimers().setSystemTime(new Date('2024-03-01T10:00:00Z'));
   const { run, send } = webhook('PAY2S');
   const row = { id: 1, gateway: 'ACB', accountNumber: '1234', transferType: 'IN', transferAmount: 15000, content: 'NT1' };
   await expect(send([
@@ -40,4 +43,14 @@ it('reports a retryable storage error even after a malformed row', async () => {
   run.mockRejectedValueOnce(failure);
   await expect(send([null, thueRow, { ...thueRow, transactionID: 'FT-2' }])).rejects.toBe(failure);
   expect(run).toHaveBeenCalledTimes(2);
+});
+
+it('acknowledges expired bank transfers without replaying them, including a batch across midnight in Vietnam', async () => {
+  vi.useFakeTimers().setSystemTime(new Date('2026-12-20T17:00:00Z'));
+  const { run, send } = webhook('THUEAPIBANK');
+  await expect(send([
+    { ...thueRow, transactionDate: '06/12/2026 23:59:59' },
+    { ...thueRow, transactionID: 'FT-2', transactionDate: '07/12/2026' },
+  ])).resolves.toMatchObject({ status: true });
+  expect(run).toHaveBeenCalledTimes(1);
 });

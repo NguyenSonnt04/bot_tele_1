@@ -75,6 +75,7 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
   const [stock, setStock] = useState<StockMode>(product?.stockMode ?? 'ACCOUNT_POOL');
   const [supplierId, setSupplierId] = useState(String(product?.supplierId ?? ''));
   const [supplierSku, setSupplierSku] = useState(product?.supplierSku ?? '');
+  const [sourceProductId, setSourceProductId] = useState(product?.supplierSku?.split(':')[0] ?? '');
   const [needsInfo, setNeedsInfo] = useState(Boolean(s.deliveryPrompt));
   const [flags, setFlags] = useState({ featured: product?.isFeatured ?? false, active: product?.isActive ?? true,
     points: s.allowPoints, preorder: s.preorder, market: s.marketplace, partner: s.partnerApi });
@@ -91,14 +92,23 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
   const groups = useQuery({ queryKey: ['price-groups', botId], queryFn: () => apiFetch<Option[]>('/admin/products/price-groups?bot_id=' + botId) });
   const suppliers = useQuery({
     queryKey: ['supplier-choices', botId], enabled: stock === 'SUPPLIER_API',
-    queryFn: () => apiFetch<(Option & { isActive: boolean; activationOnly: boolean })[]>('/admin/suppliers/choices?bot_id=' + botId),
+    queryFn: () => apiFetch<(Option & { isActive: boolean; activationOnly: boolean; hasVariants: boolean })[]>('/admin/suppliers/choices?bot_id=' + botId),
   });
-  const activationOnly = suppliers.data?.find(shop => String(shop.id) === supplierId)?.activationOnly;
+  const supplier = suppliers.data?.find(shop => String(shop.id) === supplierId);
+  const activationOnly = supplier?.activationOnly;
+  const hasVariants = supplier?.hasVariants;
+  const catalogUrl = `/admin/suppliers/${supplierId}/products?bot_id=${botId}`;
+  const sourceProducts = useQuery({
+    queryKey: ['supplier-products', botId, supplierId],
+    enabled: stock === 'SUPPLIER_API' && Boolean(hasVariants),
+    queryFn: () => apiFetch<{ id: string; name: string }[]>(catalogUrl),
+    retry: false,
+  });
   const catalog = useQuery({
-    queryKey: ['supplier-catalog', botId, supplierId],
-    enabled: stock === 'SUPPLIER_API' && Boolean(activationOnly),
-    queryFn: () => apiFetch<{ sku: string; name: string; priceVnd: number | string; stock: number }[]>(
-      `/admin/suppliers/${supplierId}/products?bot_id=${botId}`,
+    queryKey: ['supplier-catalog', botId, supplierId, hasVariants ? sourceProductId : null],
+    enabled: stock === 'SUPPLIER_API' && Boolean(activationOnly) && (!hasVariants || Boolean(sourceProductId)),
+    queryFn: () => apiFetch<{ sku: string; name: string; priceVnd: number | string; stock: number; minQuantity?: number }[]>(
+      hasVariants ? catalogUrl + '&product_id=' + encodeURIComponent(sourceProductId) : catalogUrl,
     ),
     retry: false,
   });
@@ -285,7 +295,7 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 <div className={grid}>
                   <div className="grid min-w-0 content-start gap-1.5 text-xs font-medium">
                     <label htmlFor="product-supplier">Shop nguồn</label>
-                    <Select value={supplierId} onValueChange={value => { setSupplierId(value); setSupplierSku(''); }}
+                    <Select value={supplierId} onValueChange={value => { setSupplierId(value); setSupplierSku(''); setSourceProductId(''); }}
                       disabled={save.isPending || !suppliers.data?.length}>
                       <SelectTrigger id="product-supplier" size="sm" className={editorSelectTrigger}>
                         <SelectValue placeholder={suppliers.isLoading ? 'Đang tải…' : 'Chọn shop nguồn'} />
@@ -297,13 +307,26 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                       </SelectContent>
                     </Select>
                   </div>
+                  {hasVariants && <div className="grid min-w-0 content-start gap-1.5 text-xs font-medium">
+                    <label htmlFor="source-product">Sản phẩm bên nguồn</label>
+                    <Select value={sourceProductId} onValueChange={value => { setSourceProductId(value); setSupplierSku(''); }}>
+                      <SelectTrigger id="source-product" size="sm" className={editorSelectTrigger} disabled={!sourceProducts.data?.length}>
+                        <SelectValue placeholder={sourceProducts.isFetching ? 'Đang tải sản phẩm…' : 'Chọn sản phẩm theo tên'} />
+                      </SelectTrigger>
+                      <SelectContent position="popper" align="start" className={editorSelectContent} onEscapeKeyDown={event => event.stopPropagation()}>
+                        {sourceProducts.data?.map(item => <SelectItem key={item.id} value={item.id} className={editorSelectItem}>{item.name}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    {sourceProducts.isError && <Button type="button" size="toolbar" variant="toolbarSecondary" onClick={() => sourceProducts.refetch()}>Tải lại sản phẩm</Button>}
+                    {sourceProducts.data?.length === 0 && <span className={hint}>Shop nguồn chưa có sản phẩm.</span>}
+                  </div>}
                   {activationOnly ? <div className="grid min-w-0 content-start gap-1.5 text-xs font-medium">
-                    <label htmlFor="supplier-product">Sản phẩm bên nguồn</label>
+                    <label htmlFor="supplier-product">{hasVariants ? 'Gói giao tự động' : 'Sản phẩm bên nguồn'}</label>
                     <input type="hidden" name="supplierSku" value={supplierSku} />
                     <Select value={supplierSku} onValueChange={setSupplierSku}>
                       <SelectTrigger id="supplier-product" size="sm" className={editorSelectTrigger}
                         title={selectedSupplierProduct?.name} disabled={!catalog.data?.length}>
-                        <SelectValue placeholder={catalog.isFetching ? 'Đang tải sản phẩm…' : 'Chọn sản phẩm theo tên'}>
+                        <SelectValue placeholder={catalog.isFetching ? 'Đang tải…' : hasVariants ? 'Chọn gói sản phẩm' : 'Chọn sản phẩm theo tên'}>
                           {supplierSku && <span className="block min-w-0 truncate">{selectedSupplierProduct?.name ?? `Mã đã gắn #${supplierSku}`}</span>}
                         </SelectValue>
                       </SelectTrigger>
@@ -314,16 +337,17 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                         {catalog.data?.map(item => <SelectItem key={item.sku} value={item.sku} textValue={item.name} className={editorSelectItem}>
                           <span className="block min-w-0 whitespace-normal break-words">
                             <span className="block">{item.name}</span>
-                            <span className="block font-normal text-muted-foreground">{formatVnd(item.priceVnd)} · Còn {item.stock} · #{item.sku}</span>
+                            <span className="block font-normal text-muted-foreground">{formatVnd(item.priceVnd)} · Còn {item.stock}{item.minQuantity ? ` · Tối thiểu ${item.minQuantity}` : ''} · #{item.sku}</span>
                           </span>
                         </SelectItem>)}
                       </SelectContent>
                     </Select>
-                    {catalog.isError && <Button type="button" size="toolbar" variant="toolbarSecondary" onClick={() => catalog.refetch()}>Tải lại danh sách Nastele</Button>}
-                    {catalog.data?.length === 0 && <span className={hint}>Nastele chưa trả sản phẩm nào cho kết nối này.</span>}
+                    {catalog.isError && <Button type="button" size="toolbar" variant="toolbarSecondary" onClick={() => catalog.refetch()}>Tải lại danh sách sản phẩm</Button>}
+                    {catalog.data?.length === 0 && <span className={hint}>{hasVariants ? 'Sản phẩm này chưa có gói giao tự động tính bằng VND.' : 'Shop nguồn chưa trả sản phẩm nào cho kết nối này.'}</span>}
+                    {selectedSupplierProduct?.minQuantity && <span className={hint}>Shop nguồn yêu cầu mua ít nhất {selectedSupplierProduct.minQuantity} món mỗi đơn.</span>}
                   </div> : <Field label="Mã hàng bên nguồn" name="supplierSku" maxLength={150} required value={supplierSku}
                     onChange={e => setSupplierSku(e.target.value)} />}
-                  <Field key={activationOnly ? `nastele:${supplierId}:${supplierSku}` : 'generic'} label="Hạn còn lại tối thiểu (phút)"
+                  <Field key={activationOnly ? `catalog:${supplierId}:${supplierSku}` : 'generic'} label="Hạn còn lại tối thiểu (phút)"
                     name="supplierMinMinutes" type="number" min="0" max={activationOnly ? '0' : '5256000'} required
                     defaultValue={activationOnly
                       ? (String(product?.supplierId) === supplierId && product?.supplierSku === supplierSku ? 0 : '')

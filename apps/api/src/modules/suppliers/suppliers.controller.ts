@@ -7,8 +7,7 @@ import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 import { assertBotAccess, inventoryRoles } from '../../common/guards/bot-access';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { isNastele, SupplierApi } from './supplier-api';
-import { normalizePublicSupplierEndpoint } from './public-supplier-http';
+import { supplierFormat, SupplierApi } from './supplier-api';
 
 class EditSupplierDto {
   @IsOptional() @IsString() @MinLength(1) @MaxLength(100)
@@ -25,15 +24,12 @@ class EditSupplierDto {
 }
 
 class CreateSupplierDto extends EditSupplierDto {
-  @IsOptional() @IsString() @MinLength(1) @MaxLength(100)
-  endpointName?: string;
-
-  @IsOptional() @IsString() @MaxLength(500)
-  endpointUrl?: string;
+  @IsString() @MinLength(1) @MaxLength(100)
+  endpointName!: string;
 }
 
 const publicFields = {
-  id: true, name: true, endpoint: true, lowBalanceVnd: true, isActive: true,
+  id: true, name: true, endpoint: true, apiFormat: true, lowBalanceVnd: true, isActive: true,
 } satisfies Prisma.SupplierConnectionSelect;
 
 function parseId(value: string) {
@@ -56,9 +52,12 @@ export class SuppliersController {
     const botId = parseId(value);
     await assertBotAccess(this.db, admin.id, botId, inventoryRoles);
     const suppliers = await this.db.supplierConnection.findMany({
-      where: { botId }, select: { id: true, name: true, isActive: true, endpoint: true }, orderBy: { name: 'asc' },
+      where: { botId }, select: { id: true, name: true, isActive: true, endpoint: true, apiFormat: true }, orderBy: { name: 'asc' },
     });
-    return suppliers.map(({ endpoint, ...supplier }) => ({ ...supplier, activationOnly: isNastele(endpoint) }));
+    return suppliers.map(({ endpoint, apiFormat, ...supplier }) => ({
+      ...supplier, activationOnly: supplierFormat({ endpoint, apiFormat }) !== 'GENERIC',
+      hasVariants: supplierFormat({ endpoint, apiFormat }) === 'ROBOTICVN',
+    }));
   }
 
   @Get()
@@ -68,7 +67,7 @@ export class SuppliersController {
     const suppliers = await this.db.supplierConnection.findMany({
       where: { botId }, select: publicFields, orderBy: { name: 'asc' },
     });
-    return { suppliers, endpoints: this.api.endpoints() };
+    return { suppliers: suppliers.map(shop => ({ ...shop, apiFormat: supplierFormat(shop) })), endpoints: this.api.endpoints() };
   }
 
   @Post()
@@ -78,18 +77,14 @@ export class SuppliersController {
     const name = dto.name?.trim();
     const key = dto.apiKey?.trim();
     const endpoints = this.api.endpoints();
-    let endpoint: string;
-    if (dto.endpointUrl != null && !dto.endpointName) {
-      try { endpoint = normalizePublicSupplierEndpoint(dto.endpointUrl); }
-      catch { throw new BadRequestException('Nhập URL gốc HTTPS công khai của API, không kèm thông tin đăng nhập hoặc tham số.'); }
-    } else if (dto.endpointName && dto.endpointUrl == null && Object.hasOwn(endpoints, dto.endpointName)) {
-      endpoint = endpoints[dto.endpointName];
-    } else {
-      throw new BadRequestException('Chọn loại kết nối hoặc nhập địa chỉ API của shop.');
+    if (!dto.endpointName || !Object.hasOwn(endpoints, dto.endpointName)) {
+      throw new BadRequestException('Chọn shop nguồn trong danh sách kết nối API.');
     }
+    const endpoint = endpoints[dto.endpointName];
     if (!name || !key || /[\r\n]/.test(key)) throw new BadRequestException('Nhập tên shop và API key hợp lệ.');
     const data = {
-      botId, name, endpoint, apiKeyEncrypted: this.crypto.encrypt(key),
+      botId, name, endpoint, apiFormat: supplierFormat({ endpoint }),
+      apiKeyEncrypted: this.crypto.encrypt(key),
       lowBalanceVnd: BigInt(dto.lowBalanceVnd ?? 0), isActive: dto.isActive ?? true,
     };
     const wallet = await this.api.wallet(data);
@@ -107,8 +102,8 @@ export class SuppliersController {
       throw new BadRequestException('Nhập tên shop và API key hợp lệ.');
     }
     const apiKeyEncrypted = key ? this.crypto.encrypt(key) : undefined;
-    if (key && isNastele(record.endpoint) && key !== this.crypto.decrypt(record.apiKeyEncrypted)) {
-      throw new BadRequestException('Tạo kết nối Nastele mới khi đổi API key để các đơn cũ vẫn gắn đúng ví.');
+    if (key && supplierFormat(record) !== 'GENERIC' && key !== this.crypto.decrypt(record.apiKeyEncrypted)) {
+      throw new BadRequestException('Tạo kết nối mới khi đổi API key để các đơn cũ vẫn gắn đúng ví.');
     }
     if (apiKeyEncrypted) await this.api.balance({ ...record, apiKeyEncrypted });
     const updated = await this.db.supplierConnection.update({
@@ -129,12 +124,13 @@ export class SuppliersController {
   }
 
   @Get(':id/products')
-  async catalog(@Param('id') value: string, @Query('bot_id') bot: string, @CurrentAdmin() admin: { id: bigint }) {
+  async catalog(@Param('id') value: string, @Query('bot_id') bot: string, @CurrentAdmin() admin: { id: bigint },
+    @Query('product_id') productId?: string) {
     const botId = parseId(bot);
     await assertBotAccess(this.db, admin.id, botId, inventoryRoles);
     const record = await this.db.supplierConnection.findFirst({ where: { id: parseId(value), botId } });
     if (!record) throw new NotFoundException('Không tìm thấy shop nguồn.');
-    return this.api.catalog(record);
+    return this.api.catalog(record, productId);
   }
 
   private async getOwned(value: string, actorId: bigint) {

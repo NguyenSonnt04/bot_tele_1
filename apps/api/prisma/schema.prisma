@@ -20,6 +20,13 @@ enum StockMode {
   SUPPLIER_API
 }
 
+enum SupplierApiFormat {
+  GENERIC
+  NASTELE
+  CLONZEN
+  ROBOTICVN
+}
+
 enum SupplierPurchaseStatus {
   QUEUED
   ACQUIRED
@@ -335,6 +342,7 @@ model ProductAccount {
 
   @@index([botId, productId, status, id])
   @@index([productId, credentialHash])
+  @@index([credentialHash])
   @@index([productId, searchHint])
   @@index([orderId])
   @@map("product_accounts")
@@ -469,6 +477,7 @@ model SupplierConnection {
   botId            BigInt   @map("bot_id")
   name             String
   endpoint         String
+  apiFormat        SupplierApiFormat @default(GENERIC) @map("api_format")
   walletId         String   @map("wallet_id")
   apiKeyEncrypted  String   @map("api_key_encrypted")
   lowBalanceVnd    BigInt   @default(0) @map("low_balance_vnd")

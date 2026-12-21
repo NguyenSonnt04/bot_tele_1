@@ -32,6 +32,10 @@ describe('Prepaid supplier orders', () => {
   let loseResponse = true;
   let failTelegram = true;
   const nasteleBuys: number[] = [];
+  const clonzenRequests: string[] = [];
+  let clonzenKey: string;
+  const roboticBuys: string[] = [];
+  let roboticDeliveryReady = false;
   let botId: bigint, adminId: bigint, userId: bigint, supplierId: bigint;
 
   beforeAll(async () => {
@@ -39,6 +43,64 @@ describe('Prepaid supplier orders', () => {
     const fallback = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input));
+      if (url.hostname === 'api.roboticvn.com') {
+        expect(new Headers(init?.headers).get('x-api-key')).toBe('fake-robotic');
+        const success = (data: unknown) => Response.json({ data });
+        const path = url.pathname;
+        if (path === '/api/v2/wallet/balance') return success({ vnd: 5000, usd: 99 });
+        if (path === '/api/v2/products') return Response.json({
+          data: [{ id: 'prod_a', title: 'A' }], meta: { count: 1, limit: 100, offset: 0 },
+        });
+        if (path === '/api/v2/products/prod_a') return success({ id: 'prod_a', title: 'A', variants: [
+          { id: 'manual', title: 'Manual', manual_upgrade: true, prices: { vnd: 2000 }, in_stock: true, available_quantity: 3 },
+          ...['auto', 'timeout'].map(id => ({ id, title: id, manual_upgrade: false, prices: { vnd: 2400 }, in_stock: true, available_quantity: 3 })),
+        ] });
+        if (path === '/api/v2/products/prod_a/quote') {
+          const body = JSON.parse(String(init?.body));
+          expect(body).toEqual({ variant_id: expect.any(String), quantity: expect.any(Number), currency_code: 'vnd' });
+          return success({ ...body, product_id: 'prod_a', unit_price: 2400, total: body.quantity * 2400,
+            available_quantity: 3, can_purchase: true, realtime: true });
+        }
+        if (path === '/api/v2/orders' && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body));
+          const id = body.items[0].variant_id;
+          expect(body).toEqual({ items: [{ variant_id: id, quantity: 2 }], currency_code: 'vnd', payment_method: 'wallet' });
+          roboticBuys.push(id);
+          if (id === 'timeout') throw new Error('Unknown debit');
+          return success({ order_id: 'order_a', status: 'completed', payment: { method: 'wallet', amount: 4800, currency_code: 'vnd' } });
+        }
+        if (path === '/api/v2/orders/order_a') return success({ id: 'order_a', status: 'completed', payment_status: 'captured',
+          total: 4800, currency_code: 'vnd', items: [{ id: 'item_a', variant_id: 'auto', product_id: 'prod_a', quantity: 2 }] });
+        if (path === '/api/v2/orders/order_a/delivery') {
+          const rows = roboticDeliveryReady ? [
+            { item_id: 'item_a', account: 'fixture-r1', password: 'license', additional_info: 'note' },
+            { item_id: 'item_a', account: 'fixture-r2', password: 'license' },
+          ] : [];
+          return Response.json({ deliveredAccount: rows, delivered_accounts: rows });
+        }
+        throw new Error('Unexpected RoboticVN request');
+      }
+      if (url.hostname === 'api.clonzen.tech') {
+        expect(url.protocol).toBe('https:');
+        expect(new Headers(init?.headers).get('X-Api-Key')).toBe('fake-clonzen');
+        expect(new Headers(init?.headers).has('Authorization')).toBe(false);
+        if (url.pathname === '/api/v1/balance') return Response.json({ success: true, data: { balance: 5000, currency: 'VND' } });
+        if (url.pathname === '/api/v1/products') return Response.json({ success: true, data: [
+          { id: 'sp_a', name: 'Test C', price: 3000, stock: 8, min_quantity: 2, pricing_tiers: [{ quantity: 2, price: 2400 }] },
+        ] });
+        clonzenRequests.push(init?.method + ' ' + url.pathname);
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body));
+          expect(body).toEqual({ product_id: 'sp_a', quantity: 2, request_id: expect.any(String) });
+          clonzenKey = body.request_id;
+          return Response.json({ success: true, data: { ...body, order_id: '482913', amount: 4800, status: 'PROCESSING' } }, { status: 202 });
+        }
+        expect(url.pathname).toBe('/api/v1/orders/' + clonzenKey);
+        return Response.json({ success: true, data: {
+          product_id: 'sp_a', quantity: 2, request_id: clonzenKey, order_id: '482913',
+          amount: 4800, status: 'COMPLETED', items: ['fixture-c1|license', 'fixture-c2|license'],
+        } });
+      }
       if (url.hostname === 'nastele.online') {
         expect(new Headers(init?.headers).get('X-API-Key')).toBe('fake-nastele');
         if (url.pathname.endsWith('/balance')) return Response.json({ success: true, data: { balance: 10000, currency: 'VND' } });
@@ -131,6 +193,7 @@ describe('Prepaid supplier orders', () => {
   }
 
   async function deliver() {
+    await due(DELIVER_SUPPLIER_ORDER);
     const job = await db.jobOutbox.findFirst({
       where: { botId, jobType: DELIVER_SUPPLIER_ORDER, status: { in: ['PENDING', 'PROCESSING'] }, nextRunAt: { lte: new Date() } },
     });
@@ -190,6 +253,49 @@ describe('Prepaid supplier orders', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('only accepts a configured shop name for new connections', async () => {
+    const admin = { id: adminId };
+    const { endpoints } = await adminApi.list(String(botId), admin);
+    expect(Object.keys(endpoints).sort()).toEqual(['Clonzen', 'Nastele', 'RoboticVN', 'Test Shop']);
+    for (const endpointName of ['custom', 'https://shop.example.com/api', 'constructor']) {
+      await expect(adminApi.create(String(botId), { name: 'Example', endpointName, apiKey: 'fixture' }, admin))
+        .rejects.toThrow('Chọn shop nguồn');
+    }
+  });
+
+  it('uses the Clonzen preset, checks tiers and minimums, and polls an accepted order without buying twice', async () => {
+    const admin = { id: adminId };
+    const shop = await adminApi.create(String(botId), {
+      name: 'Clonzen', endpointName: 'Clonzen', apiKey: 'fake-clonzen',
+    }, admin);
+    expect(shop).toMatchObject({ endpoint: 'https://api.clonzen.tech/api/v1', apiFormat: 'CLONZEN' });
+    expect((await adminApi.list(String(botId), admin)).endpoints.Clonzen).toBe(shop.endpoint);
+    expect(await adminApi.choices(String(botId), admin)).toContainEqual(expect.objectContaining({ id: shop.id, activationOnly: true }));
+    await expect(adminApi.update(String(shop.id), { apiKey: 'other' }, admin)).rejects.toThrow('kết nối mới');
+    expect(await adminApi.catalog(String(shop.id), String(botId), admin)).toEqual([
+      { sku: 'sp_a', name: 'Test C', priceVnd: 3000n, stock: 8, minQuantity: 2 },
+    ]);
+    const product = await products.create({
+      botId: Number(botId), name: 'Clonzen test', priceVnd: 5000, stockMode: 'SUPPLIER_API',
+      supplierId: Number(shop.id), supplierSku: 'sp_a', supplierMaxCostVnd: 2500, supplierMinMinutes: 0,
+    }, adminId);
+    const checkout = (quantity: number) => orders.createAndReserve({ botId, botUserId: userId, productId: product.id, quantity });
+    await expect(checkout(1)).rejects.toThrow('vượt tồn khả dụng');
+    await expect(checkout(3)).rejects.toThrow('vượt tồn khả dụng');
+    const order = await checkout(2);
+    expect(clonzenRequests).toHaveLength(0);
+    await orders.confirmManualPayment(order.id, adminId);
+    await purchasing.poll();
+    expect(await db.productAccount.count({ where: { orderId: order.id } })).toBe(0);
+    await due(SUPPLIER_PURCHASE);
+    await purchasing.poll();
+    await deliver();
+    const detail = await orders.getById(order.id, adminId);
+    expect(detail.status).toBe('DELIVERED');
+    expect(detail.supplierPurchase).toMatchObject({ upstreamOrderId: '482913', costVnd: 4800n, status: 'ACQUIRED' });
+    expect(clonzenRequests).toEqual(['POST /api/v1/orders', 'GET /api/v1/orders/' + clonzenKey]);
+  });
+
   it('uses the Nastele contract and sends an ambiguous purchase to review without repeating the debit', async () => {
     const admin = { id: adminId };
     const nastele = await adminApi.create(String(botId), {
@@ -224,5 +330,59 @@ describe('Prepaid supplier orders', () => {
     }
     await purchasing.poll();
     expect(nasteleBuys).toEqual([43, 44]);
+  });
+
+  it('persists the RoboticVN order before delivery, retries reads only and stops on an ambiguous debit', async () => {
+    const admin = { id: adminId };
+    const shop = await adminApi.create(String(botId), {
+      name: 'RoboticVN', endpointName: 'RoboticVN', apiKey: 'fake-robotic',
+    }, admin);
+    expect(shop).toMatchObject({ endpoint: 'https://api.roboticvn.com/api/v2', apiFormat: 'ROBOTICVN' });
+    expect(await adminApi.balance(String(shop.id), admin)).toMatchObject({ balanceVnd: 5000n });
+    expect(await adminApi.catalog(String(shop.id), String(botId), admin)).toEqual([{ id: 'prod_a', name: 'A' }]);
+    expect(await adminApi.catalog(String(shop.id), String(botId), admin, 'prod_a')).toEqual([
+      { sku: 'prod_a:auto', name: 'auto', priceVnd: 2400n, stock: 3 },
+      { sku: 'prod_a:timeout', name: 'timeout', priceVnd: 2400n, stock: 3 },
+    ]);
+    const add = (sku: string) => products.create({
+      botId: Number(botId), name: sku, priceVnd: 5000, stockMode: 'SUPPLIER_API', supplierId: Number(shop.id),
+      supplierSku: sku, supplierMaxCostVnd: 2500, supplierMinMinutes: 0,
+    }, adminId);
+    await expect(add('prod_a')).rejects.toThrow('gói RoboticVN');
+    const product = await add('prod_a:auto');
+    const checkout = (productId: bigint, quantity = 2) => orders.createAndReserve({ botId, botUserId: userId, productId, quantity });
+    await expect(checkout((await add('prod_a:manual')).id)).rejects.toThrow('vượt tồn');
+    await expect(checkout(product.id, 3)).rejects.toThrow('vượt tồn');
+    const order = await checkout(product.id);
+    expect(roboticBuys).toEqual([]);
+    await orders.confirmManualPayment(order.id, adminId);
+    for (let i = 0; i < 3; i++) {
+      await due(SUPPLIER_PURCHASE);
+      await purchasing.poll();
+      expect((await orders.getById(order.id, adminId)).supplierPurchase?.upstreamOrderId).toBe('order_a');
+    }
+    const pending = await orders.getById(order.id, adminId);
+    expect(pending.supplierPurchase).toMatchObject({ status: 'REVIEW', canFetchDelivery: true });
+    expect(pending.accounts).toHaveLength(0);
+    roboticDeliveryReady = true;
+    await orders.retrySupplierOrder(order.id, adminId);
+    // PostgreSQL rounds next_run_at to milliseconds. Make the new job due
+    // before polling on the application clock, just as for the read retries.
+    await due(SUPPLIER_PURCHASE);
+    await purchasing.poll();
+    expect((await orders.getById(order.id, adminId)).supplierPurchase?.status).toBe('ACQUIRED');
+    await deliver();
+    const detail = await orders.getById(order.id, adminId);
+    expect(detail.status).toBe('DELIVERED');
+    expect(detail.supplierPurchase).toMatchObject({ costVnd: 4800n, status: 'ACQUIRED' });
+    expect(detail.accounts).toHaveLength(2);
+    expect(sent.at(-1)).toContain('fixture-r1|license');
+    const uncertain = await checkout((await add('prod_a:timeout')).id);
+    await orders.confirmManualPayment(uncertain.id, adminId);
+    await due(SUPPLIER_PURCHASE);
+    await purchasing.poll();
+    expect((await orders.getById(uncertain.id, adminId)).supplierPurchase).toMatchObject({ status: 'REVIEW', needsReconciliation: true });
+    await expect(orders.retrySupplierOrder(uncertain.id, adminId)).rejects.toThrow('Kiểm tra lịch sử');
+    expect(roboticBuys).toEqual(['auto', 'timeout']);
   });
 });

@@ -366,6 +366,7 @@ export function NoticeBanner({
 export interface ToastState {
   id: number;
   msg: string;
+  description?: string;
   tone: 'info' | 'success' | 'error';
 }
 
@@ -505,9 +506,12 @@ export function Toast({
           </span>
         )}
 
-        <p className="flex-1 text-[13px] font-medium leading-snug">
-          {displayed.msg}
-        </p>
+        <div className="min-w-0 flex-1 text-[13px] leading-snug wrap-anywhere">
+          <p className={displayed.description ? 'font-semibold' : 'font-medium'}>{displayed.msg}</p>
+          {displayed.description && (
+            <p className="mt-0.5 text-xs leading-4 whitespace-pre-line text-muted-foreground">{displayed.description}</p>
+          )}
+        </div>
 
         <button
           type="button"

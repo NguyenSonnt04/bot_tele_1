@@ -207,6 +207,21 @@
   animation: modal-backdrop-out 160ms ease-in forwards;
 }
 
+/* Keep payment dialogs at their final size throughout the transition. */
+.payment-dialog-fade[data-state="open"] {
+  animation: modal-backdrop-in 160ms ease-out;
+}
+
+.payment-dialog-fade[data-state="closed"] {
+  animation: modal-backdrop-out 120ms ease-in forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .payment-dialog-fade[data-state] {
+    animation: none;
+  }
+}
+
 .animate-modal-panel-in {
   animation: modal-panel-in 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
