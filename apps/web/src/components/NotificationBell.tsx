@@ -61,7 +61,7 @@ export function NotificationBell({ botId }: { botId: string }) {
             <>
               <Tabs value={filter} onValueChange={setFilter} className="min-h-0 flex-1 gap-0">
                 <div className="shrink-0 border-b border-border px-4 pb-2.5">
-                  <TabsList aria-label="Lọc thông báo" className="group-data-[orientation=horizontal]/tabs:h-8">
+                  <TabsList aria-label="Lọc thông báo" className="group-data-[orientation=horizontal]/tabs:h-auto">
                     {filters.map(({ value, label }) => (
                       <TabsTrigger key={value} value={value} className="cursor-pointer px-3 text-xs">{label}</TabsTrigger>
                     ))}
@@ -97,7 +97,7 @@ export function NotificationBell({ botId }: { botId: string }) {
                       ) : isError ? (
                         <div className="px-4 py-5 text-sm">
                           <p role="status" className="text-destructive">Không thể tải thông báo hỗ trợ.</p>
-                          <Button variant="outline" size="sm" className="mt-2 cursor-pointer" disabled={isFetching} onClick={() => refetch()}>Thử lại</Button>
+                          <Button variant="toolbarSecondary" size="toolbar" className="mt-2 cursor-pointer" disabled={isFetching} onClick={() => refetch()}>Thử lại</Button>
                         </div>
                       ) : (
                         <p role="status" className="grid min-h-full place-items-center px-4 py-6 text-center text-sm text-muted-foreground">
@@ -109,7 +109,7 @@ export function NotificationBell({ botId }: { botId: string }) {
                 ))}
               </Tabs>
               <div className="shrink-0 border-t border-border bg-muted/40 p-1.5">
-                <Button asChild variant="ghost" size="sm" className="w-full justify-between rounded-lg text-xs">
+                <Button asChild variant="ghost" size="toolbar" className="w-full justify-between px-3">
                   <Link to={`/admin/tickets?${params}`} onClick={() => setOpen(false)}>
                     {filter === 'unread' ? 'Xem yêu cầu chưa đọc' : 'Mở Báo lỗi & Bảo hành'}
                     <ArrowRight aria-hidden="true" />

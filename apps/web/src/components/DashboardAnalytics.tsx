@@ -1,3 +1,4 @@
+import { Button } from './ui/button';
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Activity, ShoppingBag, UserRoundPlus } from 'lucide-react';
 import { formatVnd, type DashboardPeriod, type DashboardPoint } from '@bot/shared';
@@ -241,25 +242,25 @@ export function DashboardAnalytics({
       <SurfaceCard className="min-w-0 overflow-hidden">
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 px-4 pb-4 pt-5 sm:px-5">
           <div>
-            <h2 className="text-base font-bold text-ink dark:text-white">Xu hướng theo thời gian</h2>
+            <h2 className="text-sm font-semibold text-ink dark:text-white">Xu hướng theo thời gian</h2>
             {range && <p className="mt-1 text-xs text-[#64706c] dark:text-slate-400">{range}</p>}
           </div>
           <div role="group" aria-label="Khoảng thời gian" className="inline-flex gap-0.5 rounded-lg border border-hairline bg-neutral-50 p-0.5 dark:border-white/10 dark:bg-white/[0.04]">
             {PERIODS.map((item) => (
-              <button key={item.value} type="button" aria-pressed={period === item.value} onClick={() => setPeriod(item.value)}
-                className={`cursor-pointer whitespace-nowrap rounded-md px-2.5 py-2 text-[11px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-primary-500 sm:px-3 ${period === item.value ? selectedControl : idleControl}`}>
+              <Button size="toolbar" variant="ghost" key={item.value} type="button" aria-pressed={period === item.value} onClick={() => setPeriod(item.value)}
+                className={`cursor-pointer px-2.5 font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-primary-500 sm:px-3 ${period === item.value ? selectedControl : idleControl}`}>
                 {item.label}
-              </button>
+              </Button>
             ))}
           </div>
         </div>
         <div role="group" aria-label="Chỉ số biểu đồ" className="grid grid-cols-[1fr_1fr_1.3fr] border-y border-hairline dark:border-white/[0.08]">
           {METRICS.map(({ value, label, icon: Icon }) => (
-            <button key={value} type="button" aria-pressed={metric === value} onClick={() => setMetric(value)}
-              className={`flex min-w-0 cursor-pointer items-center justify-center gap-1.5 border-r border-hairline px-1.5 py-3 text-[11px] font-semibold transition-colors last:border-r-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-500 sm:px-3 sm:text-xs dark:border-white/[0.08] ${metric === value ? selectedControl : idleControl}`}>
+            <Button size="toolbar" variant="ghost" key={value} type="button" aria-pressed={metric === value} onClick={() => setMetric(value)}
+              className={`min-w-0 cursor-pointer rounded-none border-r border-hairline px-1.5 font-semibold whitespace-normal transition-colors last:border-r-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-500 sm:px-3 dark:border-white/[0.08] ${metric === value ? selectedControl : idleControl}`}>
               <Icon className="hidden size-3.5 shrink-0 min-[380px]:block" aria-hidden="true" />
               {label}
-            </button>
+            </Button>
           ))}
         </div>
         {firstPoint ? (
@@ -281,7 +282,7 @@ export function DashboardAnalytics({
       <SurfaceCard className="min-w-0 overflow-hidden">
         <section className="px-4 pb-4 pt-5 sm:px-5">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-            <h2 className="text-sm font-bold text-ink dark:text-white">Doanh thu theo kênh</h2>
+            <h2 className="text-sm font-semibold text-ink dark:text-white">Doanh thu theo kênh</h2>
             <span className="text-xs text-[#64706c] dark:text-slate-400">{currentPeriod}</span>
           </div>
           <div aria-hidden="true" className="mt-4 flex h-2 overflow-hidden rounded-full bg-[#ebece5] dark:bg-white/10">

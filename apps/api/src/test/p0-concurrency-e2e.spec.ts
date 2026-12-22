@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import type { OrderStatus } from '@prisma/client';
 import { Bot } from 'grammy';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DashboardService } from '../modules/dashboard/dashboard.service';
 import { AuditService } from '../common/audit/audit.service';
 import { CryptoService } from '../common/crypto/crypto.service';
 import { PrismaService } from '../common/prisma/prisma.service';
@@ -91,6 +92,175 @@ describe('P0 PostgreSQL concurrency', () => {
   async function allocations(orderId: bigint) {
     return (await db.paymentAllocation.findMany({ where: { orderId } })).map(row => row.allocatedVnd);
   }
+
+  it('keeps labelled exceptions and expiries searchable and restores their system status', async () => {
+    for (const status of ['EXCEPTION', 'EXPIRED'] as const) {
+      const order = await checkout(status);
+      await orders.setAdminStatus(order.id, adminId, { previousStatus: status, previousDisplay: status, status: 'PROCESSING' });
+      const list = await orders.list(adminId, { botId, status });
+      expect(list.items).toMatchObject([{ id: order.id, adminStatus: 'PROCESSING' }]);
+      await expect(orders.setAdminStatus(order.id, adminId, {
+        previousStatus: status, previousDisplay: 'PROCESSING', status: status === 'EXPIRED' ? 'EXCEPTION' : 'EXPIRED',
+      })).rejects.toMatchObject({ status: 409 });
+      expect(await orders.setAdminStatus(order.id, adminId, {
+        previousStatus: status, previousDisplay: 'PROCESSING', status,
+      })).toEqual({ adminStatus: null });
+    }
+  });
+
+  it('serializes twenty retries, manual confirmation and expiry without a second allocation', async () => {
+    const order = await checkout();
+    await db.order.update({ where: { id: order.id }, data: { reservedUntil: new Date(0) } });
+    const r = receipt(order.orderCode);
+    await Promise.all([
+      orders.releaseExpiredReservations(),
+      expect(orders.confirmManualPayment(order.id, adminId)).rejects.toMatchObject({ status: 400 }),
+      ...Array.from({ length: 20 }, () => r.sepay()),
+    ]);
+    expect(await allocations(order.id)).toEqual([7500n]);
+    expect(await db.paymentTransaction.count({ where: { botId } })).toBe(1);
+    expect(await db.jobOutbox.count({ where: { botId, jobType: 'DELIVER_ORDER' } })).toBe(0);
+    expect((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('EXPIRED');
+  }, 15000);
+
+  it('releases expired stock on a late installment even if the sweep missed its lock', async () => {
+    const order = await checkout();
+    const reservedUntil = new Date(Date.now() - 1000);
+    await db.product.update({ where: { id: productId }, data: { stockMode: 'ACCOUNT_POOL' } });
+    await db.order.update({ where: { id: order.id }, data: {
+      productSnapshotJson: { stockMode: 'ACCOUNT_POOL' }, reservedUntil, paymentMessageId: 17,
+    } });
+    const item = randomUUID();
+    const account = await db.productAccount.create({ data: {
+      botId, productId, status: 'RESERVED', orderId: order.id, reservedUntil,
+      credentialEncrypted: crypto.encrypt(item), credentialHash: crypto.hashCredential(item), searchHint: 'fixture',
+    } });
+    await receipt(order.orderCode).sepay();
+    expect(await allocations(order.id)).toEqual([7500n]);
+    expect(await db.order.findUniqueOrThrow({ where: { id: order.id } })).toMatchObject({ status: 'EXPIRED', paymentMessageId: null });
+    expect(await db.productAccount.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({
+      orderId: null, reservedUntil: null, status: 'AVAILABLE',
+    });
+    expect(await db.jobOutbox.count({ where: { botId, jobType: 'ORDER_PAYMENT_UI' } })).toBe(1);
+    expect(await db.jobOutbox.count({ where: { botId, jobType: 'DELIVER_ORDER' } })).toBe(0);
+  });
+
+  it('retains cancelled receipts after 17 days, including search and manual recovery', async () => {
+    const order = await checkout('CANCELLED');
+    await receipt(order.orderCode).sepay();
+    const row = await db.paymentTransaction.findFirstOrThrow({ where: { botId } });
+    expect(row.matchStatus).toBe('LATE_EXPIRED');
+    await db.paymentTransaction.update({ where: { id: row.id }, data: { occurredAt: new Date(Date.now() - 17 * 86400000) } });
+    await payments.pruneBankHistory();
+    const history = await payments.list(botId, adminId, undefined, 'SEPAY', false, channels.SEPAY, { search: order.orderCode });
+    expect(history.transactions).toMatchObject([{ id: row.id, transferContent: 'CK ' + order.orderCode }]);
+    await payments.match(botId, row.id, adminId, order.orderCode, 'Verified bank receipt');
+    expect(await allocations(order.id)).toEqual([7500n]);
+  });
+
+  it('records a refund just once across two admins and flags fresh money after refund', async () => {
+    const order = await checkout('DELIVERED');
+    await db.order.update({ where: { id: order.id }, data: { paidAt: new Date() } });
+    const other = await db.adminUser.create({ data: { username: randomUUID(), passwordHash: 'unused',
+      permissions: { create: { botId, role: 'ACCOUNTANT' } } } });
+    try {
+      const actions = await Promise.allSettled([adminId, other.id, adminId].map(id =>
+        orders.recordStatus(order.id, id, 'DELIVERED', 'REFUNDED')));
+      expect(actions.filter(a => a.status === 'fulfilled')).toHaveLength(1);
+      expect(await db.auditLog.count({ where: { botId, action: 'ORDER_RECORD_STATUS' } })).toBe(1);
+      await receipt(order.orderCode).sepay();
+      expect(await db.paymentTransaction.findFirst({ where: { botId } })).toMatchObject({ matchStatus: 'LATE_EXPIRED' });
+      expect(await allocations(order.id)).toEqual([]);
+      expect((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('REFUNDED');
+    } finally {
+      await db.auditLog.deleteMany({ where: { botId, actorId: other.id } });
+      await db.adminUser.delete({ where: { id: other.id } });
+    }
+  });
+
+  it('separates cash at midnight in Vietnam and excludes wallet purchases', async () => {
+    const midnight = Date.parse('2026-12-20T17:00:00Z');
+    for (const offset of [-1, 0, 1]) {
+      const order = await checkout('DELIVERED');
+      await db.order.update({ where: { id: order.id }, data: {
+        paymentMethod: offset === 1 ? 'POINTS' : 'BANK_TRANSFER', paidAt: new Date(midnight + offset),
+      } });
+    }
+    const summary = await new DashboardService(db).getSummary(botId, adminId, new Date(midnight + 1000));
+    expect(summary.revenue.today).toMatchObject({ ordersCount: 1, totalVnd: 15000 });
+    expect(summary.revenue.month).toMatchObject({ ordersCount: 2, totalVnd: 30000 });
+  });
+
+  it('holds unpaid exceptions, and permits a refund on paid QR exceptions before an API request', async () => {
+    const supplier = await db.supplierConnection.create({ data: {
+      botId, name: 'Offline', endpoint: 'https://supplier.invalid', walletId: 'fixture', apiKeyEncrypted: 'unused',
+    } });
+    const item = await db.product.create({ data: {
+      botId, name: 'Paused', priceVnd: 15000, stockMode: 'SUPPLIER_API', supplierId: supplier.id, isActive: false,
+    } });
+    const order = await checkout('EXPIRED');
+    await db.order.update({ where: { id: order.id }, data: {
+      productId: item.id, productSnapshotJson: { stockMode: 'SUPPLIER_API' }, paymentMethod: 'BANK_TRANSFER',
+      supplierPurchase: { create: { supplierId: supplier.id, sku: 'test', maxCostVnd: 1000, minMinutes: 0 } },
+    } });
+    await payments.recordBank(botId, adminId, channels.BANK, 'PAY001', 15000n, order.orderCode, new Date());
+    expect(await orders.getById(order.id, adminId)).toMatchObject({ status: 'EXCEPTION', statusOptions: ['REFUNDED'] });
+    await orders.recordStatus(order.id, adminId, 'EXCEPTION', 'REFUNDED');
+    expect(await db.jobOutbox.count({ where: { botId, jobType: 'SUPPLIER_PURCHASE' } })).toBe(0);
+    expect(await db.supplierPurchase.findUnique({ where: { orderId: order.id } })).toMatchObject({ status: 'REVIEW', requestedAt: null });
+    const broken = await checkout('EXCEPTION');
+    await db.order.update({ where: { id: broken.id }, data: { paidAt: new Date() } });
+    await expect(orders.retryPaidException(broken.id, adminId)).rejects.toThrow('đối soát đủ tiền');
+  });
+
+  it('does not spend a receipt reserved for a refund or already returned', async () => {
+    const order = await checkout();
+    const { id } = await payments.recordBank(botId, adminId, channels.BANK, 'REFUND01', 15000n, 'no memo', new Date());
+    const refund = await db.refund.create({ data: {
+      transactionId: id, requestedById: adminId, amountVnd: 15000n, refundMethod: 'BANK', reason: 'QA',
+    } });
+    try {
+      const match = () => payments.match(botId, id, adminId, order.orderCode, 'checked statement');
+      for (const status of ['REQUESTED', 'APPROVED', 'COMPLETED'] as const) {
+        await db.refund.update({ where: { id: refund.id }, data: { status } });
+        await expect(match()).rejects.toMatchObject({ status: 409 });
+        expect(await allocations(order.id)).toEqual([]);
+        const history = await payments.list(botId, adminId, undefined, 'BANK', false, channels.BANK);
+        expect(history.transactions).toMatchObject([{ id, refundBlocked: true }]);
+      }
+      await db.refund.update({ where: { id: refund.id }, data: { status: 'REJECTED' } });
+      await match();
+      expect(await allocations(order.id)).toEqual([15000n]);
+    } finally {
+      await db.refund.delete({ where: { id: refund.id } });
+    }
+  });
+
+  it('rejects stale amounts and permits only one manual assignment of a receipt', async () => {
+    const order = await checkout();
+    const other = await checkout();
+    const { id } = await payments.recordBank(botId, adminId, channels.BANK, 'MISS01', 15000n, 'no memo', new Date());
+    const target = await payments.matchTarget(botId, adminId, order.orderCode);
+    expect(target).toMatchObject({ telegramUserId: '124567', due: '15000', status: 'PENDING_PAYMENT' });
+    await expect(payments.match(botId, id, adminId, order.orderCode, 'stale', { due: '7500' })).rejects.toMatchObject({ status: 409 });
+    await expect(payments.match(botId, id, adminId, order.orderCode, 'stale', { available: '7500' })).rejects.toMatchObject({ status: 409 });
+    const attempts = await Promise.allSettled([order, other].map(o =>
+      payments.match(botId, id, adminId, o.orderCode, 'verified transfer', { available: '15000', due: '15000' })));
+    expect(attempts.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(await db.paymentAllocation.findMany({ where: { transactionId: id } })).toMatchObject([{ allocatedVnd: 15000n }]);
+  });
+
+  it('holds both versions of a conflicting batch reference before crediting any order', async () => {
+    const order = await checkout();
+    const row = { transactionID: 'TEST-BATCH', type: 'IN', description: order.orderCode, amount: 15000 };
+    for (const conflict of [{ amount: 7500 }, { type: 'OUT' }, { description: 'other' }]) {
+      await expect(payments.receive('THUEAPIBANK', channels.THUEAPIBANK, { token: secret },
+        Buffer.from(JSON.stringify({ transactions: [row, { ...row, ...conflict }] })))).rejects.toMatchObject({ status: 409 });
+    }
+    expect(await allocations(order.id)).toEqual([]);
+    expect(await db.jobOutbox.count({ where: { botId, jobType: 'DELIVER_ORDER' } })).toBe(0);
+    expect(await db.paymentTransaction.count({ where: { botId } })).toBe(0);
+  });
 
   it('serializes four sources and repeated webhooks for one 7,500 VND payment', async () => {
     const order = await checkout();

@@ -12,7 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsString, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsString, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 import { duplicateActions, duplicateCriteria, duplicateScopes, type DuplicateOptions } from '@bot/shared';
 import { AccountStatus } from '@prisma/client';
 import { Request } from 'express';
@@ -82,6 +82,17 @@ class BulkImportAccountsDto extends AccountImportDto {
   rawText: string;
 }
 
+class AccountSelectionDto {
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(50)
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(Number.MAX_SAFE_INTEGER, { each: true })
+  ids: number[];
+}
+
 class UpdateAccountDto {
   @IsString()
   @MinLength(1)
@@ -127,6 +138,26 @@ export class AccountsController {
     @CurrentAdmin() admin: { id: bigint },
   ) {
     return this.accountsService.addBulk(BigInt(productId), dto, admin.id);
+  }
+
+  @Post('products/:productId/accounts/bulk-delete')
+  removeMany(
+    @Param('productId') productId: string,
+    @Body() dto: AccountSelectionDto,
+    @CurrentAdmin() admin: { id: bigint },
+  ) {
+    return this.accountsService.removeMany(BigInt(productId), dto.ids.map(id => BigInt(id)), admin.id);
+  }
+
+  @Post('products/:productId/accounts/bulk-reveal')
+  @Header('Cache-Control', 'no-store')
+  revealMany(
+    @Param('productId') productId: string,
+    @Body() dto: AccountSelectionDto,
+    @CurrentAdmin() admin: { id: bigint },
+    @Req() req: Request,
+  ) {
+    return this.accountsService.revealMany(BigInt(productId), dto.ids.map(id => BigInt(id)), admin.id, req.ip);
   }
 
   @Get('accounts/:id/reveal')

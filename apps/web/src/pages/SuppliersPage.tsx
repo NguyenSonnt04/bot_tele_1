@@ -1,3 +1,4 @@
+import { botInput } from '../components/bot-control-styles';
 import { useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -10,7 +11,7 @@ import { Switch } from '../components/ui/switch';
 import { PageHeader, SurfaceCard } from '../components/ui';
 import { apiFetch } from '../lib/api';
 
-type Supplier = { id: number; name: string; endpoint: string; apiFormat: 'GENERIC' | 'NASTELE' | 'CLONZEN' | 'ROBOTICVN'; lowBalanceVnd: number; isActive: boolean };
+type Supplier = { id: number; name: string; endpoint: string; apiFormat: 'GENERIC' | 'NASTELE' | 'CLONZEN' | 'ROBOTICVN' | 'PARTNER'; lowBalanceVnd: number; isActive: boolean };
 type Data = { suppliers: Supplier[]; endpoints: Record<string, string> };
 
 function WalletBalance({ supplier }: { supplier: Supplier }) {
@@ -29,7 +30,7 @@ function WalletBalance({ supplier }: { supplier: Supplier }) {
             {balance.data.low && <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-300">Số dư thấp</p>}
           </> : <span className="text-muted-foreground">Đang đọc số dư…</span>}
       </div>
-      <Button type="button" variant="ghost" size="icon" title="Kiểm tra số dư" aria-label={`Kiểm tra số dư của ${supplier.name}`}
+      <Button type="button" variant="ghost" size="icon-sm" title="Kiểm tra số dư" aria-label={`Kiểm tra số dư của ${supplier.name}`}
         disabled={balance.isFetching} onClick={() => balance.refetch()}>
         <RefreshCw className="size-4" />
       </Button>
@@ -42,7 +43,7 @@ function SupplierForm({ current, endpoints, botId, onClose }: {
 }) {
   const [connection, setConnection] = useState('');
   const [active, setActive] = useState(current?.isActive ?? true);
-  const fixedWallet = current != null && current.apiFormat !== 'GENERIC';
+  const fixedWallet = current != null && !['GENERIC', 'PARTNER'].includes(current.apiFormat);
   const qc = useQueryClient();
   const save = useMutation({
     mutationFn: (form: FormData) => {
@@ -70,30 +71,30 @@ function SupplierForm({ current, endpoints, botId, onClose }: {
   }
   return <SurfaceCard className="p-4 sm:p-5">
     <form onSubmit={submit} className="space-y-4">
-      <h2 className="text-base font-semibold">{current ? `Sửa kết nối ${current.name}` : 'Thêm kết nối'}</h2>
+      <h2 className="text-sm font-semibold">{current ? `Sửa kết nối ${current.name}` : 'Thêm kết nối'}</h2>
       <div className="grid gap-4 md:grid-cols-2">
-        <label className="grid gap-1.5 text-sm">Tên shop<Input name="name" maxLength={100} required defaultValue={current?.name} /></label>
-        <div className="grid gap-1.5 text-sm">
+        <label className="grid min-w-0 gap-1.5 text-xs font-semibold">Tên shop<Input className={botInput} name="name" maxLength={100} required defaultValue={current?.name} /></label>
+        <div className="grid min-w-0 gap-1.5 text-xs font-semibold">
           <label htmlFor="supplier-endpoint">{current ? 'Địa chỉ API' : 'Kết nối API'}</label>
-          {current ? <Input id="supplier-endpoint" value={current.endpoint} readOnly /> :
+          {current ? <Input className={botInput} id="supplier-endpoint" value={current.endpoint} readOnly /> :
             <Select value={connection} onValueChange={setConnection}>
-              <SelectTrigger id="supplier-endpoint" className="w-full"><SelectValue placeholder="Chọn shop nguồn" /></SelectTrigger>
+              <SelectTrigger id="supplier-endpoint"><SelectValue placeholder="Chọn shop nguồn" /></SelectTrigger>
               <SelectContent>
                 {Object.entries(endpoints).map(([name, url]) =>
                   <SelectItem value={name} key={name}>{name} · {new URL(url).hostname}</SelectItem>)}
               </SelectContent>
             </Select>}
         </div>
-        <label className="grid gap-1.5 text-sm">API key
-          <Input name="apiKey" type="password" autoComplete="new-password" maxLength={2000} required={!current} disabled={fixedWallet}
+        <label className="grid min-w-0 gap-1.5 text-xs font-semibold">API key
+          <Input className={botInput} name="apiKey" type="password" autoComplete="new-password" maxLength={2000} required={!current} disabled={fixedWallet}
             placeholder={current ? 'Để trống để giữ key hiện tại' : undefined} />
           {fixedWallet && <span className="text-xs text-muted-foreground">Thêm kết nối mới nếu cần đổi API key.</span>}
         </label>
-        <label className="grid gap-1.5 text-sm">Cảnh báo khi số dư dưới (₫)
-          <Input name="lowBalance" min={0} max={Number.MAX_SAFE_INTEGER} type="number" required defaultValue={current?.lowBalanceVnd ?? 0} />
+        <label className="grid min-w-0 gap-1.5 text-xs font-semibold">Cảnh báo khi số dư dưới (₫)
+          <Input className={botInput} name="lowBalance" min={0} max={Number.MAX_SAFE_INTEGER} type="number" required defaultValue={current?.lowBalanceVnd ?? 0} />
         </label>
       </div>
-      <label className="flex items-center gap-2 text-sm"><Switch checked={active} onCheckedChange={setActive} /> Cho phép đặt hàng</label>
+      <label className="flex items-center gap-2 text-xs font-semibold"><Switch checked={active} onCheckedChange={setActive} /> Cho phép đặt hàng</label>
       {save.isError && <p role="alert" className="text-sm text-destructive">{save.error.message}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="toolbarSecondary" size="toolbar" type="button" disabled={save.isPending} onClick={onClose}>Huỷ</Button>
@@ -121,10 +122,10 @@ function SuppliersForBot({ botId }: { botId: string }) {
   });
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-6">
       <PageHeader title="Nguồn hàng API" subtitle="Nạp ví tại shop nguồn. Bot dùng số dư này để mua hàng sau khi xác nhận tiền khách."
         actions={data && editing === undefined ? <Button variant="toolbarPrimary" size="toolbar" onClick={() => setEditing(null)}>
-          <Plus className="size-4" /> Thêm kết nối
+          <Plus className="size-3.5" /> Thêm kết nối
         </Button> : undefined} />
       {!botId ? <p className="text-sm text-muted-foreground">Chọn bot để quản lý nguồn hàng.</p>
         : error ? <p role="alert" className="text-sm text-destructive">{error.message}</p>
@@ -139,7 +140,7 @@ function SuppliersForBot({ botId }: { botId: string }) {
                   <th scope="col" className="px-4 py-3 font-medium">Số dư ví</th>
                   <th scope="col" className="px-4 py-3 font-medium">Ngưỡng cảnh báo</th>
                   <th scope="col" className="px-4 py-3 font-medium">Đặt hàng</th>
-                  <th scope="col" className="px-4 py-3"><span className="sr-only">Thao tác</span></th>
+                  <th scope="col" className="relative px-4 py-3"><span className="sr-only">Thao tác</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">

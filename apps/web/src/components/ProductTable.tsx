@@ -44,7 +44,7 @@ type TableProps = {
   onNotice: (notice: Notice) => void;
 };
 
-const menuItemClass = 'flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] outline-none data-[highlighted]:bg-muted [&_svg]:size-3.5';
+const menuItemClass = 'flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none data-[highlighted]:bg-muted [&_svg]:size-3.5';
 const checkClass = 'block size-4 cursor-pointer accent-primary-500';
 const stockBadge = 'inline-flex min-w-6 justify-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums';
 
@@ -100,18 +100,18 @@ function ProductRow({ product: p, botId, sorting, selected, busy, onSelect, onEd
         </div>
         {p.reservedCount > 0 && <span className="text-[10px] text-muted-foreground">Giữ {p.reservedCount}</span>}
       </td>
-      <td className="px-2"><Switch className="data-[state=checked]:bg-primary-500" checked={p.isActive} disabled={busy || sorting} onCheckedChange={() => onAction('active')} aria-label={`Bật bán ${p.name}`} /></td>
+      <td className="px-2"><Switch checked={p.isActive} disabled={busy || sorting} onCheckedChange={() => onAction('active')} aria-label={`Bật bán ${p.name}`} /></td>
       <td className="py-2 pl-2 pr-4">
         <div className="inline-flex items-center gap-1.5">
           {p.stockMode === 'ACCOUNT_POOL' && (
-            <Button size="xs" variant="secondary" className="bg-primary-50 text-primary-700 hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300" asChild>
+            <Button size="toolbar" variant="secondary" className="px-2 bg-primary-50 text-primary-700 hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300" asChild>
               <Link to={`/admin/products/${p.id}/accounts?bot_id=${botId}`}><KeyRound /> Tài khoản</Link>
             </Button>
           )}
           <Button size="toolbar" variant="toolbarSecondary" disabled={sorting || busy} onClick={onEdit}><Pencil /> Sửa</Button>
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
-              <Button variant="ghost" size="icon-xs" className="text-muted-foreground" disabled={busy || sorting} aria-label={`Cài đặt sản phẩm ${p.name}`} title="Cài đặt sản phẩm">
+              <Button variant="ghost" size="icon-sm" className="rounded-lg text-muted-foreground" disabled={busy || sorting} aria-label={`Cài đặt sản phẩm ${p.name}`} title="Cài đặt sản phẩm">
                 <Settings className="size-3.5" />
               </Button>
             </DropdownMenu.Trigger>

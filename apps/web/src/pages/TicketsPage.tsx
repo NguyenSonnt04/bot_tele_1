@@ -1,3 +1,5 @@
+import { Input } from '../components/ui/input';
+import { botInput } from '../components/bot-control-styles';
 import { Button } from '../components/ui/button';
 import { FormEvent, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -6,7 +8,6 @@ import { AlertTriangle, RefreshCw, Send } from 'lucide-react';
 import { TicketStatus } from '@bot/shared';
 import { apiFetch } from '../lib/api';
 import {
-  INPUT_CLS,
   NoticeBanner,
   PageHeader,
   SurfaceCard,
@@ -63,26 +64,32 @@ export function TicketsPage() {
   const [replyText, setReplyText] = useState('');
   const [notice, setNotice] = useState<{ msg: string; tone: 'success' | 'error' } | null>(null);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['tickets', botId, statusParam, urgentParam, unreadParam],
+  const page = Math.max(1, Number(searchParams.get('page')) || 1);
+  function changePage(nextPage: number) {
+    const params = new URLSearchParams(searchParams);
+    params.set('page', String(nextPage));
+    setSearchParams(params);
+  }
+  const { data, isLoading, error: listError } = useQuery({
+    queryKey: ['tickets', botId, statusParam, urgentParam, unreadParam, page],
     queryFn: () => {
-      const qs = new URLSearchParams({ bot_id: botId });
+      const qs = new URLSearchParams({ bot_id: botId, page: String(page) });
       if (statusParam) qs.set('status', statusParam);
       if (urgentParam) qs.set('is_urgent', urgentParam);
       if (unreadParam) qs.set('unread', unreadParam);
-      return apiFetch<{ items: TicketRow[] }>(`/admin/tickets?${qs.toString()}`);
+      return apiFetch<{ items: TicketRow[]; pagination: { totalPages: number } }>(`/admin/tickets?${qs.toString()}`);
     },
     enabled: Boolean(botId),
   });
 
-  const { data: detail } = useQuery({
-    queryKey: ['ticket-detail', selectedId],
+  const { data: detail, error: detailError, isLoading: loadingDetail } = useQuery({
+    queryKey: ['ticket-detail', selectedId, botId],
     queryFn: async () => {
-      const ticket = await apiFetch<TicketDetail>(`/admin/tickets/${selectedId}`);
+      const ticket = await apiFetch<TicketDetail>(`/admin/tickets/${selectedId}?bot_id=${botId}`);
       void qc.invalidateQueries({ queryKey: ['tickets', botId] });
       return ticket;
     },
-    enabled: Boolean(selectedId),
+    enabled: Boolean(selectedId && botId),
     refetchInterval: query => query.state.data?.order.accounts.some(acc =>
       acc.warrantyDelivery?.status === 'PENDING' || acc.warrantyDelivery?.status === 'PROCESSING',
     ) ? 5000 : false,
@@ -183,17 +190,17 @@ export function TicketsPage() {
           { label: 'Chưa đọc', active: unreadParam === 'true', params: { unread: 'true' } },
           { label: 'Đã đóng', active: statusParam === 'CLOSED', params: { status: 'CLOSED' } },
         ].map((tab) => (
-          <button
+          <Button size="toolbar" variant="ghost"
             key={tab.label}
             onClick={() => setFilter(tab.params)}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+            className={`px-3 font-semibold cursor-pointer ${
               tab.active
                 ? 'bg-white text-[#1c2220] shadow-[0_1px_3px_rgba(16,24,20,0.09)] dark:bg-[#1d2724] dark:text-white'
                 : 'text-[#64706c] hover:text-[#1c2220] dark:text-slate-400 dark:hover:text-white'
             }`}
           >
             {tab.label}
-          </button>
+          </Button>
         ))}
       </div>
 
@@ -207,7 +214,12 @@ export function TicketsPage() {
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
         <SurfaceCard className="thin-scroll divide-y divide-neutral-100 overflow-auto max-h-[640px] lg:col-span-5 dark:divide-white/[0.06]">
-          {isLoading ? (
+          {(page > 1 || (data?.pagination.totalPages ?? 0) > 1) && <div className="flex items-center justify-between p-2 text-xs">
+            <Button size="toolbar" variant="ghost" disabled={page <= 1} onClick={() => changePage(page - 1)}>Trước</Button>
+            Trang {page} / {data?.pagination.totalPages ?? '…'}
+            <Button size="toolbar" variant="ghost" disabled={page >= (data?.pagination.totalPages ?? 0)} onClick={() => changePage(page + 1)}>Sau</Button>
+          </div>}
+          {listError ? <p className="p-4 text-destructive" role="alert">{listError.message}</p> : isLoading ? (
             <div className="p-5 text-xs text-[#8b9490]">Đang tải...</div>
           ) : (data?.items.length ?? 0) === 0 ? (
             <div className="p-8 text-center text-xs text-[#8b9490]">
@@ -254,13 +266,13 @@ export function TicketsPage() {
         <SurfaceCard className="overflow-hidden lg:col-span-7">
           {!detail ? (
             <div className="p-12 text-center text-xs text-[#8b9490]">
-              Chọn một ticket bên trái để xem chi tiết & xử lý bảo hành.
+              {detailError?.message ?? (loadingDetail ? 'Đang tải…' : 'Chọn một ticket để xem chi tiết và xử lý bảo hành.')}
             </div>
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 bg-neutral-50 px-5 py-3.5 dark:border-white/[0.07] dark:bg-white/[0.02]">
                 <div>
-                  <h2 className="text-sm font-bold text-[#1c2220] dark:text-white">
+                  <h2 className="text-sm font-semibold text-[#1c2220] dark:text-white">
                     Ticket #{detail.id} · Đơn {detail.order.orderCode}
                   </h2>
                   <p className="text-xs text-[#64706c] dark:text-slate-400">
@@ -306,14 +318,14 @@ export function TicketsPage() {
                           (acc.status === 'SOLD' || acc.status === 'WARRANTY_REPLACED') && (
                           acc.warrantyDelivery?.status === 'FAILED' ? (
                             acc.warrantyDelivery.ticketId === selectedId ?
-                              <Button size="sm" variant="outline" disabled={retryWarranty.isPending}
+                              <Button size="toolbar" variant="toolbarSecondary" disabled={retryWarranty.isPending}
                                 onClick={() => retryWarranty.mutate(acc.warrantyDelivery!)}>
                                 <Send /> Gửi lại tài khoản đã cấp
                               </Button>
                               : <span>Gửi lại tại ticket #{acc.warrantyDelivery.ticketId}</span>
                           ) : acc.warrantyDelivery && acc.warrantyDelivery.status !== 'DONE' ?
                             <span>Đang gửi tài khoản…</span> :
-                          <Button size="sm" variant="outline" disabled={swapMutation.isPending}
+                          <Button size="toolbar" variant="toolbarSecondary" disabled={swapMutation.isPending}
                             onClick={() => {
                               const reason = window.prompt(
                                 'Nhập lý do lỗi (vd: Sai mật khẩu / Die offer):',
@@ -361,15 +373,16 @@ export function TicketsPage() {
                 </div>
 
                 <form onSubmit={handleReply} className="flex gap-2 border-t border-neutral-100 pt-3 dark:border-white/[0.07]">
-                  <input
+                  <Input
+                    disabled={replyMutation.isPending}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     placeholder="Nhập phản hồi gửi thẳng tới Telegram khách..."
-                    className={`${INPUT_CLS} h-8.5`}
+                    className={botInput}
                   />
                   <Button size="toolbar" variant="toolbarPrimary"
                     type="submit"
-                    disabled={replyMutation.isPending}
+                    disabled={replyMutation.isPending || !replyText.trim()}
                   >
                     <Send className="h-3.5 w-3.5" />
                     Gửi

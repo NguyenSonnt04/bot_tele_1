@@ -26,9 +26,16 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { OrdersService } from '../orders/orders.service';
 import { TicketsService } from '../tickets/tickets.service';
+import { partnerLinks } from '../partners/partner-links';
+import { PartnerService } from '../partners/partner.service';
+import { DEFAULT_BOT_UI_CONFIG } from '@bot/shared';
 import { linkShopCheckout, telegramCheckoutCode } from '../payments/shop-checkout';
 import { domesticChannelWhere, formatUsdtAmount, isBinanceReady, momoAmountsEnabled, parseDepositAmount, paymentSettings, vietQrPaymentDetails } from '../payments/payment-settings';
 import { withIcon } from './payment-message';
+
+function addBinanceButton(kb: InlineKeyboard, method: BinanceMethod, callback: string) {
+  kb.text((method === 'UID' ? '🟡 ' : 'USDT · ') + binanceLabels[method], callback).row();
+}
 
 async function vietQrPhoto(payload: string, bankCode: string) {
   try {
@@ -43,11 +50,29 @@ export interface TelegramBotDeps {
   crypto: CryptoService;
   ordersService: OrdersService;
   ticketsService: TicketsService;
+  partnerService: PartnerService;
 }
 
-const pendingTicketOrderByUser = new Map<string, bigint>();
-const pendingQtyProductByUser = new Map<string, { productId: bigint; minQty: number; maxQty: number; preorder?: boolean }>();
-const lastUiMessageIdByChat = new Map<string, number>();
+// Keep abandoned prompts and old keyboard IDs bounded even on long-running bots.
+class ChatState<T> {
+  private readonly entries = new Map<string, { value: T; expires: number }>();
+  constructor(private readonly lifetime: number) {}
+  set(key: string, value: T) {
+    this.entries.delete(key);
+    if (this.entries.size >= 20_000) this.entries.delete(this.entries.keys().next().value!);
+    this.entries.set(key, { value, expires: Date.now() + this.lifetime });
+  }
+  get(key: string) {
+    const entry = this.entries.get(key);
+    if (entry && entry.expires > Date.now()) return entry.value;
+    this.entries.delete(key);
+  }
+  has(key: string) { return this.get(key) !== undefined; }
+  delete(key: string) { this.entries.delete(key); }
+}
+const pendingTicketOrderByUser = new ChatState<bigint>(30 * 60_000);
+const pendingQtyProductByUser = new ChatState<{ productId: bigint; minQty: number; maxQty: number; preorder?: boolean }>(30 * 60_000);
+const lastUiMessageIdByChat = new ChatState<number>(24 * 3600_000);
 const customerOrderLabels: Record<OrderStatus, string> = {
   PENDING_PAYMENT: 'Chờ thanh toán', PAID: 'Đã thanh toán', DELIVERED: 'Đã giao hàng',
   EXPIRED: 'Hết hạn thanh toán', CANCELLED: 'Đã huỷ', EXCEPTION: 'Shop đang kiểm tra', REFUNDED: 'Đã hoàn tiền',
@@ -191,7 +216,7 @@ export function createShopBot(
     | { method: 'qr'; channelId: bigint }
     | { method: BinanceMethod; rate: number }
     | { method: 'reference'; id: bigint };
-  const pendingDeposit = new Map<string, DepositInput>();
+  const pendingDeposit = new ChatState<DepositInput>(30 * 60_000);
   function clearInput(ctx: Context) {
     if (!ctx.from) return;
     searchUntil.delete(ctx.from.id);
@@ -368,7 +393,10 @@ export function createShopBot(
           if (isPrivate) addMenuButton(kb, warrantyLabel, 'tickets:help', icons.warranty);
           else addMenuUrlButton(kb, warrantyLabel, `https://t.me/${ctx.me.username}?start=shop`, icons.warranty);
         }
-        if (ui.showApiBtn) addMenuButton(kb, ui.apiBtnLabel, 'menu:api', icons.api);
+        if (ui.showApiBtn) {
+          if (isPrivate) addMenuButton(kb, ui.apiBtnLabel, 'menu:api', icons.api);
+          else addMenuUrlButton(kb, ui.apiBtnLabel, `https://t.me/${ctx.me.username}?start=api`, icons.api);
+        }
         kb.row();
       }
 
@@ -880,6 +908,7 @@ export function createShopBot(
     if (await qualifyReferral(deps.prisma, botId, user.id)) await ctx.reply('🎁 Đã ghi nhận lượt mời. Shop sẽ gửi quà cho hai bạn khi kho có đủ hàng.');
     await sendQuickMenu(ctx);
     if (user.pendingTarget?.startsWith('product_')) return renderProduct(ctx, BigInt(user.pendingTarget.slice(8)));
+    if (user.pendingTarget === 'api') return renderPartnerApi(ctx);
     if (user.pendingTarget === 'invite') return shareInvitation(ctx);
     if (user.pendingTarget === 'deposit') return renderDeposit(ctx);
     return renderMainMenu(ctx);
@@ -935,7 +964,10 @@ export function createShopBot(
     const start = ctx.hasCommand('start');
     if (ctx.chat?.type === 'private') {
       if (start) clearInput(ctx);
-      else if (action) searchUntil.delete(ctx.from.id);
+      else if (action) {
+        searchUntil.delete(ctx.from.id);
+        pendingDeposit.delete(`${botId}:${ctx.from.id}`);
+      }
     }
     if (ctx.chat?.type !== 'private') {
       if (ctx.chat?.type === 'channel') return;
@@ -1242,18 +1274,51 @@ export function createShopBot(
     );
   });
 
-  bot.callbackQuery('menu:api', async (ctx) => {
-    clearPendingQty(ctx);
-    const [ui, english] = await Promise.all([getBotConfig(), usesEnglish(ctx)]);
+  async function renderPartnerApi(ctx: Context, action = 'menu:api') {
+    if (ctx.chat?.type !== 'private' || ctx.chat.id !== ctx.from?.id) {
+      return acknowledgeCallback(ctx, { text: 'Mở chat riêng với bot để quản lý API Key.', show_alert: true });
+    }
+    clearInput(ctx);
+    const [ui, english, user] = await Promise.all([getBotConfig(), usesEnglish(ctx), upsertUser(ctx)]);
+    const tr = (vi: string, en: string) => english ? en : vi;
+    const home = withIcon('🏠', english ? 'Home' : ui.homeBtnLabel);
+    const unavailable = () => safeEditOrReply(ctx,
+      tr('API hiện không khả dụng cho tài khoản này. Vui lòng liên hệ hỗ trợ.', 'API access is unavailable. Please contact support.'),
+      new InlineKeyboard().text(tr('Hỗ trợ', 'Support'), 'menu:support').text(home, 'menu:home'));
+    if (!ui.showApiBtn || !user || user.adminBlocked) return unavailable();
+    const { endpoint, docsUrl } = partnerLinks();
+    // Old messages still send partner:docs. Refresh the panel with the new URL button.
+    if (action.startsWith('partner:rotate:')) {
+      return safeEditOrReply(ctx, tr('Đổi API Key? Key cũ sẽ mất hiệu lực ngay. Bạn cần cập nhật tất cả shop đang kết nối.',
+        'Rotate your API key? The previous key will stop working immediately. Update all connected shops.'),
+        new InlineKeyboard().text(tr('Xác nhận đổi key', 'Confirm rotation'), action.replace(':rotate:', ':confirm:'))
+          .text(tr('Hủy', 'Cancel'), 'menu:api'));
+    }
+    const rotateId = action.startsWith('partner:confirm:') ? BigInt(action.split(':')[2]) : undefined;
+    const credentials = await deps.partnerService.telegramCredentials(botId, user.id, rotateId);
+    if (!credentials) return unavailable();
+    const { token, tokenId, partnerId, balanceVnd, rotated } = credentials;
     const kb = new InlineKeyboard()
-      .text(english ? '💁 Support' : ui.supportBtnLabel, 'menu:support')
-      .text(withIcon('🏠', ui.homeBtnLabel), 'menu:home');
-    await safeEditOrReply(
-      ctx,
-      `<b>🔑 API</b>\n\n${escapeHtml(ui.apiMessage)}`,
-      kb,
-    );
-  });
+      .copyText(tr('📋 Sao chép key', '📋 Copy key'), token)
+      .text(tr('🔄 Đổi API Key', '🔄 Rotate API key'), 'partner:rotate:' + tokenId).row();
+    const docsLabel = tr('📘 Tài liệu API', '📘 API documentation');
+    if (docsUrl) kb.url(docsLabel, docsUrl).row();
+    if (ui.showDepositBtn) kb.text(english ? '💳 Deposit' : ui.depositBtnLabel, 'menu:deposit').row();
+    kb.text(english ? '💁 Support' : ui.supportBtnLabel, 'menu:support').text(home, 'menu:home');
+    await safeEditOrReply(ctx, [
+      '<b>🔑 ' + tr('API Key của bạn', 'Your API key') + '</b>',
+      '<code>' + escapeHtml(token) + '</code>',
+      '💰 ' + tr('Số dư chung của bot và API', 'Shared bot and API balance') + ': <b>' + formatVnd(balanceVnd, 'VND') + '</b>\n' +
+        tr('Mã ví', 'Wallet ID') + ': <code>' + partnerId + '</code>',
+      endpoint && 'API: <code>' + escapeHtml(endpoint) + '</code>',
+      ui.apiMessage && ui.apiMessage !== DEFAULT_BOT_UI_CONFIG.apiMessage && escapeHtml(ui.apiMessage.slice(0, 700)),
+      rotated ? tr('✅ Key cũ đã mất hiệu lực. Hãy cập nhật key mới ở các shop đã kết nối.', '✅ Previous key revoked. Update your connected shops.')
+        : tr('Giữ bí mật key. Đơn API trừ tiền trực tiếp từ ví của bạn trong bot.', 'Keep your key private. API purchases debit your bot wallet directly.'),
+    ].filter(Boolean).join('\n\n'), kb);
+  }
+
+  bot.callbackQuery(/^(?:menu:api|partner:docs|partner:(?:rotate|confirm):[1-9]\d{0,18})$/, ctx =>
+    renderPartnerApi(ctx, ctx.callbackQuery.data));
 
   bot.callbackQuery(/^cat:(\d+)(?::(\d+))?$/, async (ctx) => {
     clearPendingQty(ctx);
@@ -1358,8 +1423,7 @@ export function createShopBot(
     if (chooseUsdt) {
       if (!usdt) return acknowledgeCallback(ctx, { text: 'Thanh toán USDT đang tạm dừng.', show_alert: true });
       for (const route of settings.binanceRoutes.filter(r => r.enabled)) {
-        kb.text((route.method === 'UID' ? '🟡 ' : 'USDT · ') + binanceLabels[route.method],
-          `buy:${prod.id}:${quantity}:${route.method}:${unitPrice}`).row();
+        addBinanceButton(kb, route.method, `buy:${prod.id}:${quantity}:${route.method}:${unitPrice}`);
       }
       kb.text('⬅️ Quay lại', `pay:${prod.id}:${quantity}`);
       return safeEditOrReply(ctx, [
@@ -1435,7 +1499,7 @@ export function createShopBot(
     // A new picker can place the same order immediately. Repeated taps on one
     // picker must still resolve to the same checkout, even across time buckets.
     const pickerId = ctx.callbackQuery.message?.message_id ?? ctx.callbackQuery.id;
-    const idempotencyKey = `tg:${user.id}:${productId}:${quantity}:${isQr ? 'qr' : binance ? 'binance' : method}:msg:${pickerId}`;
+    const idempotencyKey = `tg:${user.id}:${productId}:${quantity}:checkout:msg:${pickerId}`;
 
     try {
       if (method === 'bal') {
@@ -1769,7 +1833,7 @@ export function createShopBot(
         const content = encrypted ? deps.crypto.decrypt(encrypted) : '(Trống)';
         lines.push('', `» <b>Nội dung:</b>\n<pre><code class="language-chép">${escapeHtml(content)}</code></pre>`);
       } else if (await conflictsWithInventory(deps.prisma, order.accounts.map(a => a.credentialHash),
-        order.accounts.map(a => a.id), !purchase)) {
+        order.accounts.map(a => a.id))) {
         lines.push('', 'Shop cần kiểm tra tài khoản. Vui lòng liên hệ hỗ trợ trước khi sử dụng.');
       } else {
         const credentials = order.accounts.length <= 10
@@ -1863,13 +1927,7 @@ export function createShopBot(
             deadline, 'Gửi TxID và mã đơn qua Liên hệ hỗ trợ sau khi chuyển.'].join('\n');
         } else if (bank && invoice) {
           const payload = buildVietQrPayload({ ...bank, amountVnd: invoice.dueVnd, memo: invoice.transferContent });
-          let png: Buffer;
-          try {
-            png = renderVietQrCard(payload, bank.bankCode);
-          } catch {
-            png = await QRCode.toBuffer(payload, { width: 480, margin: 4 });
-          }
-          photo = new InputFile(png, 'vietqr.png');
+          photo = await vietQrPhoto(payload, bank.bankCode);
           caption = [`Đơn #${order.orderCode} · ${invoice.paidVnd > 0n ? 'Còn phải trả' : 'Số tiền'}: ${formatVnd(invoice.dueVnd, ui.currencyLabel)}`,
             invoice.transferContent, momoOffset
               ? `MoMo đã gồm ${momoOffset}đ định danh. Chuyển đúng số tiền một lần trước khi hết hạn. Không dùng lại QR cũ.`
@@ -1948,7 +2006,7 @@ export function createShopBot(
     const mode = (order.productSnapshotJson as { stockMode?: string }).stockMode ?? order.product.stockMode;
     if (mode === 'INFINITE' || !order.accounts.length) return acknowledgeCallback(ctx);
     if (await conflictsWithInventory(deps.prisma, order.accounts.map(a => a.credentialHash),
-      order.accounts.map(a => a.id), !order.supplierPurchase && mode !== 'SUPPLIER_API')) {
+      order.accounts.map(a => a.id))) {
       return acknowledgeCallback(ctx, { text: 'Shop cần kiểm tra tài khoản. Vui lòng liên hệ hỗ trợ.', show_alert: true });
     }
     const text = order.accounts
@@ -1992,7 +2050,7 @@ export function createShopBot(
     if (!user || !ctx.from) return;
     const orderId = BigInt(ctx.match[1]);
     const order = await deps.prisma.order.findFirst({
-      where: { id: orderId, botId, botUserId: user.id }, select: { orderCode: true, status: true, productSnapshotJson: true },
+      where: { id: orderId, botId, botUserId: user.id, ...customerOrders }, select: { orderCode: true, status: true, productSnapshotJson: true },
     });
     if (!order) return acknowledgeCallback(ctx, { text: 'Không tìm thấy đơn hàng' });
     clearPendingQty(ctx);
@@ -2018,6 +2076,37 @@ export function createShopBot(
     if (!text || text.startsWith('/')) return;
 
     const replied = ctx.message.reply_to_message;
+    async function replyToTicket(ticketId?: bigint) {
+      const where = { botId, botUserId: user!.id, status: { not: TicketStatus.CLOSED }, id: ticketId };
+      const open = await deps.prisma.ticket.findMany({
+        where, select: { id: true }, orderBy: { id: 'desc' }, take: 2,
+      });
+      if (!open.length) {
+        if (ticketId) await ctx.reply('Yêu cầu đã đóng hoặc không còn khả dụng.');
+        return;
+      }
+      if (open.length > 1) {
+        await ctx.reply('Bạn có nhiều yêu cầu đang mở. Hãy trả lời trực tiếp tin phản hồi của ticket cần hỗ trợ.');
+        return;
+      }
+      const id = open[0].id;
+      const saved = await deps.prisma.$transaction(async tx => {
+        const changed = await tx.ticket.updateMany({
+          where: { ...where, id }, data: { status: TicketStatus.NEED_REPLY, hasUnreadCustomerMsg: true },
+        });
+        if (!changed.count) return false;
+        await tx.ticketMessage.create({ data: { ticketId: id, senderType: TicketSenderType.CUSTOMER, content: text } });
+        return true;
+      });
+      await ctx.reply(saved ? 'Đã ghi nhận phản hồi của bạn vào ticket #' + id + '.' : 'Yêu cầu đã đóng.');
+    }
+
+    const replyTicket = replied?.from?.id === ctx.me.id && replied.text?.match(/^(?:Phản hồi ticket|Đã tạo yêu cầu hỗ trợ|Đã ghi nhận phản hồi của bạn vào ticket) #([1-9]\d{0,17})[:.]/);
+    if (replyTicket) {
+      clearInput(ctx);
+      return replyToTicket(BigInt(replyTicket[1]));
+    }
+
     const form = replied?.from?.id === ctx.me.id && replied.text?.match(/^Thông tin nhận hàng ([A-Z0-9]{3,25})\n/);
     if (form) {
       const saved = await deps.ordersService.submitDeliveryAnswer(botId, user.id, form[1], text);
@@ -2119,35 +2208,7 @@ export function createShopBot(
       return;
     }
 
-    // If user has an active open ticket, append message and mark unread + NEED_REPLY
-    const openTicket = await deps.prisma.ticket.findFirst({
-      where: {
-        botId,
-        botUserId: user.id,
-        status: { not: TicketStatus.CLOSED },
-      },
-      orderBy: { updatedAt: 'desc' },
-    });
-
-    if (openTicket) {
-      await deps.prisma.$transaction([
-        deps.prisma.ticketMessage.create({
-          data: {
-            ticketId: openTicket.id,
-            senderType: TicketSenderType.CUSTOMER,
-            content: text,
-          },
-        }),
-        deps.prisma.ticket.update({
-          where: { id: openTicket.id },
-          data: {
-            status: TicketStatus.NEED_REPLY,
-            hasUnreadCustomerMsg: true,
-          },
-        }),
-      ]);
-      await ctx.reply(`Đã ghi nhận phản hồi của bạn vào ticket #${openTicket.id}.`);
-    }
+    await replyToTicket();
   });
 
   return bot;

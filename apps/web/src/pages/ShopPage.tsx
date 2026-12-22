@@ -65,6 +65,7 @@ function OrderPayment({ order, onNew, cancel, cancelling }: {
   order: Order; onNew: () => void; cancel: () => void; cancelling: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const [newPurchase, setNewPurchase] = useState(false);
   const { payment, qrUrl, status, orderCode } = order;
   const [now, setNow] = useState(Date.now());
   const [failedQr, setFailedQr] = useState('');
@@ -145,6 +146,13 @@ function OrderPayment({ order, onNew, cancel, cancelling }: {
       <p className="rounded-md bg-muted p-3 text-sm leading-relaxed" role="status">{expired
         ? 'Hóa đơn đã hết hạn. Nếu tiền đã chuyển, hãy theo dõi tại đây hoặc gửi mã đơn cho shop qua Telegram.'
         : deliveryText[status] ?? 'Đang kiểm tra trạng thái đơn hàng.'}</p>
+      {['EXCEPTION', 'PAID'].includes(status) && !order.deliveryPrompt && <div className="mt-4 space-y-2">
+        {newPurchase ? <>
+          <p className="text-sm">Đơn {orderCode} đã nhận tiền. Không chuyển lại. Bạn vẫn có thể theo dõi đơn này trong Telegram.</p>
+          <Button type="button" onClick={onNew}>Xác nhận mua riêng đơn khác</Button>
+          <Button type="button" variant="ghost" onClick={() => setNewPurchase(false)}>Ở lại</Button>
+        </> : <Button type="button" variant="outline" onClick={() => setNewPurchase(true)}>Mua đơn mới</Button>}
+      </div>}
       {(expired || ['DELIVERED', 'CANCELLED', 'REFUNDED'].includes(status)) &&
         <Button type="button" variant="outline" onClick={onNew} className="mt-4">Mua đơn mới</Button>}
     </>}

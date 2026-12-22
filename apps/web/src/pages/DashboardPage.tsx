@@ -13,7 +13,6 @@ import {
   Package,
   PackagePlus,
   Palette,
-  Plus,
   RefreshCw,
   Send,
   ShoppingCart,
@@ -190,12 +189,6 @@ export function DashboardPage({ showStaff }: { showStaff: boolean }) {
                 Nạp kho sản phẩm
               </Link>
             </Button>
-            <Button asChild size="toolbar" variant="toolbarPrimary">
-              <Link to={`/admin/orders?bot_id=${botId}`}>
-                <Plus className="h-4 w-4" />
-                Tạo đơn test
-              </Link>
-            </Button>
           </>
         }
       />
@@ -304,10 +297,10 @@ export function DashboardPage({ showStaff }: { showStaff: boolean }) {
                   </span>
                   <div>
                     <div className="text-[13px] font-semibold text-[#1c2220] dark:text-white">
-                      Kiểm thử đơn hàng &amp; Vận hành thực tế
+                      Theo dõi đơn hàng
                     </div>
                     <p className="mt-0.5 leading-relaxed">
-                      Mở Telegram gõ <code className="rounded bg-black/[0.06] px-1.5 py-0.5 font-mono text-[11px] dark:bg-white/10">/start</code> hoặc vào mục <b>Đơn hàng → Tạo đơn test</b> để kiểm tra luồng giữ kho, thanh toán, tự động giao tài khoản và xử lý bảo hành 1-1.
+                      Vào mục <b>Đơn hàng</b> để theo dõi thanh toán, kiểm tra tình trạng giao hàng và xử lý các đơn cần hỗ trợ.
                     </p>
                   </div>
                 </div>
@@ -316,7 +309,7 @@ export function DashboardPage({ showStaff }: { showStaff: boolean }) {
                     to={`/admin/orders?bot_id=${botId}`}
                     onClick={() => setShowGuide(false)}
                   >
-                    Thử tạo đơn
+                    Xem đơn hàng
                     <ArrowUpRight className="h-3.5 w-3.5" />
                   </Link>
                 </Button>
@@ -393,7 +386,7 @@ export function DashboardPage({ showStaff }: { showStaff: boolean }) {
                   icon: ShoppingCart,
                   title: 'Đơn hàng',
                   to: `/admin/orders?bot_id=${botId}`,
-                  desc: 'Theo dõi đơn Chờ thanh toán, Đã thanh toán, Đã giao, Hết hạn hoặc Hoàn tiền. Hỗ trợ xác nhận thanh toán, giao hàng tự động/thủ công và tạo đơn test kiểm tra kho.',
+                  desc: 'Theo dõi đơn Chờ thanh toán, Đã thanh toán, Đã giao, Hết hạn hoặc Hoàn tiền. Hỗ trợ xác nhận thanh toán, giao hàng tự động hoặc thủ công.',
                 },
                 {
                   icon: Users,
@@ -511,7 +504,7 @@ export function DashboardPage({ showStaff }: { showStaff: boolean }) {
 
       <section aria-labelledby="dashboard-overview">
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <h2 id="dashboard-overview" className="text-sm font-bold text-ink dark:text-white">
+          <h2 id="dashboard-overview" className="text-sm font-semibold text-ink dark:text-white">
             Doanh thu & khách mới
           </h2>
           <div className="flex items-center gap-2.5 text-xs text-[#64706c] dark:text-slate-400">
@@ -572,7 +565,7 @@ export function DashboardPage({ showStaff }: { showStaff: boolean }) {
         operations={
           <section className="border-t border-hairline px-4 pb-4 pt-4 sm:px-5 dark:border-white/[0.08]">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-ink dark:text-white">Vận hành</h2>
+              <h2 className="text-sm font-semibold text-ink dark:text-white">Vận hành</h2>
               <Link to={`/admin/bots${botQuery}`}
                 className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold text-[#55635d] transition-colors hover:bg-neutral-100 focus-visible:outline-primary-500 dark:text-slate-300 dark:hover:bg-white/10">
                 <Bot className="size-3.5" aria-hidden="true" />
@@ -598,7 +591,7 @@ export function DashboardPage({ showStaff }: { showStaff: boolean }) {
       />
       <SurfaceCard className="overflow-hidden">
         <div className="flex items-center justify-between gap-3 border-b border-hairline px-4 py-4 sm:px-5 dark:border-white/[0.08]">
-          <h2 className="text-sm font-bold text-ink dark:text-white">
+          <h2 className="text-sm font-semibold text-ink dark:text-white">
             Đơn hàng gần đây
           </h2>
           <Link

@@ -5,7 +5,7 @@ import { apiFetch } from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { NoticeBanner } from '../components/ui';
-import { botInput, botMenu, botOption, botSelect, botSwitch } from '../components/bot-control-styles';
+import { botInput } from '../components/bot-control-styles';
 import { Switch } from '../components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 
@@ -52,11 +52,11 @@ function ThreadPicker({ group, value, onChange, refresh, loading, error, disable
     <label htmlFor={label} className="text-xs font-semibold">Chủ đề nhận thông báo</label>
     <div className="flex flex-wrap items-center gap-2">
       <Select value={String(value)} onValueChange={id => { addLink.reset(); onChange(Number(id)); }} disabled={disabled || loading || addLink.isPending}>
-        <SelectTrigger size="sm" id={label} className={`${botSelect} sm:w-80`}><SelectValue /></SelectTrigger>
-        <SelectContent position="popper" align="start" className={botMenu}>
-          <SelectItem className={botOption} value="0">Chủ đề chung (General)</SelectItem>
-          {group.threads.map(t => <SelectItem className={botOption} key={t.threadId} value={String(t.threadId)}>{threadLabel(t.threadId, t.name)}</SelectItem>)}
-          <SelectItem className={botOption} value="-1">Dán liên kết chủ đề…</SelectItem>
+        <SelectTrigger size="sm" id={label} className="sm:w-80"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="0">Chủ đề chung (General)</SelectItem>
+          {group.threads.map(t => <SelectItem key={t.threadId} value={String(t.threadId)}>{threadLabel(t.threadId, t.name)}</SelectItem>)}
+          <SelectItem value="-1">Dán liên kết chủ đề…</SelectItem>
         </SelectContent>
       </Select>
       <Button type="button" size="toolbar" variant="toolbarSecondary" disabled={disabled || loading} onClick={refresh}><RefreshCw />Tải lại chủ đề</Button>
@@ -82,7 +82,7 @@ function TopicSwitches({ flags, disabled, onChange }: { flags: Flags; disabled: 
   return <div className="grid gap-3 lg:grid-cols-3">{topics.map(([key, label, hint]) =>
     <label key={key} className="flex min-w-0 cursor-pointer items-center justify-between gap-3 rounded-lg border border-border px-3 py-3">
       <span className="text-xs font-semibold">{label}<span className="mt-1 block text-xs font-normal leading-relaxed text-muted-foreground">{hint}</span></span>
-      <Switch className={botSwitch} checked={flags[key]} disabled={disabled} onCheckedChange={value => onChange(key, value)} aria-label={label} />
+      <Switch checked={flags[key]} disabled={disabled} onCheckedChange={value => onChange(key, value)} aria-label={label} />
     </label>)}</div>;
 }
 

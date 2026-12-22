@@ -2,6 +2,10 @@ import { Prisma } from '@prisma/client';
 import { aliasKey, evidenceKey, reportsKey, reviewKey } from './bank-reconciliation';
 import { domesticProviders } from './payment-settings';
 
+// Only ordinary, settled history can age out. Incoming exceptions may still
+// need original bank evidence, including a surplus or a second transfer.
+export const openReceiptStatuses = ['UNMATCHED', 'LATE_EXPIRED', 'OVERPAID', 'DUPLICATE'] as const;
+
 // ACB statements can contain only a date. Include today and the preceding
 // fourteen banking days, starting at midnight in Vietnam (UTC+7).
 export function historyStart(now = Date.now()) {
@@ -17,6 +21,7 @@ export async function pruneHistoryBatch(tx: Prisma.TransactionClient, cutoff: Da
     SELECT id FROM payment_transactions
     WHERE id > ${after} AND occurred_at < (${cutoff}::timestamptz AT TIME ZONE 'UTC')
       AND provider::text IN (${Prisma.join(domesticProviders)})
+      AND NOT (direction = 'IN' AND match_status::text IN (${Prisma.join(openReceiptStatuses)}))
       AND NOT (raw_payload_json ?| ARRAY[${reviewKey}, ${evidenceKey}, ${reportsKey}]::text[])
     ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED
   `;

@@ -84,8 +84,8 @@ export class TicketsController {
   }
 
   @Get(':id')
-  getById(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
-    return this.ticketsService.getById(BigInt(id), admin.id);
+  getById(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }, @Query('bot_id') botId?: string) {
+    return this.ticketsService.getById(BigInt(id), admin.id, botId ? BigInt(botId) : undefined);
   }
 
   @Post(':id/reply')

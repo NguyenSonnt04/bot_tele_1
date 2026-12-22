@@ -1,6 +1,7 @@
 import { assertBotAccess, hasBotAccess, inventoryRoles, supportRoles } from '../../common/guards/bot-access';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   Optional,
@@ -89,6 +90,8 @@ export class AccountsService {
           status: true,
           credentialEncrypted: true,
           orderId: true,
+          partnerOrderId: true,
+          replacedFromId: true,
           reservedUntil: true,
           defectReason: true,
           createdAt: true,
@@ -104,6 +107,8 @@ export class AccountsService {
         id: row.id,
         status: row.status,
         canReveal: canViewSold || inventoryStatuses.includes(row.status),
+        canDelete: row.status === 'AVAILABLE' && !row.orderId && !row.partnerOrderId &&
+          !row.soldAt && !row.replacedFromId && !row.reservedUntil,
         maskedCredential: this.crypto.maskCredential(plain),
         orderId: row.orderId,
         orderCode: row.order?.orderCode ?? null,
@@ -320,27 +325,44 @@ export class AccountsService {
   }
 
   async reveal(accountId: bigint, actorId: bigint, ipAddress?: string) {
+    const [account] = await this.revealMany(undefined, [accountId], actorId, ipAddress);
+    return account;
+  }
+
+  async revealMany(productId: bigint | undefined, ids: bigint[], actorId: bigint, ipAddress?: string) {
     return this.prisma.$transaction(async tx => {
-      const [account] = await tx.$queryRaw<{
+      const accounts = await tx.$queryRaw<{
         id: bigint; botId: bigint; productId: bigint; status: AccountStatus; credentialEncrypted: string;
       }[]>`
         SELECT id, bot_id AS "botId", product_id AS "productId", status::text AS status,
                credential_encrypted AS "credentialEncrypted"
-        FROM product_accounts WHERE id = ${accountId} FOR SHARE
+        FROM product_accounts WHERE id IN (${Prisma.join(ids)})
+        ${productId === undefined ? Prisma.empty : Prisma.sql`AND product_id = ${productId}`}
+        ORDER BY id FOR SHARE
       `;
-      if (!account) throw new NotFoundException('Không tìm thấy tài khoản');
-      const roles = inventoryStatuses.includes(account.status) ? inventoryRoles : supportRoles;
-      await assertBotAccess(tx, actorId, account.botId, roles);
-      await tx.auditLog.create({ data: {
-        actorId, botId: account.botId, action: 'ACCOUNT_REVEAL', targetType: 'product_accounts',
-        targetId: String(account.id), metadataRedacted: { productId: String(account.productId), status: account.status },
-        ipAddress,
-      } });
-      return {
+      const botId = accounts[0]?.botId;
+      if (!botId || accounts.length !== ids.length || accounts.some(row => row.botId !== botId)) {
+        throw new NotFoundException('Không tìm thấy tài khoản trong kho này.');
+      }
+      // Check current statuses under the same lock before decrypting any row.
+      if (accounts.some(row => inventoryStatuses.includes(row.status))) {
+        await assertBotAccess(tx, actorId, botId, inventoryRoles);
+      }
+      if (accounts.some(row => !inventoryStatuses.includes(row.status))) {
+        await assertBotAccess(tx, actorId, botId, supportRoles);
+      }
+      await tx.auditLog.createMany({
+        data: accounts.map(account => ({
+          actorId, botId, action: 'ACCOUNT_REVEAL', targetType: 'product_accounts',
+          targetId: String(account.id), metadataRedacted: { productId: String(account.productId), status: account.status },
+          ipAddress,
+        })),
+      });
+      return accounts.map(account => ({
         id: account.id,
         status: account.status,
         credential: this.crypto.decrypt(account.credentialEncrypted),
-      };
+      }));
     });
   }
 
@@ -408,26 +430,42 @@ export class AccountsService {
   async remove(accountId: bigint, actorId: bigint) {
     const account = await this.prisma.productAccount.findUnique({
       where: { id: accountId },
+      select: { productId: true },
     });
     if (!account) throw new NotFoundException('Không tìm thấy tài khoản');
-    await assertBotAccess(this.prisma, actorId, account.botId, inventoryRoles);
-
-    if (account.status !== AccountStatus.AVAILABLE) {
-      throw new BadRequestException(
-        `Cấm xoá cứng tài khoản ở trạng thái ${account.status} để bảo toàn đối soát kho`,
-      );
-    }
-
-    await this.prisma.productAccount.delete({ where: { id: accountId, status: AccountStatus.AVAILABLE } });
-    await this.audit.log({
-      actorId,
-      botId: account.botId,
-      action: 'ACCOUNT_DELETE',
-      targetType: 'product_accounts',
-      targetId: account.id,
-      metadataRedacted: { productId: Number(account.productId) },
-    });
-
+    await this.removeMany(account.productId, [accountId], actorId);
     return { deleted: true };
+  }
+
+  async removeMany(productId: bigint, ids: bigint[], actorId: bigint) {
+    const product = await this.prisma.product.findUnique({ where: { id: productId }, select: { botId: true } });
+    if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
+    const { botId } = product;
+    await assertBotAccess(this.prisma, actorId, botId, inventoryRoles);
+
+    return this.prisma.$transaction(async tx => {
+      const scope = { id: { in: ids }, productId, botId };
+      // Recheck eligibility in the DELETE itself. A partial match rolls back the entire batch.
+      const deleted = await tx.productAccount.deleteMany({
+        where: {
+          ...scope, status: 'AVAILABLE', orderId: null, partnerOrderId: null,
+          soldAt: null, replacedFromId: null, reservedUntil: null,
+        },
+      });
+      if (deleted.count !== ids.length) {
+        const locked = await tx.productAccount.findMany({ where: scope, select: { id: true } });
+        const reason = locked.length
+          ? `Tài khoản ${locked.map(row => '#' + row.id).join(', ')} không còn đủ điều kiện xóa.`
+          : 'Danh sách tài khoản đã thay đổi.';
+        throw new ConflictException(reason + ' Chưa xóa tài khoản nào.');
+      }
+      await tx.auditLog.createMany({
+        data: ids.map(id => ({
+          actorId, botId, action: 'ACCOUNT_DELETE', targetType: 'product_accounts',
+          targetId: String(id), metadataRedacted: { productId: String(productId) },
+        })),
+      });
+      return { deletedCount: deleted.count };
+    });
   }
 }

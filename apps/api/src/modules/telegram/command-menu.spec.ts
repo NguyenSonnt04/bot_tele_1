@@ -12,7 +12,7 @@ async function shop() {
     category: { findMany: async () => [] },
     order: { count: async () => 0, findMany: async () => [] },
     paymentChannel: { findFirst: async () => null },
-    ticket: { findFirst: async () => null },
+    ticket: { findMany: async () => [] },
     referral: { updateMany: async () => ({ count: 0 }) },
     $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),
   };

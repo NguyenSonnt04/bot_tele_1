@@ -1,5 +1,6 @@
+import { botInput } from '../components/bot-control-styles';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { formatVnd } from '@bot/shared';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, History, Landmark, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
@@ -13,13 +14,15 @@ type Id = number | string;
 type Transfer = {
   id: Id; providerTxId: string; direction: 'IN' | 'OUT'; amountVnd: Id; occurredAt: string;
   transferContent: string; matchStatus: string; allocations: { allocatedVnd: Id; order: { id: Id; orderCode: string } }[];
+  rejectedDuplicate?: boolean;
+  refundBlocked?: boolean;
   walletDeposit?: { user: { telegramUserId: Id } } | null;
 };
 type PaymentData = { transactions: Transfer[]; total: number; next: Id | null };
 export const matchLabels: Record<string, string> = {
   REVIEW: 'Chờ đối soát',
   MATCHED: 'Đã khớp', PARTIAL: 'Chuyển thiếu', OVERPAID: 'Chuyển dư',
-  UNMATCHED: 'Chưa khớp', DUPLICATE: 'Thu trùng', LATE_EXPIRED: 'Đơn hết hạn hoặc đã hủy',
+  UNMATCHED: 'Chưa khớp', DUPLICATE: 'Thu trùng', LATE_EXPIRED: 'Tiền đến sau hạn, hủy hoặc hoàn',
 };
 const timeZone = 'Asia/Ho_Chi_Minh';
 const date = new Intl.DateTimeFormat('vi-VN', { timeZone, day: '2-digit', month: '2-digit', year: 'numeric' });
@@ -39,7 +42,68 @@ function TransferStatus({ row }: { row: Transfer }) {
   </span>;
 }
 
-function TransferDetails({ row }: { row: Transfer }) {
+type MatchTarget = { orderCode: string; telegramUserId: string; status: string; due: string };
+
+function ManualMatch({ botId, row, remaining }: { botId: string; row: Transfer; remaining: bigint }) {
+  const client = useQueryClient();
+  const [input, setInput] = useState('');
+  const [code, setCode] = useState('');
+  const [reason, setReason] = useState('');
+  const lookup = useQuery({
+    queryKey: ['match-target', botId, row.id, code],
+    queryFn: ({ signal }) => apiFetch<MatchTarget>(
+      '/admin/payments/match-target?' + new URLSearchParams({ bot_id: botId, orderCode: code }), { signal }),
+    enabled: !!code, retry: false, staleTime: 0,
+  });
+  const target = lookup.data;
+  const save = useMutation({
+    mutationFn: (order: MatchTarget) => apiFetch<{ matchStatus: string }>(
+      '/admin/payments/transactions/' + row.id + '/match?bot_id=' + botId, {
+        method: 'POST', body: JSON.stringify({
+          orderCode: order.orderCode, reason: reason.trim(), available: String(remaining), due: order.due, status: order.status,
+        }),
+      }),
+    onSettled: () => refreshPaymentViews(client),
+  });
+  return <div className="space-y-2 border-t pt-3 md:col-span-2">
+    <dt className="font-semibold">Ghép thủ công · Còn {formatVnd(remaining)} chưa gán</dt>
+    <dd className="space-y-2">
+      <div className="flex gap-2">
+        <Input aria-label="Mã đơn đích" placeholder="Mã đơn đích" maxLength={25} className={botInput}
+          value={input} disabled={save.isPending} onChange={e => {
+            setInput(e.target.value.trim().toUpperCase());
+            setCode('');
+            save.reset();
+          }} />
+        <Button type="button" size="toolbar" variant="toolbarSecondary"
+          disabled={!/^[A-Z0-9]{3,25}$/.test(input) || lookup.isFetching || save.isPending}
+          onClick={() => code === input ? void lookup.refetch() : setCode(input)}>Kiểm tra đơn</Button>
+      </div>
+      {target && !lookup.isError && !lookup.isFetching && <>
+        <p>Đơn {target.orderCode} · Telegram {target.telegramUserId} · Còn thiếu {formatVnd(target.due)}</p>
+        <p className="text-amber-800 dark:text-amber-300">
+          {target.status === 'CANCELLED' ? 'Đơn đã hủy. ' : target.status === 'EXPIRED' ? 'Đơn đã hết hạn. ' : ''}
+          Nếu đủ tiền, hệ thống có thể giao hàng ngay. Kiểm tra người nhận và chứng từ trước khi xác nhận.
+        </p>
+        <Input aria-label="Lý do ghép" placeholder="Lý do và chứng từ đối chiếu" value={reason}
+          disabled={save.isPending} className={botInput} maxLength={500} onChange={e => setReason(e.target.value)} />
+        <Button type="button" size="toolbar" variant="toolbarPrimary" disabled={reason.trim().length < 3 || save.isPending || save.isSuccess}
+          onClick={() => save.mutate(target)}>
+          Xác nhận ghép {formatVnd(remaining < BigInt(target.due) ? remaining : BigInt(target.due))}
+        </Button>
+      </>}
+      {(save.error || lookup.error) && <p role="alert" className="text-destructive">{(save.error ?? lookup.error)?.message}</p>}
+      {save.isSuccess && <p role="status">Đã ghép · {matchLabels[save.data.matchStatus]}</p>}
+    </dd>
+  </div>;
+}
+
+export function refreshPaymentViews(client: QueryClient) {
+  return Promise.all(['domestic-payments', 'match-target', 'orders', 'order-detail', 'products', 'product-accounts',
+    'dashboard', 'shop-catalog', 'users', 'bot-users'].map(key => client.invalidateQueries({ queryKey: [key] })));
+}
+
+function TransferDetails({ row, botId }: { row: Transfer; botId: string }) {
   const [copied, setCopied] = useState(false);
   const details = useRef<HTMLDListElement>(null);
   useLayoutEffect(() => {
@@ -85,10 +149,14 @@ function TransferDetails({ row }: { row: Transfer }) {
       {row.allocations.map(part => <dd key={part.order.id}>{part.order.orderCode} · {formatVnd(part.allocatedVnd)}</dd>)}
       {remaining > 0n && <dd>Còn {formatVnd(remaining)} chưa gán</dd>}
     </div>}
+    {row.refundBlocked && <div className="md:col-span-2"><dt>Phiếu hoàn tiền</dt><dd>Đang xử lý hoặc đã hoàn. Không thể ghép khoản thu này.</dd></div>}
+    {row.direction === 'IN' && remaining > 0n && !row.walletDeposit && !row.rejectedDuplicate && !row.refundBlocked &&
+      !['REVIEW', 'MATCHED'].includes(row.matchStatus) &&
+      <ManualMatch key={String(row.id) + '-' + remaining} botId={botId} row={row} remaining={remaining} />}
   </dl>;
 }
 
-function TransferTable({ rows }: { rows: Transfer[] }) {
+function TransferTable({ rows, botId }: { rows: Transfer[]; botId: string }) {
   const [expanded, setExpanded] = useState<Id | null>(null);
   return <table className="block w-full text-left text-xs leading-4 md:table md:table-fixed">
     <thead className="sticky top-0 z-10 hidden bg-neutral-50 text-[11px] text-muted-foreground md:table-header-group dark:bg-[#1a221f]">
@@ -143,7 +211,7 @@ function TransferTable({ rows }: { rows: Transfer[] }) {
               </div>
             </td>
           </tr>
-          {open && <tr className="block md:table-row"><td colSpan={5} className="block p-0 md:table-cell"><TransferDetails row={row} /></td></tr>}
+          {open && <tr className="block md:table-row"><td colSpan={5} className="block p-0 md:table-cell"><TransferDetails row={row} botId={botId} /></td></tr>}
         </Fragment>;
       })}
     </tbody>
@@ -234,19 +302,19 @@ export function PaymentHistoryDialog({ botId, method, channel, onSaved }: Props)
           <Landmark aria-hidden="true" className="size-4" />
         </span>
         <DialogHeader className="min-w-0 flex-1 gap-0.5 text-left">
-          <DialogTitle ref={title} tabIndex={-1} className="text-[15px] leading-5 font-semibold tracking-[-0.015em] outline-none">Lịch sử giao dịch</DialogTitle>
+          <DialogTitle ref={title} tabIndex={-1} className="tracking-[-0.015em] outline-none">Lịch sử giao dịch</DialogTitle>
           <DialogDescription className="text-xs leading-4 wrap-anywhere">
             {channel.bankCode} · {channel.accountNumber}<span className="hidden sm:inline"> · {domesticMethods[method]}</span>
-            <span className="block sm:inline"><span className="hidden sm:inline"> · </span>15 ngày gần nhất</span>
+            <span className="block sm:inline"><span className="hidden sm:inline"> · </span>15 ngày gần nhất và khoản thu cần đối soát</span>
           </DialogDescription>
         </DialogHeader>
-        <Button size="icon-sm" variant="ghost" aria-label="Làm mới" title="Làm mới" className="size-7 rounded-md text-muted-foreground"
+        <Button size="icon-sm" variant="ghost" aria-label="Làm mới" title="Làm mới" className="text-muted-foreground"
           disabled={query.isFetching || save.isPending} onClick={() => { if (cursor) setCursors([]); else query.refetch(); }}>
           <RefreshCw aria-hidden="true" className={`size-3.5 ${query.isFetching ? 'motion-safe:animate-spin' : ''}`} />
         </Button>
         <span className="h-4 w-px bg-border" />
         <DialogClose asChild>
-          <Button variant="ghost" size="icon-sm" aria-label="Đóng hộp thoại" disabled={save.isPending} className="size-7 rounded-md text-muted-foreground"><X className="size-3.5" /></Button>
+          <Button variant="ghost" size="icon-sm" aria-label="Đóng hộp thoại" disabled={save.isPending} className="text-muted-foreground"><X className="size-3.5" /></Button>
         </DialogClose>
       </div>
       {!recording && <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
@@ -254,29 +322,29 @@ export function PaymentHistoryDialog({ botId, method, channel, onSaved }: Props)
           <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input type="text" value={input} onChange={event => setInput(event.target.value)} maxLength={100}
             placeholder="Tìm nội dung hoặc mã…" aria-label="Tìm giao dịch" title="Tìm nội dung, mã giao dịch hoặc mã đơn hàng"
-            className="h-7 rounded-md border-border pr-7 pl-8 text-xs shadow-none focus-visible:border-primary-500 focus-visible:ring-primary-500/10 md:text-xs" />
-          {input && <Button variant="ghost" size="icon-xs" aria-label="Xóa tìm kiếm" className="absolute top-0.5 right-0.5" onClick={() => setInput('')}><X /></Button>}
+            className={`${botInput} pr-7 pl-8`} />
+          {input && <Button variant="ghost" size="icon-xs" aria-label="Xóa tìm kiếm" className="absolute top-1/2 right-1 -translate-y-1/2" onClick={() => setInput('')}><X /></Button>}
         </div>
         <div className="flex items-center gap-2">
           <div role="group" aria-label="Loại giao dịch" className="flex rounded-lg bg-muted p-0.5">
             {directions.map(([key, label]) => <Button key={key} variant="ghost" size="toolbar" aria-pressed={direction === key}
-              className="h-6 rounded-md px-2.5 text-xs text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+              className="px-2.5 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
               onClick={() => { setDirection(key); setCursors([]); }}>{label}</Button>)}
           </div>
-          {bank && <Button size="toolbar" variant="toolbarSecondary" aria-label="Ghi giao dịch" title="Ghi giao dịch" className="h-7"
+          {bank && <Button size="toolbar" variant="toolbarSecondary" aria-label="Ghi giao dịch" title="Ghi giao dịch"
             onClick={() => setRecording(true)}><Plus aria-hidden="true" /><span className="hidden md:inline">Ghi giao dịch</span></Button>}
         </div>
       </div>}
       {query.isError && <p role="alert" className="px-5 py-3 text-xs text-destructive">{query.error.message}</p>}
       <div key={recording ? 'record' : viewKey} className={`thin-scroll mx-4 min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-border motion-safe:scroll-smooth sm:mx-5 ${recording ? 'mt-4 mb-5' : 'flex-1'}`} aria-busy={query.isFetching}>
-        {recording && <form className="grid gap-3 px-4 py-4 text-xs sm:grid-cols-2 sm:px-5 [&_input]:h-8 [&_input]:text-xs" onSubmit={event => {
+        {recording && <form className="grid gap-3 px-4 py-4 text-xs sm:grid-cols-2 sm:px-5" onSubmit={event => {
           const body = formValues(event);
           save.mutate({ ...body, channelId: String(channel.id), occurredAt: new Date(body.occurredAt + '+07:00').toISOString() });
         }}>
-          <label className="grid gap-1">Mã tham chiếu trên sao kê<Input autoFocus name="reference" required minLength={3} maxLength={100} /></label>
-          <label className="grid gap-1">Số tiền (VND)<Input name="amountVnd" inputMode="numeric" required pattern="[1-9][0-9]{0,14}" /></label>
-          <label className="grid gap-1">Thời gian giao dịch (GMT+7)<Input name="occurredAt" type="datetime-local" step={1} required /></label>
-          <label className="grid gap-1">Nội dung chuyển khoản<Input name="content" maxLength={512} /></label>
+          <label className="grid min-w-0 gap-1.5 font-semibold">Mã tham chiếu trên sao kê<Input className={botInput} autoFocus name="reference" required minLength={3} maxLength={100} /></label>
+          <label className="grid min-w-0 gap-1.5 font-semibold">Số tiền (VND)<Input className={botInput} name="amountVnd" inputMode="numeric" required pattern="[1-9][0-9]{0,14}" /></label>
+          <label className="grid min-w-0 gap-1.5 font-semibold">Thời gian giao dịch (GMT+7)<Input className={botInput} name="occurredAt" type="datetime-local" step={1} required /></label>
+          <label className="grid min-w-0 gap-1.5 font-semibold">Nội dung chuyển khoản<Input className={botInput} name="content" maxLength={512} /></label>
           {save.isError && <p role="alert" className="text-destructive sm:col-span-2">{save.error.message}</p>}
           <div className="flex gap-2 sm:col-span-2">
             <Button variant="toolbarPrimary" size="toolbar" disabled={save.isPending}>Ghi nhận</Button>
@@ -286,7 +354,7 @@ export function PaymentHistoryDialog({ botId, method, channel, onSaved }: Props)
         </form>}
         {!recording && (query.isPending
           ? <div className="grid h-full place-items-center text-xs text-muted-foreground" role="status">Đang tải giao dịch…</div>
-          : data && (data.transactions.length ? <TransferTable rows={data.transactions} /> :
+          : data && (data.transactions.length ? <TransferTable rows={data.transactions} botId={botId} /> :
             <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground">
               <History className="mb-1 size-6 opacity-60" aria-hidden="true" />
               <p>{filtered ? 'Không tìm thấy giao dịch phù hợp.' : 'Chưa có giao dịch.'}</p>
@@ -299,12 +367,12 @@ export function PaymentHistoryDialog({ botId, method, channel, onSaved }: Props)
           {data.total}<span className="hidden sm:inline"> giao dịch</span>
         </span>
         <div className="flex items-center gap-1.5 sm:gap-3">
-          <Button variant="toolbarSecondary" size="toolbar" className="h-7 px-2" aria-label="Trang trước"
+          <Button variant="toolbarSecondary" size="toolbar" className="px-2" aria-label="Trang trước"
             disabled={!cursor || query.isFetching} onClick={() => setCursors(cursors.slice(0, -1))}>
             <ChevronLeft /><span className="hidden sm:inline">Trang trước</span>
           </Button>
           <span className="tabular-nums">{page} / {pageCount}</span>
-          <Button variant="toolbarSecondary" size="toolbar" className="h-7 px-2" aria-label="Trang sau"
+          <Button variant="toolbarSecondary" size="toolbar" className="px-2" aria-label="Trang sau"
             disabled={!data.next || query.isFetching} onClick={() => { if (data.next) setCursors([...cursors, data.next]); }}>
             Trang sau<ChevronRight />
           </Button>

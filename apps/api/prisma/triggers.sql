@@ -3,6 +3,7 @@ CREATE INDEX IF NOT EXISTS idx_accounts_available_pick
   ON product_accounts (product_id, id)
   WHERE status = 'AVAILABLE';
 
+-- statement-breakpoint
 -- Atomic stock counter trigger: keeps products.available_count / reserved_count / sold_count / warranty_replaced_count / defective_count
 -- always synchronized with product_accounts rows.
 CREATE OR REPLACE FUNCTION sync_product_account_counters()
@@ -56,9 +57,47 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS trg_sync_product_account_counters ON product_accounts;
+-- statement-breakpoint
+-- One update per affected product, even for a 10,000-row import or removal.
+-- Both transition tables use the same name. Apply deltas in stable lock order.
+CREATE OR REPLACE FUNCTION sync_product_account_batch()
+RETURNS TRIGGER AS $$
+DECLARE
+  counts record;
+  delta integer := CASE WHEN TG_OP = 'INSERT' THEN 1 ELSE -1 END;
+BEGIN
+  FOR counts IN
+    SELECT product_id,
+      count(*) FILTER (WHERE status = 'AVAILABLE') AS available,
+      count(*) FILTER (WHERE status = 'RESERVED') AS reserved,
+      count(*) FILTER (WHERE status = 'SOLD') AS sold,
+      count(*) FILTER (WHERE status = 'WARRANTY_REPLACED') AS replaced,
+      count(*) FILTER (WHERE status = 'DEFECTIVE') AS defective
+    FROM changed_accounts GROUP BY product_id ORDER BY product_id
+  LOOP
+    UPDATE products SET
+      available_count = GREATEST(0, available_count + delta * counts.available),
+      reserved_count = GREATEST(0, reserved_count + delta * counts.reserved),
+      sold_count = GREATEST(0, sold_count + delta * counts.sold),
+      warranty_replaced_count = GREATEST(0, warranty_replaced_count + delta * counts.replaced),
+      defective_count = GREATEST(0, defective_count + delta * counts.defective)
+    WHERE id = counts.product_id;
+  END LOOP;
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
 
-CREATE TRIGGER trg_sync_product_account_counters
-AFTER INSERT OR UPDATE OR DELETE ON product_accounts
-FOR EACH ROW
-EXECUTE FUNCTION sync_product_account_counters();
+-- statement-breakpoint
+CREATE OR REPLACE TRIGGER trg_sync_product_account_counters
+AFTER UPDATE ON product_accounts
+FOR EACH ROW EXECUTE FUNCTION sync_product_account_counters();
+
+-- statement-breakpoint
+CREATE OR REPLACE TRIGGER trg_sync_account_insert_batch
+AFTER INSERT ON product_accounts REFERENCING NEW TABLE AS changed_accounts
+FOR EACH STATEMENT EXECUTE FUNCTION sync_product_account_batch();
+
+-- statement-breakpoint
+CREATE OR REPLACE TRIGGER trg_sync_account_delete_batch
+AFTER DELETE ON product_accounts REFERENCING OLD TABLE AS changed_accounts
+FOR EACH STATEMENT EXECUTE FUNCTION sync_product_account_batch();

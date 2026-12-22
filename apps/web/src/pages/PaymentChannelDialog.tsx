@@ -1,3 +1,4 @@
+import { botInput } from '../components/bot-control-styles';
 import { useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Check, Copy, KeyRound } from 'lucide-react';
@@ -50,8 +51,8 @@ export function PaymentChannelDialog({ botId, method, channel, deleting, onClose
   return <Dialog open onOpenChange={open => { if (!open && !save.isPending) onClose(); }}>
     <DialogContent className="max-h-[90dvh] overflow-y-auto border-border text-[13px] sm:max-w-md" showCloseButton={!save.isPending}>
       <DialogHeader className="gap-1.5 text-left">
-        <DialogTitle className="text-base">{deleting ? 'Xóa ngân hàng?' : bank ? 'Sửa tên chủ tài khoản' : `Webhook ${domesticMethods[method]}`}</DialogTitle>
-        <DialogDescription className="text-[13px] wrap-anywhere">{channel.bankCode} · {channel.accountNumber} · {channel.accountHolder}</DialogDescription>
+        <DialogTitle>{deleting ? 'Xóa ngân hàng?' : bank ? 'Sửa tên chủ tài khoản' : `Webhook ${domesticMethods[method]}`}</DialogTitle>
+        <DialogDescription className="wrap-anywhere">{channel.bankCode} · {channel.accountNumber} · {channel.accountHolder}</DialogDescription>
       </DialogHeader>
       {deleting ? <>
         <p>{channel.isActive
@@ -69,15 +70,15 @@ export function PaymentChannelDialog({ botId, method, channel, deleting, onClose
         const field = bank ? 'accountHolder' : 'webhookSecret';
         save.mutate({ [field]: String(new FormData(event.currentTarget).get(field)).trim() });
       }}>
-        {bank ? <label className="grid gap-1.5">Chủ tài khoản
-          <Input name="accountHolder" required pattern=".*\S.*" maxLength={100} defaultValue={channel.accountHolder} />
+        {bank ? <label className="grid gap-1.5 text-xs font-semibold">Chủ tài khoản
+          <Input className={botInput} name="accountHolder" required pattern=".*\S.*" maxLength={100} defaultValue={channel.accountHolder} />
         </label> : <>
           <div className="grid min-w-0 gap-1.5">
-            <label htmlFor="webhook-url">URL webhook</label>
+            <label className="text-xs font-semibold" htmlFor="webhook-url">URL webhook</label>
             <div className="flex min-w-0 items-center gap-2">
-              <Input id="webhook-url" ref={address} value={url} readOnly spellCheck={false} className="md:text-xs"
+              <Input id="webhook-url" ref={address} value={url} readOnly spellCheck={false} className={botInput}
                 onFocus={event => event.currentTarget.select()} />
-              <Button size="icon" variant="outline" className="border-border" type="button" onClick={copyUrl}
+              <Button size="icon-sm" variant="toolbarSecondary" className="p-0" type="button" onClick={copyUrl}
                 title={copied ? 'Đã sao chép' : 'Sao chép URL'} aria-label={copied ? 'Đã sao chép' : 'Sao chép URL'}>
                 {copied ? <Check className="text-primary-500" /> : <Copy />}
               </Button>
@@ -87,8 +88,8 @@ export function PaymentChannelDialog({ botId, method, channel, deleting, onClose
               Gắn URL với đúng tài khoản trên {domesticMethods[method]}, bật gửi JSON và để trống bộ lọc mã thanh toán.
             </p>
           </div>
-          {rotating && <label className="grid gap-1.5">Khóa webhook mới
-            <Input name="webhookSecret" type="password" autoFocus autoComplete="new-password" required pattern="\S{16,500}"
+          {rotating && <label className="grid gap-1.5 text-xs font-semibold">Khóa webhook mới
+            <Input className={botInput} name="webhookSecret" type="password" autoFocus autoComplete="new-password" required pattern="\S{16,500}"
               minLength={16} maxLength={500} placeholder="Ít nhất 16 ký tự" />
           </label>}
         </>}

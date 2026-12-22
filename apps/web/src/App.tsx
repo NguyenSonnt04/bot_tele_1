@@ -25,6 +25,7 @@ import { CommunityPage } from './pages/CommunityPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { SuppliersPage } from './pages/SuppliersPage';
+import { PartnerApiPage } from './pages/PartnerApiPage';
 import { ProductAccountsPage } from './pages/ProductAccountsPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { PaymentsPage } from './pages/PaymentsPage';
@@ -49,6 +50,14 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+function SystemLandingRedirect() {
+  const { data } = useQuery({
+    queryKey: ['system-settings'],
+    queryFn: () => apiFetch<{ defaultLandingPage?: string }>('/admin/system-settings'),
+  });
+  return <Navigate to={data?.defaultLandingPage || '/admin/dashboard'} replace />;
+}
 
 if (getAuthToken()) {
   hydrateQueryClientFromSession(queryClient);
@@ -103,8 +112,10 @@ function ProtectedRoutes() {
       if (document.visibilityState === 'visible') checkSession();
     };
     const onStorage = (e: StorageEvent) => {
-      if (e.key === 'bot_admin_token' && !e.newValue) {
-        forceLogout('manual');
+      if ((e.key === 'bot_admin_token' || e.key === null) && e.newValue !== token) {
+        clearQuerySessionCache();
+        queryClient.clear();
+        window.location.reload();
       }
     };
 
@@ -129,6 +140,8 @@ function ProtectedRoutes() {
   return (
     <AdminLayout admin={admin}>
       <Routes>
+        <Route path="/" element={<SystemLandingRedirect />} />
+        <Route path="/admin" element={<SystemLandingRedirect />} />
         <Route path="/admin/dashboard" element={<DashboardPage showStaff={admin?.internalMode === false} />} />
         <Route path="/admin/bots" element={<BotsPage />} />
         <Route path="/admin/bot-settings" element={<BotSettingsPage />} />
@@ -138,12 +151,14 @@ function ProtectedRoutes() {
         <Route path="/admin/categories" element={<CategoriesPage />} />
         <Route path="/admin/products" element={<ProductsPage />} />
         <Route path="/admin/suppliers" element={<SuppliersPage />} />
+        <Route path="/admin/partner-api" element={<PartnerApiPage />} />
         <Route
           path="/admin/products/:productId/accounts"
           element={<ProductAccountsPage />}
         />
         <Route path="/admin/orders" element={<OrdersPage />} />
         <Route path="/admin/bank_accounts" element={<Navigate to={{ pathname: '/admin/payments/domestic', search }} replace />} />
+        <Route path="/admin/payments" element={<PaymentsPage />} />
         <Route path="/admin/payments/settings" element={<PaymentSettingsPage section="general" />} />
         <Route path="/admin/payments/qr" element={<PaymentSettingsPage section="qr" />} />
         <Route path="/admin/payments/domestic" element={<PaymentsPage />} />

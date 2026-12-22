@@ -8,32 +8,13 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ArrayNotEmpty, IsArray, IsEnum, IsIn, IsInt, IsISO8601, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
+import { ArrayNotEmpty, IsArray, IsEnum, IsIn, IsISO8601, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { OrderStatus } from '@prisma/client';
 import { AdminOrderStatus } from '@bot/shared';
-import { editableStatuses, visibleStatuses } from './admin-status';
+import { visibleStatuses } from './admin-status';
 import { OrdersService } from './orders.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
-
-class CreateTestOrderDto {
-  @IsInt()
-  botId: number;
-
-  @IsInt()
-  botUserId: number;
-
-  @IsInt()
-  productId: number;
-
-  @IsInt()
-  @Min(1)
-  quantity: number;
-
-  @IsOptional()
-  @IsString()
-  idempotencyKey?: string;
-}
 
 class ReplaceSupplierItemsDto {
   @IsArray() @ArrayNotEmpty() @IsString({ each: true }) @MaxLength(8000, { each: true })
@@ -61,8 +42,8 @@ class AdminStatusDto {
   @IsIn(visibleStatuses)
   previousDisplay: string;
 
-  @IsIn(editableStatuses)
-  status: AdminOrderStatus;
+  @IsIn(visibleStatuses)
+  status: AdminOrderStatus | 'EXPIRED' | 'EXCEPTION';
 }
 
 class ConfirmBinanceDto {
@@ -109,17 +90,6 @@ export class OrdersController {
   @Get(':id')
   getById(@Param('id') id: string, @CurrentAdmin() admin: { id: bigint }) {
     return this.ordersService.getById(BigInt(id), admin.id);
-  }
-
-  @Post('test-create')
-  createTestOrder(@Body() dto: CreateTestOrderDto, @CurrentAdmin() admin: { id: bigint }) {
-    return this.ordersService.createAndReserve({
-      botId: BigInt(dto.botId),
-      botUserId: BigInt(dto.botUserId),
-      productId: BigInt(dto.productId),
-      quantity: dto.quantity,
-      idempotencyKey: dto.idempotencyKey,
-    }, admin.id);
   }
 
   @Post(':id/confirm-binance')

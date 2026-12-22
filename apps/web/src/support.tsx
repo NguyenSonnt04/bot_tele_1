@@ -156,8 +156,8 @@ function Support() {
       : !home && detail?.status !== 'CLOSED' && <form className="mt-5 space-y-4" onSubmit={e => { e.preventDefault(); void run(send); }}>
         {creating && <>
           <Select value={orderId} onValueChange={setOrderId} disabled={busy}>
-            <SelectTrigger aria-label="Đơn hàng" className="w-full"><SelectValue placeholder="Chọn đơn hàng" /></SelectTrigger>
-            <SelectContent className="max-w-[calc(100vw-2rem)]">
+            <SelectTrigger aria-label="Đơn hàng"><SelectValue placeholder="Chọn đơn hàng" /></SelectTrigger>
+            <SelectContent>
               {list?.orders.map(o => <SelectItem key={o.id} value={o.id}>{o.orderCode} · {o.product.name}</SelectItem>)}
             </SelectContent>
           </Select>

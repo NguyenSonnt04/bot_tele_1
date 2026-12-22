@@ -1,3 +1,4 @@
+import { botField } from '../components/bot-control-styles';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatVnd } from '@bot/shared';
@@ -9,7 +10,7 @@ import { Textarea } from '../components/ui/textarea';
 import { apiFetch } from '../lib/api';
 import { domesticMethods, type DomesticMethod } from './domestic-payment-methods';
 import type { Channel } from './PaymentAccountDialog';
-import { matchLabels } from './PaymentHistoryDialog';
+import { matchLabels, refreshPaymentViews } from './PaymentHistoryDialog';
 
 type Id = string | number;
 type Receipt = {
@@ -69,8 +70,7 @@ export function PaymentReview({ botId }: { botId: string }) {
       { method: 'POST', body: JSON.stringify({ decision, reason: reason.trim() }) },
     ),
     onSuccess: async ({ matchStatus }, id) => {
-      await Promise.all(['domestic-payments', 'orders', 'shop-catalog', 'bot-users'].map(key =>
-        client.invalidateQueries({ queryKey: [key, botId] })));
+      await refreshPaymentViews(client);
       setCursors([]);
       choose();
       setMessage('Đã ghi quyết định cho #' + id + ' · ' + (matchLabels[matchStatus] ?? matchStatus));
@@ -132,7 +132,7 @@ export function PaymentReview({ botId }: { botId: string }) {
             </div>
           </div>
           <Select value={decision} onValueChange={setDecision} disabled={save.isPending}>
-            <SelectTrigger aria-label="Kết quả kiểm tra" className="w-full"><SelectValue placeholder="Chọn kết quả kiểm tra sao kê" /></SelectTrigger>
+            <SelectTrigger aria-label="Kết quả kiểm tra"><SelectValue placeholder="Chọn kết quả kiểm tra sao kê" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="DUPLICATE">Bản báo trùng của cùng một lần chuyển</SelectItem>
               <SelectItem value="INDEPENDENT">Khoản chuyển độc lập đã xác minh</SelectItem>
@@ -141,8 +141,8 @@ export function PaymentReview({ botId }: { botId: string }) {
           {decision === 'INDEPENDENT' && <p role="alert" className="text-amber-800 dark:text-amber-300">
             Chỉ xác nhận khi sao kê có khoản thu riêng. Hệ thống có thể lập tức giao hàng hoặc cộng ví.
           </p>}
-          <label className="grid gap-1.5">Lý do và mã chứng từ (ít nhất 10 ký tự)
-            <Textarea required minLength={10} maxLength={500} value={reason} disabled={save.isPending} onChange={event => setReason(event.target.value)} />
+          <label className="grid gap-1.5 text-xs font-semibold">Lý do và mã chứng từ (ít nhất 10 ký tự)
+            <Textarea className={botField} required minLength={10} maxLength={500} value={reason} disabled={save.isPending} onChange={event => setReason(event.target.value)} />
           </label>
           {save.isError && <p role="alert" className="text-destructive">{save.error.message}</p>}
           <div className="flex flex-wrap justify-between gap-2">

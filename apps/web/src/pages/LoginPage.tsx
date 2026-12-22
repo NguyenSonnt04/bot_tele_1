@@ -8,57 +8,6 @@ import { useTheme } from '../lib/theme';
 
 const BRAND_NAME = import.meta.env.VITE_BRAND_NAME || 'BotDesk';
 
-const SAMPLE_ROWS = [
-  {
-    code: 'NT1F4A',
-    name: 'Tài khoản AI Pro 1 Tháng',
-    qty: '×1',
-    amount: '45,000đ',
-    status: 'Đã giao',
-    done: true,
-  },
-  {
-    code: 'NT1F49',
-    name: 'Gói Team Workspace 30N',
-    qty: '×2',
-    amount: '240,000đ',
-    status: 'Đã giao',
-    done: true,
-  },
-  {
-    code: 'NT1F48',
-    name: 'Key Phần mềm Tự động (∞)',
-    qty: '×1',
-    amount: '590,000đ',
-    status: 'Giữ kho',
-    done: false,
-  },
-  {
-    code: 'NT1F47',
-    name: 'Tài khoản Mail Offer BH2D',
-    qty: '×3',
-    amount: '135,000đ',
-    status: 'Đã giao',
-    done: true,
-  },
-  {
-    code: 'NT1F46',
-    name: 'Key Gia hạn 90 Ngày BHF',
-    qty: '×1',
-    amount: '190,000đ',
-    status: 'Đã giao',
-    done: true,
-  },
-];
-
-const SAMPLE_STOCK_ROWS = [
-  { id: '#8421', cred: 'buyer01***@gmail.com:******', status: 'Còn lại', order: '—', tone: 'teal' },
-  { id: '#8420', cred: 'buyer02***@gmail.com:******', status: 'Còn lại', order: '—', tone: 'teal' },
-  { id: '#8419', cred: 'team_pro***@mail.com:******', status: 'Đang giữ', order: 'NT1F48', tone: 'amber' },
-  { id: '#8418', cred: 'client88***@gmail.com:******', status: 'Đã bán', order: 'NT1F4A', tone: 'muted' },
-  { id: '#8417', cred: 'client87***@gmail.com:******', status: 'Đã bán', order: 'NT1F49', tone: 'muted' },
-];
-
 const WORKFLOW_STEPS = [
   {
     num: '01',
@@ -111,8 +60,6 @@ const RENTAL_PLANS = [
   },
 ];
 
-type PreviewTab = 'overview' | 'stock' | 'bot';
-
 export function LoginPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -120,7 +67,6 @@ export function LoginPage() {
   const sessionExpired = searchParams.get('expired') === '1';
   const { theme, toggleTheme } = useTheme();
   const [mode, setMode] = useState<'login' | 'rent'>('login');
-  const [previewTab, setPreviewTab] = useState<PreviewTab>('overview');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -401,7 +347,7 @@ export function LoginPage() {
       </div>
 
       {/* Right Column: Management Focus Only (no "thuê bot" wording) */}
-      <div className="hidden overflow-hidden bg-white lg:col-span-7 lg:flex lg:flex-col lg:gap-6 lg:pt-10 lg:pl-12 dark:bg-[#111715]">
+      <div className="hidden overflow-hidden bg-white lg:col-span-7 lg:flex lg:flex-col lg:justify-center lg:gap-8 lg:py-10 lg:pl-12 dark:bg-[#111715]">
         {/* Header Copy */}
         <div className="pr-10">
           <h2 className="font-display text-[40px] font-medium leading-[1.12] tracking-[-0.02em] text-[#191f1d] dark:text-slate-50">
@@ -448,226 +394,6 @@ export function LoginPage() {
               </p>
             </div>
           ))}
-        </div>
-
-        {/* Interactive Workspace Preview Frame */}
-        <div className="mt-auto flex flex-1 flex-col overflow-hidden rounded-tl-2xl border-l border-t border-neutral-300 bg-white shadow-[0_20px_50px_-20px_rgba(25,31,29,0.14)] dark:border-white/10 dark:bg-[#0c100f]">
-          <div className="flex items-center justify-between border-b border-neutral-200 bg-neutral-50 px-5 py-2.5 dark:border-white/[0.07] dark:bg-[#121816]">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#191f1d] dark:text-white">
-              <span className="h-2 w-2 rounded-full bg-[#0f766e]" />
-              Shop Của Bạn
-            </div>
-
-            <div className="flex items-center gap-1 pr-3 text-[11px] font-medium">
-              {(
-                [
-                  { id: 'overview', label: 'Tổng quan' },
-                  { id: 'stock', label: 'Kho tài khoản' },
-                  { id: 'bot', label: 'Menu Bot' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setPreviewTab(tab.id)}
-                  className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
-                    previewTab === tab.id
-                      ? 'bg-[#0f766e] text-white'
-                      : 'text-[#6b7571] hover:bg-neutral-200 dark:text-slate-400 dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid flex-1 grid-cols-12">
-            <div className="col-span-3 border-r border-neutral-200 bg-neutral-50/70 p-3 text-xs dark:border-white/[0.07] dark:bg-[#101513]">
-              <div className="space-y-1">
-                {[
-                  { label: 'Tổng quan', active: previewTab === 'overview', tab: 'overview' as PreviewTab },
-                  { label: 'Danh mục', active: false, tab: 'overview' as PreviewTab },
-                  { label: 'Kho tài khoản', active: previewTab === 'stock', tab: 'stock' as PreviewTab },
-                  { label: 'Đơn hàng', active: false, tab: 'overview' as PreviewTab },
-                  { label: 'Menu Telegram', active: previewTab === 'bot', tab: 'bot' as PreviewTab },
-                  { label: 'Bảo hành 1-1', active: false, tab: 'overview' as PreviewTab },
-                ].map((nav) => (
-                  <button
-                    key={nav.label}
-                    type="button"
-                    onClick={() => setPreviewTab(nav.tab)}
-                    className={`block w-full rounded-md px-2.5 py-1.5 text-left transition cursor-pointer ${
-                      nav.active
-                        ? 'bg-[#0f766e]/10 font-semibold text-[#0f766e] dark:bg-[#0f766e]/20 dark:text-[#4fc5b1]'
-                        : 'text-[#6b7571] hover:text-[#191f1d] dark:text-slate-400 dark:hover:text-white'
-                    }`}
-                  >
-                    {nav.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="col-span-9 flex flex-col">
-              {previewTab === 'overview' && (
-                <>
-                  <div className="grid grid-cols-3 divide-x divide-neutral-200 border-b border-neutral-200 dark:divide-white/[0.07] dark:border-white/[0.07]">
-                    <div className="px-4 py-3">
-                      <div className="text-[11px] text-[#6b7571] dark:text-slate-400">
-                        Doanh thu ngày
-                      </div>
-                      <div className="mt-0.5 text-base font-semibold text-[#191f1d] dark:text-white">
-                        1,420,000đ
-                      </div>
-                      <svg viewBox="0 0 110 22" className="mt-1 h-4 w-24">
-                        <path
-                          d="M 2 18 C 18 17, 26 10, 42 12 C 58 14, 68 6, 84 8 C 94 9, 100 4, 108 3"
-                          fill="none"
-                          stroke="#0f766e"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                    </div>
-                    <div className="px-4 py-3">
-                      <div className="text-[11px] text-[#6b7571] dark:text-slate-400">
-                        Tồn kho sẵn bán
-                      </div>
-                      <div className="mt-0.5 text-base font-semibold text-[#0f766e] dark:text-[#4fc5b1]">
-                        384 acc
-                      </div>
-                      <div className="mt-1 text-[11px] text-[#8a938f]">
-                        12 sản phẩm đang bật
-                      </div>
-                    </div>
-                    <div className="px-4 py-3">
-                      <div className="text-[11px] text-[#6b7571] dark:text-slate-400">
-                        Đơn hoàn tất
-                      </div>
-                      <div className="mt-0.5 text-base font-semibold text-[#191f1d] dark:text-white">
-                        32 đơn
-                      </div>
-                      <div className="mt-1 text-[11px] text-[#8a938f]">
-                        Giao tự động 100%
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="px-4 py-3">
-                    <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8a938f]">
-                      Đơn phát sinh gần đây
-                    </div>
-                    <div className="divide-y divide-neutral-100 dark:divide-white/[0.06]">
-                      {SAMPLE_ROWS.map((row) => (
-                        <div
-                          key={row.code}
-                          className="flex items-center justify-between gap-3 py-2 text-xs"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="font-mono text-[11px] text-[#8a938f]">
-                              {row.code}
-                            </span>
-                            <span className="truncate font-medium text-[#191f1d] dark:text-slate-200">
-                              {row.name}
-                            </span>
-                            <span className="text-[11px] text-[#8a938f]">{row.qty}</span>
-                          </div>
-                          <div className="flex items-center gap-3.5 shrink-0 pr-5">
-                            <span className="font-semibold text-[#191f1d] dark:text-white">
-                              {row.amount}
-                            </span>
-                            <span
-                              className={`inline-block w-14 text-right text-[11px] font-medium ${
-                                row.done
-                                  ? 'text-[#0f766e] dark:text-[#4fc5b1]'
-                                  : 'text-amber-600 dark:text-amber-400'
-                              }`}
-                            >
-                              {row.status}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {previewTab === 'stock' && (
-                <>
-                  <div className="grid grid-cols-4 divide-x divide-neutral-200 border-b border-neutral-200 text-center dark:divide-white/[0.07] dark:border-white/[0.07]">
-                    {[
-                      { label: 'Còn lại', val: '142', cls: 'text-[#0f766e] dark:text-[#4fc5b1]' },
-                      { label: 'Đang giữ', val: '3', cls: 'text-amber-600' },
-                      { label: 'Đã bán', val: '418', cls: 'text-[#191f1d] dark:text-white' },
-                      { label: 'Tổng cộng', val: '563', cls: 'text-[#6b7571] dark:text-slate-300' },
-                    ].map((c) => (
-                      <div key={c.label} className="py-3">
-                        <div className="text-[10.5px] text-[#8a938f]">{c.label}</div>
-                        <div className={`mt-0.5 text-base font-bold ${c.cls}`}>{c.val}</div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="px-4 py-3">
-                    <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8a938f]">
-                      Danh sách kho tài khoản (che mật khẩu mặc định)
-                    </div>
-                    <div className="divide-y divide-neutral-100 dark:divide-white/[0.06]">
-                      {SAMPLE_STOCK_ROWS.map((r) => (
-                        <div
-                          key={r.id}
-                          className="flex items-center justify-between py-2 text-xs pr-5"
-                        >
-                          <div className="flex items-center gap-3">
-                            <span className="font-mono text-[11px] text-[#8a938f]">{r.id}</span>
-                            <span className="font-mono text-[#191f1d] dark:text-slate-200">{r.cred}</span>
-                          </div>
-                          <div className="flex items-center gap-4">
-                            <span className="font-mono text-[11px] text-[#8a938f]">{r.order}</span>
-                            <span
-                              className={`text-[11px] font-medium ${
-                                r.tone === 'teal'
-                                  ? 'text-[#0f766e] dark:text-[#4fc5b1]'
-                                  : r.tone === 'amber'
-                                    ? 'text-amber-600'
-                                    : 'text-[#6b7571]'
-                              }`}
-                            >
-                              {r.status}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {previewTab === 'bot' && (
-                <div className="flex flex-1 items-center justify-center bg-neutral-50 p-5 dark:bg-[#0f1513]">
-                  <div className="w-full max-w-sm space-y-2">
-                    <div className="rounded-xl rounded-tl-xs border border-neutral-200 bg-white p-3.5 text-xs leading-relaxed text-[#191f1d] shadow-2xs dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100">
-                      🛒 Chào mừng đến với <strong>Shop Của Bạn</strong>. Vui lòng chọn danh mục
-                      hoặc sản phẩm nổi bật bên dưới:
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5 text-center text-[11px] font-medium text-white">
-                      <div className="rounded-lg bg-[#24322e] py-2">🤖 Tài khoản AI</div>
-                      <div className="rounded-lg bg-[#24322e] py-2">🛠️ Công cụ số</div>
-                      <div className="col-span-2 rounded-lg bg-[#24322e] py-2">
-                        ⭐ Tài khoản AI Pro 1 Tháng · 45,000đ (Còn 142)
-                      </div>
-                      <div className="col-span-2 rounded-lg bg-[#24322e] py-2">
-                        ⭐ Key Phần mềm Tự động · 590,000đ (Còn ∞)
-                      </div>
-                      <div className="rounded-lg bg-[#24322e] py-2">📦 Đơn của tôi</div>
-                      <div className="rounded-lg bg-[#24322e] py-2">🛠 Bảo hành</div>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
         </div>
       </div>
     </div>

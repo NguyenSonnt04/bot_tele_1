@@ -16,10 +16,15 @@ export const NASTELE_ENDPOINT = 'https://nastele.online/api/partner';
 export const ROBOTICVN_ENDPOINT = 'https://api.roboticvn.com/api/v2';
 export const CLONZEN_ENDPOINT = 'https://api.clonzen.tech/api/v1';
 
+function partnerEndpoint() {
+  return process.env.PARTNER_API_ENDPOINT?.trim().replace(/\/+$/, '') || null;
+}
+
 export function supplierFormat({ endpoint, apiFormat }: Endpoint): SupplierApiFormat {
   if (endpoint === ROBOTICVN_ENDPOINT) return 'ROBOTICVN';
   if (endpoint === NASTELE_ENDPOINT) return 'NASTELE';
   if (endpoint === CLONZEN_ENDPOINT) return 'CLONZEN';
+  if (partnerEndpoint() && endpoint === partnerEndpoint()) return 'PARTNER';
   return apiFormat ?? 'GENERIC';
 }
 
@@ -61,7 +66,17 @@ export class SupplierApi {
   constructor(private readonly crypto: CryptoService) {}
 
   endpoints(): Record<string, string> {
-    const defaults = { Nastele: NASTELE_ENDPOINT, Clonzen: CLONZEN_ENDPOINT, RoboticVN: ROBOTICVN_ENDPOINT };
+    const defaults: Record<string, string> = { Nastele: NASTELE_ENDPOINT, Clonzen: CLONZEN_ENDPOINT, RoboticVN: ROBOTICVN_ENDPOINT };
+    const partner = process.env.PARTNER_API_ENDPOINT?.trim();
+    if (partner) {
+      try {
+        const url = new URL(partner);
+        if ((url.protocol === 'https:' || (url.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)))
+          && !url.username && !url.password && !url.search && !url.hash) {
+          defaults['BotDesk Partner'] = url.href.replace(/\/+$/, '');
+        }
+      } catch { /* Ignore an invalid optional endpoint. */ }
+    }
     try {
       const entries: unknown = JSON.parse(process.env.SUPPLIER_API_ENDPOINTS ?? '{}');
       if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return defaults;
@@ -110,14 +125,14 @@ export class SupplierApi {
     try {
       const key = this.crypto.decrypt(connection.apiKeyEncrypted);
       const headers: Record<string, string> = {
-        ...(format === 'GENERIC' ? { Authorization: 'Bearer ' + key } : { 'X-Api-Key': key }),
+        ...(format === 'GENERIC' || format === 'PARTNER' ? { Authorization: 'Bearer ' + key } : { 'X-Api-Key': key }),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       };
       const content = body ? JSON.stringify(body) : undefined;
       const response = object(Object.values(this.endpoints()).includes(connection.endpoint)
         ? await this.configuredRequest(connection.endpoint + path, headers, content)
         : await requestPublicSupplier(new URL(normalizePublicSupplierEndpoint(connection.endpoint) + path), headers, content));
-      if (format === 'GENERIC' || format === 'ROBOTICVN') return response;
+      if (format === 'GENERIC' || format === 'PARTNER' || format === 'ROBOTICVN') return response;
       if (response.success !== true) throw new Error('Supplier rejected request');
       if (path === '/products' && Array.isArray(response.data)) return { products: response.data };
       return object(response.data);
@@ -151,7 +166,7 @@ export class SupplierApi {
         throw new ConflictException('Shop nguồn trả thông tin sản phẩm không hợp lệ.');
       }
       return { sku, name, priceVnd: money(price), stock: quantity(stock),
-        minQuantity: format === 'CLONZEN' ? quantity(row.min_quantity ?? 1, 1) : 1,
+        minQuantity: format === 'CLONZEN' || format === 'PARTNER' ? quantity(row.min_quantity ?? 1, 1) : 1,
         tiers: row.pricing_tiers };
     });
   }
@@ -170,7 +185,7 @@ export class SupplierApi {
     if (supplierFormat(connection) === 'ROBOTICVN') return this.robotic(connection).wallet();
     const data = await this.request(connection, '/balance');
     const format = supplierFormat(connection);
-    if (format !== 'GENERIC') {
+    if (format !== 'GENERIC' && format !== 'PARTNER') {
       if (data.currency !== 'VND') throw new ConflictException('Ví shop nguồn phải dùng VND.');
       return { id: format.toLowerCase(), balanceVnd: money(data.balance) };
     }
@@ -247,7 +262,7 @@ export class SupplierApi {
   }
 
   async buy(connection: Connection, input: Stock & { quantity: number; requestKey: string; orderCode: string; upstreamOrderId?: string | null }, retry = false) {
-    if (supplierFormat(connection) !== 'GENERIC' && input.minMinutes !== 0) {
+    if (supplierFormat(connection) !== 'GENERIC' && supplierFormat(connection) !== 'PARTNER' && input.minMinutes !== 0) {
       throw new ConflictException('Shop nguồn không cung cấp hạn dùng từng món.');
     }
     if (supplierFormat(connection) === 'ROBOTICVN') {

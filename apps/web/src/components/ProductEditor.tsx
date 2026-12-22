@@ -1,3 +1,4 @@
+import { botField, botInput } from './bot-control-styles';
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ChevronDown, ImagePlus, PackagePlus, Plus, Trash2 } from 'lucide-react';
@@ -18,15 +19,11 @@ type Detail = ProductItem & {
 };
 type Props = { botId: string; productId: number | null; categories: Option[]; initialCategory: string; onClose: () => void; onSaved: () => void };
 const grid = 'grid min-w-0 gap-3 sm:grid-cols-2';
-const inputClass = 'h-8.5 min-w-0 text-xs md:text-xs';
 const hint = 'text-xs font-normal leading-relaxed text-muted-foreground';
-const editorSelectItem = 'min-h-8 cursor-pointer rounded-md text-xs data-[state=checked]:font-semibold data-[state=checked]:text-primary-700 dark:data-[state=checked]:text-primary-200 focus:bg-primary-50 dark:focus:bg-primary-500/20';
-const editorSelectContent = 'z-[110] max-h-[min(18rem,var(--radix-select-content-available-height))] w-[var(--radix-select-trigger-width)] min-w-0 rounded-lg border-primary-200/80 bg-background dark:border-primary-400/25';
-const editorSelectTrigger = 'w-full min-w-0 rounded-lg text-xs data-[size=sm]:h-8.5 data-[state=open]:border-primary-500 focus-visible:ring-primary-500/15';
 
 function Section({ title, children, expanded = false }: { title: string; children: ReactNode; expanded?: boolean }) {
   return <details open={expanded} className="group/section border-b border-border last:border-0">
-    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-3 text-[13px] font-semibold [&::-webkit-details-marker]:hidden">
+    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-3 text-sm font-semibold [&::-webkit-details-marker]:hidden">
       {title}<ChevronDown className="size-4 text-muted-foreground transition-transform group-open/section:rotate-180" />
     </summary>
     <div className="grid gap-3 pb-4">{children}</div>
@@ -34,17 +31,17 @@ function Section({ title, children, expanded = false }: { title: string; childre
 }
 
 function Field({ label, note, ...props }: ComponentProps<typeof Input> & { label: string; note?: string }) {
-  return <label className="grid min-w-0 content-start gap-1.5 text-xs font-medium">
+  return <label className="grid min-w-0 content-start gap-1.5 text-xs font-semibold">
     <span>{label}{props.required && <span className="text-destructive"> *</span>}</span>
-    <Input className={inputClass} {...props} />
+    <Input className={botInput} {...props} />
     {note && <span className={hint}>{note}</span>}
   </label>;
 }
 
 function Toggle({ label, note, checked, onChange }: { label: string; note?: string; checked: boolean; onChange: (v: boolean) => void }) {
-  return <label className="flex cursor-pointer items-center justify-between gap-3 text-xs">
+  return <label className="flex cursor-pointer items-center justify-between gap-3 text-xs font-semibold">
     <span>{label}{note && <span className={'mt-0.5 block ' + hint}>{note}</span>}</span>
-    <Switch checked={checked} onCheckedChange={onChange} className="data-[state=checked]:bg-primary-500" />
+    <Switch checked={checked} onCheckedChange={onChange} />
   </label>;
 }
 
@@ -184,18 +181,16 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 <Field label="Tên sản phẩm" name="name" required pattern={'.*\\S.*'} autoFocus maxLength={200} defaultValue={product?.name} />
                 <Field label="Tên sản phẩm (Tiếng Anh)" name="nameEn" defaultValue={s.nameEn} maxLength={200} note="Để trống để dùng tên tiếng Việt." />
               </div>
-              <div className="grid min-w-0 gap-1.5 text-xs font-medium">
+              <div className="grid min-w-0 gap-1.5 text-xs font-semibold">
                 <label htmlFor="product-category">Danh mục</label>
                 <Select value={category || 'none'} onValueChange={value => setCategory(value === 'none' ? '' : value)} disabled={save.isPending}>
-                  <SelectTrigger id="product-category" size="sm" aria-describedby="product-category-hint"
-                    className={editorSelectTrigger}>
+                  <SelectTrigger id="product-category" size="sm" aria-describedby="product-category-hint">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent position="popper" align="start" onEscapeKeyDown={event => event.stopPropagation()}
-                    className={editorSelectContent}>
-                    <SelectItem value="none" className={editorSelectItem}>Không có danh mục</SelectItem>
+                  <SelectContent>
+                    <SelectItem value="none">Không có danh mục</SelectItem>
                     {categories.length > 0 && <SelectSeparator />}
-                    {categories.map(c => <SelectItem key={c.id} value={String(c.id)} className={editorSelectItem}>
+                    {categories.map(c => <SelectItem key={c.id} value={String(c.id)}>
                       <span className="block truncate">{c.name}</span>
                     </SelectItem>)}
                   </SelectContent>
@@ -244,8 +239,8 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
           </div>
           <div className="min-w-0 lg:border-l lg:border-border lg:pl-6">
             <Section title="Mô tả & hiển thị" expanded>
-              <div className={grid}><label className="grid gap-1.5 text-xs font-medium">Mô tả<Textarea className="min-w-0 text-xs md:text-xs" name="description" defaultValue={product?.description ?? ''} /></label>
-                <label className="grid gap-1.5 text-xs font-medium">Mô tả (Tiếng Anh)<Textarea className="min-w-0 text-xs md:text-xs" name="descriptionEn" maxLength={2000} defaultValue={s.descriptionEn} /></label></div>
+              <div className={grid}><label className="grid gap-1.5 text-xs font-semibold">Mô tả<Textarea className={`${botField} min-w-0`} name="description" defaultValue={product?.description ?? ''} /></label>
+                <label className="grid gap-1.5 text-xs font-semibold">Mô tả (Tiếng Anh)<Textarea className={`${botField} min-w-0`} name="descriptionEn" maxLength={2000} defaultValue={s.descriptionEn} /></label></div>
               <p className={hint}>Hỗ trợ emoji dạng {'{{emoji_id}}'} với bot Premium.</p>
               <Field label="Link ảnh banner" placeholder="https://" value={url} onChange={e => { setUrl(e.target.value); setFile(null); }} />
               <input hidden type="file" ref={picker} accept="image/jpeg,image/png,image/gif,image/webp" onChange={e => { if (e.target.files?.[0]) selectFile(e.target.files[0]); e.target.value = ''; }} />
@@ -257,16 +252,16 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 }}>{preview || /^(https?:\/\/|\/api\/category-banners\/)/i.test(url) ?
                   <img src={preview || url} alt="Banner sản phẩm" className="max-h-20 w-full object-contain" /> : <ImagePlus />}
                 {file?.name || 'Chọn ảnh hoặc thả file/link ảnh'}<span className={hint}>JPG, PNG, GIF, WEBP · Tối đa 5 MB</span></Button>
-              {(file || url) && <Button type="button" variant="ghost" size="xs" className="justify-self-start" onClick={() => { setFile(null); setUrl(''); }}>Gỡ banner</Button>}
+              {(file || url) && <Button type="button" variant="ghost" size="toolbar" className="justify-self-start px-2" onClick={() => { setFile(null); setUrl(''); }}>Gỡ banner</Button>}
               <div className={grid}><div className="grid content-start gap-2">
-                <div className="grid min-w-0 gap-1.5 text-xs font-medium">
+                <div className="grid min-w-0 gap-1.5 text-xs font-semibold">
                   <label htmlFor="product-emoji-mode">Emoji</label>
                   <Select value={emojiMode} onValueChange={setEmojiMode} disabled={save.isPending}>
-                    <SelectTrigger id="product-emoji-mode" size="sm" className={editorSelectTrigger}><SelectValue /></SelectTrigger>
-                    <SelectContent position="popper" align="start" className={editorSelectContent} onEscapeKeyDown={event => event.stopPropagation()}>
-                      <SelectItem value="default" className={editorSelectItem}>🛒 Icon mặc định</SelectItem>
-                      <SelectItem value="emoji" className={editorSelectItem}>Emoji tùy chọn</SelectItem>
-                      <SelectItem value="custom" className={editorSelectItem}>Custom Emoji Telegram</SelectItem>
+                    <SelectTrigger id="product-emoji-mode" size="sm"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="default">🛒 Icon mặc định</SelectItem>
+                      <SelectItem value="emoji">Emoji tùy chọn</SelectItem>
+                      <SelectItem value="custom">Custom Emoji Telegram</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -274,67 +269,66 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 {emojiMode === 'custom' && <Field label="ID emoji Telegram" name="emojiId" inputMode="numeric" pattern="[0-9]{1,20}" required defaultValue={customEmoji?.[1]} />}
               </div>
                 <Field label="Số đã bán hiển thị cho khách" name="sold" type="number" min="0" defaultValue={s.displaySold ?? ''} placeholder="Tự động" note="Để trống để dùng số đã bán thực tế." /></div>
-              <label className="grid gap-1.5 text-xs font-medium">Ghi chú khách hàng<Textarea className="min-w-0 text-xs md:text-xs" name="note" maxLength={2000} placeholder="Ví dụ: Hạn dùng 30 ngày" defaultValue={s.customerNote} />
+              <label className="grid gap-1.5 text-xs font-semibold">Ghi chú khách hàng<Textarea className={`${botField} min-w-0`} name="note" maxLength={2000} placeholder="Ví dụ: Hạn dùng 30 ngày" defaultValue={s.customerNote} />
                 <span className={hint}>Gửi kèm khi giao hàng.</span></label>
             </Section>
             <Section title="Giao hàng" expanded>
-              <div className={grid}><div className="grid min-w-0 gap-1.5 text-xs font-medium">
+              <div className={grid}><div className="grid min-w-0 gap-1.5 text-xs font-semibold">
                 <label htmlFor="product-stock-mode">Loại giao hàng</label>
                 <Select value={stock} onValueChange={value => setStock(value as StockMode)} disabled={save.isPending}>
-                  <SelectTrigger id="product-stock-mode" size="sm" className={editorSelectTrigger}><SelectValue /></SelectTrigger>
-                  <SelectContent position="popper" align="start" className={editorSelectContent} onEscapeKeyDown={event => event.stopPropagation()}>
-                    <SelectItem value="ACCOUNT_POOL" className={editorSelectItem}>Kho tài khoản</SelectItem>
-                    <SelectItem value="INFINITE" className={editorSelectItem}>Kho vô hạn</SelectItem>
-                    <SelectItem value="SUPPLIER_API" className={editorSelectItem}>Nguồn hàng API</SelectItem>
+                  <SelectTrigger id="product-stock-mode" size="sm"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ACCOUNT_POOL">Kho tài khoản</SelectItem>
+                    <SelectItem value="INFINITE">Kho vô hạn</SelectItem>
+                    <SelectItem value="SUPPLIER_API">Nguồn hàng API</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
                 <Field label="Số lượng tối đa mỗi đơn" name="max" type="number" required min="1" defaultValue={product?.maxQuantityPerOrder ?? 20} /></div>
-              {stock === 'INFINITE' && <label className="grid gap-1.5 text-xs font-medium">Nội dung giao cho khách<Textarea className="min-w-0 text-xs md:text-xs" name="content" defaultValue={product?.infiniteContent ?? ''} /></label>}
+              {stock === 'INFINITE' && <label className="grid gap-1.5 text-xs font-semibold">Nội dung giao cho khách<Textarea className={`${botField} min-w-0`} name="content" defaultValue={product?.infiniteContent ?? ''} /></label>}
               {stock === 'SUPPLIER_API' && <>
                 <div className={grid}>
-                  <div className="grid min-w-0 content-start gap-1.5 text-xs font-medium">
+                  <div className="grid min-w-0 content-start gap-1.5 text-xs font-semibold">
                     <label htmlFor="product-supplier">Shop nguồn</label>
                     <Select value={supplierId} onValueChange={value => { setSupplierId(value); setSupplierSku(''); setSourceProductId(''); }}
                       disabled={save.isPending || !suppliers.data?.length}>
-                      <SelectTrigger id="product-supplier" size="sm" className={editorSelectTrigger}>
+                      <SelectTrigger id="product-supplier" size="sm">
                         <SelectValue placeholder={suppliers.isLoading ? 'Đang tải…' : 'Chọn shop nguồn'} />
                       </SelectTrigger>
-                      <SelectContent position="popper" align="start" className={editorSelectContent} onEscapeKeyDown={event => event.stopPropagation()}>
-                        {suppliers.data?.map(shop => <SelectItem key={shop.id} value={String(shop.id)} className={editorSelectItem}>
+                      <SelectContent>
+                        {suppliers.data?.map(shop => <SelectItem key={shop.id} value={String(shop.id)}>
                           <span className="block min-w-0 truncate">{shop.name}{shop.isActive ? '' : ' (Tạm dừng)'}</span>
                         </SelectItem>)}
                       </SelectContent>
                     </Select>
                   </div>
-                  {hasVariants && <div className="grid min-w-0 content-start gap-1.5 text-xs font-medium">
+                  {hasVariants && <div className="grid min-w-0 content-start gap-1.5 text-xs font-semibold">
                     <label htmlFor="source-product">Sản phẩm bên nguồn</label>
                     <Select value={sourceProductId} onValueChange={value => { setSourceProductId(value); setSupplierSku(''); }}>
-                      <SelectTrigger id="source-product" size="sm" className={editorSelectTrigger} disabled={!sourceProducts.data?.length}>
+                      <SelectTrigger id="source-product" size="sm" disabled={!sourceProducts.data?.length}>
                         <SelectValue placeholder={sourceProducts.isFetching ? 'Đang tải sản phẩm…' : 'Chọn sản phẩm theo tên'} />
                       </SelectTrigger>
-                      <SelectContent position="popper" align="start" className={editorSelectContent} onEscapeKeyDown={event => event.stopPropagation()}>
-                        {sourceProducts.data?.map(item => <SelectItem key={item.id} value={item.id} className={editorSelectItem}>{item.name}</SelectItem>)}
+                      <SelectContent>
+                        {sourceProducts.data?.map(item => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}
                       </SelectContent>
                     </Select>
                     {sourceProducts.isError && <Button type="button" size="toolbar" variant="toolbarSecondary" onClick={() => sourceProducts.refetch()}>Tải lại sản phẩm</Button>}
                     {sourceProducts.data?.length === 0 && <span className={hint}>Shop nguồn chưa có sản phẩm.</span>}
                   </div>}
-                  {activationOnly ? <div className="grid min-w-0 content-start gap-1.5 text-xs font-medium">
+                  {activationOnly ? <div className="grid min-w-0 content-start gap-1.5 text-xs font-semibold">
                     <label htmlFor="supplier-product">{hasVariants ? 'Gói giao tự động' : 'Sản phẩm bên nguồn'}</label>
                     <input type="hidden" name="supplierSku" value={supplierSku} />
                     <Select value={supplierSku} onValueChange={setSupplierSku}>
-                      <SelectTrigger id="supplier-product" size="sm" className={editorSelectTrigger}
+                      <SelectTrigger id="supplier-product" size="sm"
                         title={selectedSupplierProduct?.name} disabled={!catalog.data?.length}>
                         <SelectValue placeholder={catalog.isFetching ? 'Đang tải…' : hasVariants ? 'Chọn gói sản phẩm' : 'Chọn sản phẩm theo tên'}>
                           {supplierSku && <span className="block min-w-0 truncate">{selectedSupplierProduct?.name ?? `Mã đã gắn #${supplierSku}`}</span>}
                         </SelectValue>
                       </SelectTrigger>
-                      <SelectContent position="popper" align="start" onEscapeKeyDown={event => event.stopPropagation()}
-                        className={editorSelectContent}>
+                      <SelectContent>
                         {supplierSku && !catalog.data?.some(item => item.sku === supplierSku) &&
-                          <SelectItem value={supplierSku} className={editorSelectItem}>Mã đã gắn #{supplierSku}</SelectItem>}
-                        {catalog.data?.map(item => <SelectItem key={item.sku} value={item.sku} textValue={item.name} className={editorSelectItem}>
+                          <SelectItem value={supplierSku}>Mã đã gắn #{supplierSku}</SelectItem>}
+                        {catalog.data?.map(item => <SelectItem key={item.sku} value={item.sku} textValue={item.name}>
                           <span className="block min-w-0 whitespace-normal break-words">
                             <span className="block">{item.name}</span>
                             <span className="block font-normal text-muted-foreground">{formatVnd(item.priceVnd)} · Còn {item.stock}{item.minQuantity ? ` · Tối thiểu ${item.minQuantity}` : ''} · #{item.sku}</span>
@@ -361,7 +355,7 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 {suppliers.data?.length === 0 && <p className={hint}>Thêm kết nối trong Bán hàng → Nguồn hàng API trước khi lưu.</p>}
               </>}
               <Toggle label="Yêu cầu khách nhập thông tin" note="Khách gửi một câu trả lời cho các mục bên dưới. Bot chờ đủ tiền và câu trả lời trước khi giao." checked={needsInfo} onChange={setNeedsInfo} />
-              {needsInfo && <Textarea className="min-w-0 text-xs md:text-xs" name="prompt" aria-label="Các bước nhập thông tin" required maxLength={2000} placeholder="Ví dụ: Nhập email nhận hàng" defaultValue={s.deliveryPrompt} />}
+              {needsInfo && <Textarea className={`${botField} min-w-0`} name="prompt" aria-label="Các bước nhập thông tin" required maxLength={2000} placeholder="Ví dụ: Nhập email nhận hàng" defaultValue={s.deliveryPrompt} />}
               {stock === 'ACCOUNT_POOL' && <Toggle label="Đặt hàng trước" note="Lưu số lượng khách muốn mua. Khi đủ hàng, bot mời khách xác nhận giá và thanh toán." checked={flags.preorder} onChange={flag('preorder')} />}
               <div className={grid}><Field label="Mã bảo hành" name="warranty" defaultValue={product ? product.warrantyCode ?? '' : 'BH2D'} />
                 <Field label="Thời hạn bảo hành (giờ)" type="number" min="0" name="hours" defaultValue={product?.warrantyHours ?? 48} /></div>

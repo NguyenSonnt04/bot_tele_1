@@ -384,27 +384,4 @@ export class UsersService {
       message: `Đã nhập/cập nhật ${imported} thành viên, bỏ qua ${skipped} bản ghi không hợp lệ.`,
     };
   }
-
-  async createDemoUser(botId: bigint, actorId: bigint, username?: string, firstName?: string) {
-    await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
-    const randomTgId = BigInt(
-      Math.floor(100_000_000 + Math.random() * 899_999_999),
-    );
-    const user = await this.prisma.botUser.create({
-      data: {
-        botId,
-        telegramUserId: randomTgId,
-        username:
-          username?.trim() || `demo_buyer_${randomTgId.toString().slice(-4)}`,
-        firstName: firstName?.trim() || 'Khách Demo',
-      },
-    });
-    return {
-      ...user,
-      isBlocked: user.adminBlocked,
-      telegramBlocked: user.isBlocked,
-      telegramUserId: user.telegramUserId.toString(),
-      pointsBalance: Number(user.pointsBalance),
-    };
-  }
 }

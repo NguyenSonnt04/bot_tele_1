@@ -1,3 +1,6 @@
+import { Input } from '../components/ui/input';
+import { Textarea } from '../components/ui/textarea';
+import { botField, botInput } from '../components/bot-control-styles';
 import { Button } from '../components/ui/button';
 import { FormEvent, KeyboardEvent, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -12,7 +15,7 @@ import {
   PlanCode,
 } from '@bot/shared';
 import { apiFetch } from '../lib/api';
-import { Toast, ToastState, ToggleSwitch } from '../components/ui';
+import { pageTitle, Toast, ToastState, ToggleSwitch } from '../components/ui';
 
 type LeftInfoTab = 'profile' | 'subscription';
 type EditableField = 'fullName' | 'email' | 'phone' | 'telegramHandle' | 'bio';
@@ -105,9 +108,6 @@ const ACTION_LABELS: Record<string, string> = {
 
 const SHEET_CLS =
   'overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-white/[0.08] dark:bg-[#121816]';
-
-const INLINE_INPUT_CLS =
-  'h-9 w-full rounded-lg border border-neutral-300 bg-white px-3 text-[13.5px] text-[#181d1b] placeholder:text-[#a2aaa6] transition focus:border-[#181d1b] focus:outline-none focus:ring-2 focus:ring-[#181d1b]/[0.07] dark:border-white/15 dark:bg-[#0e1412] dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-400 dark:focus:ring-primary-400/15';
 
 function getInitials(fullName: string | null, username: string): string {
   const source = (fullName?.trim() || username).trim();
@@ -455,10 +455,10 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
       <div className="border-b border-neutral-200 dark:border-white/[0.08]">
         <div className="flex flex-wrap items-baseline justify-between gap-2 pb-4">
           <div>
-            <h1 className="text-xl font-semibold tracking-[-0.02em] text-[#181d1b] sm:text-2xl dark:text-white">
+            <h1 className={pageTitle}>
               Hồ sơ tài khoản
             </h1>
-            <p className="mt-1 text-[13px] text-[#66706c] dark:text-slate-400">
+            <p className="mt-1 text-xs text-[#66706c] dark:text-slate-400">
               {showSubscription
                 ? 'Thiết lập thông tin cá nhân, bảo mật đăng nhập và theo dõi gói dịch vụ đang sử dụng.'
                 : 'Thiết lập thông tin cá nhân và bảo mật đăng nhập.'}
@@ -472,7 +472,7 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
           )}
         </div>
 
-        <nav className="-mb-px flex items-center gap-6 text-[13px]">
+        <nav className="-mb-px flex items-center gap-6 text-xs">
           {(
             [
               { id: 'profile', label: 'Hồ sơ tài khoản' },
@@ -485,7 +485,7 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                 key={tab.id}
                 type="button"
                 onClick={() => setLeftTab(tab.id)}
-                className={`border-b-2 pb-2.5 transition cursor-pointer ${
+                className={`h-8 border-b-2 pb-2.5 transition cursor-pointer ${
                   active
                     ? 'border-[#181d1b] font-semibold text-[#181d1b] dark:border-primary-400 dark:text-white'
                     : 'border-transparent font-medium text-[#66706c] hover:text-[#181d1b] dark:text-slate-400 dark:hover:text-white'
@@ -532,10 +532,10 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
               {!showSubscription || leftTab === 'profile' ? (
                 <>
                   <div>
-                    <h2 className="text-[14px] font-semibold text-[#181d1b] dark:text-white">
+                    <h2 className="text-sm font-semibold text-[#181d1b] dark:text-white">
                       Thông tin cá nhân
                     </h2>
-                    <p className="mt-1 text-[13px] leading-relaxed text-[#66706c] dark:text-slate-400">
+                    <p className="mt-1 text-xs leading-relaxed text-[#66706c] dark:text-slate-400">
                       Tên hiển thị và thông tin liên hệ dùng để nhận diện quản trị viên trên thanh điều hướng và liên lạc nội bộ khi có sự cố đơn hàng.
                     </p>
                   </div>
@@ -570,10 +570,10 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
               ) : (
                 <>
                   <div>
-                    <h2 className="text-[14px] font-semibold text-[#181d1b] dark:text-white">
+                    <h2 className="text-sm font-semibold text-[#181d1b] dark:text-white">
                       Gói đăng ký đang sử dụng
                     </h2>
-                    <p className="mt-1 text-[13px] leading-relaxed text-[#66706c] dark:text-slate-400">
+                    <p className="mt-1 text-xs leading-relaxed text-[#66706c] dark:text-slate-400">
                       Thông tin gói dịch vụ hiện tại, chu kỳ thanh toán và mức sử dụng tài nguyên của tài khoản này.
                     </p>
                   </div>
@@ -760,18 +760,18 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                     {/* Immutable Username Row */}
                     <div className="flex items-center justify-between gap-4 px-6 py-4 sm:px-7">
                       <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-6">
-                        <span className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400">
+                        <span className="w-40 shrink-0 text-xs text-[#66706c] dark:text-slate-400">
                           Tên đăng nhập
                         </span>
-                        <span className="truncate font-mono text-[13px] text-[#181d1b] dark:text-slate-100">
+                        <span className="truncate font-mono text-xs text-[#181d1b] dark:text-slate-100">
                           {profile.username}
                         </span>
                       </div>
 
-                      <button
+                      <Button size="toolbar" variant="ghost"
                         type="button"
                         onClick={handleCopyUsername}
-                        className="shrink-0 text-xs font-medium text-[#78827e] transition hover:text-[#181d1b] dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                        className="px-2 text-[#78827e] transition hover:text-[#181d1b] dark:text-slate-400 dark:hover:text-white cursor-pointer"
                       >
                         {copiedUser ? (
                           <span className="inline-flex items-center gap-1 text-primary-600 dark:text-primary-400">
@@ -781,7 +781,7 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                         ) : (
                           'Sao chép'
                         )}
-                      </button>
+                      </Button>
                     </div>
 
                     {/* Editable Profile Rows */}
@@ -798,14 +798,14 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                             <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-6">
                               <label
                                 htmlFor={`inline-${row.key}`}
-                                className="w-40 shrink-0 pt-2 text-[13px] font-medium text-[#181d1b] dark:text-white"
+                                className="w-40 shrink-0 pt-2 text-xs font-semibold text-[#181d1b] dark:text-white"
                               >
                                 {row.label}
                               </label>
 
                               <div className="min-w-0 flex-1 space-y-3">
                                 {row.type === 'textarea' ? (
-                                  <textarea
+                                  <Textarea
                                     id={`inline-${row.key}`}
                                     autoFocus
                                     rows={3}
@@ -818,14 +818,14 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                                       handleInlineKeyDown(e, row.key)
                                     }
                                     placeholder={row.placeholder}
-                                    className="w-full resize-none rounded-lg border border-neutral-300 bg-white px-3 py-2 text-[13.5px] leading-relaxed text-[#181d1b] placeholder:text-[#a2aaa6] transition focus:border-[#181d1b] focus:outline-none focus:ring-2 focus:ring-[#181d1b]/[0.07] dark:border-white/15 dark:bg-[#0e1412] dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-400"
+                                    className={`${botField} field-sizing-fixed resize-none leading-relaxed`}
                                   />
                                 ) : row.type === 'telegram' ? (
-                                  <div className="flex h-9 items-center rounded-lg border border-neutral-300 bg-white px-3 transition focus-within:border-[#181d1b] focus-within:ring-2 focus-within:ring-[#181d1b]/[0.07] dark:border-white/15 dark:bg-[#0e1412] dark:focus-within:border-primary-400">
-                                    <span className="select-none font-mono text-[13px] text-[#8b9490]">
+                                  <div className="relative w-full">
+                                    <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs text-muted-foreground">
                                       @
                                     </span>
-                                    <input
+                                    <Input
                                       id={`inline-${row.key}`}
                                       autoFocus
                                       maxLength={row.maxLength}
@@ -839,11 +839,11 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                                         handleInlineKeyDown(e, row.key)
                                       }
                                       placeholder={row.placeholder}
-                                      className="w-full bg-transparent pl-1 text-[13.5px] text-[#181d1b] placeholder:text-[#a2aaa6] focus:outline-none dark:text-white dark:placeholder:text-slate-500"
+                                      className={`${botInput} pl-7`}
                                     />
                                   </div>
                                 ) : (
-                                  <input
+                                  <Input
                                     id={`inline-${row.key}`}
                                     autoFocus
                                     type={row.type === 'email' ? 'email' : 'text'}
@@ -856,7 +856,7 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                                       handleInlineKeyDown(e, row.key)
                                     }
                                     placeholder={row.placeholder}
-                                    className={INLINE_INPUT_CLS}
+                                    className={botInput}
                                   />
                                 )}
 
@@ -898,14 +898,14 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                           className="group flex w-full items-start justify-between gap-4 px-6 py-4 text-left transition hover:bg-neutral-50 sm:items-center sm:px-7 dark:hover:bg-white/[0.025] cursor-pointer"
                         >
                           <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-6">
-                            <span className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400">
+                            <span className="w-40 shrink-0 text-xs text-[#66706c] dark:text-slate-400">
                               {row.label}
                             </span>
                             {hasValue ? (
                               <span
-                                className={`min-w-0 flex-1 text-[13.5px] text-[#181d1b] dark:text-slate-100 ${
+                                className={`min-w-0 flex-1 text-xs text-[#181d1b] dark:text-slate-100 ${
                                   row.type === 'telegram'
-                                    ? 'font-mono text-[13px]'
+                                    ? 'font-mono text-xs'
                                     : row.type === 'textarea'
                                       ? 'whitespace-pre-line leading-relaxed'
                                       : 'truncate'
@@ -914,7 +914,7 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                                 {row.value}
                               </span>
                             ) : (
-                              <span className="text-[13px] text-[#9ea6a2] dark:text-slate-500">
+                              <span className="text-xs text-[#9ea6a2] dark:text-slate-500">
                                 {row.emptyText}
                               </span>
                             )}
@@ -936,68 +936,68 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                       <div className="flex flex-col gap-2 px-6 py-4 sm:flex-row sm:items-center sm:gap-6 sm:px-7">
                         <label
                           htmlFor="bulk-fullName"
-                          className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400"
+                          className="w-40 shrink-0 text-xs font-semibold text-[#66706c] dark:text-slate-400"
                         >
                           Họ và tên
                         </label>
-                        <input
+                        <Input
                           id="bulk-fullName"
                           autoFocus
                           maxLength={120}
                           value={fullName}
                           onChange={(e) => setFullName(e.target.value)}
                           placeholder="Nguyễn Minh Anh"
-                          className={INLINE_INPUT_CLS}
+                          className={botInput}
                         />
                       </div>
 
                       <div className="flex flex-col gap-2 px-6 py-4 sm:flex-row sm:items-center sm:gap-6 sm:px-7">
                         <label
                           htmlFor="bulk-email"
-                          className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400"
+                          className="w-40 shrink-0 text-xs font-semibold text-[#66706c] dark:text-slate-400"
                         >
                           Email
                         </label>
-                        <input
+                        <Input
                           id="bulk-email"
                           type="email"
                           maxLength={160}
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
                           placeholder="admin@botdesk.vn"
-                          className={INLINE_INPUT_CLS}
+                          className={botInput}
                         />
                       </div>
 
                       <div className="flex flex-col gap-2 px-6 py-4 sm:flex-row sm:items-center sm:gap-6 sm:px-7">
                         <label
                           htmlFor="bulk-phone"
-                          className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400"
+                          className="w-40 shrink-0 text-xs font-semibold text-[#66706c] dark:text-slate-400"
                         >
                           Số điện thoại
                         </label>
-                        <input
+                        <Input
                           id="bulk-phone"
                           maxLength={32}
                           value={phone}
                           onChange={(e) => setPhone(e.target.value)}
                           placeholder="0901 234 567"
-                          className={INLINE_INPUT_CLS}
+                          className={botInput}
                         />
                       </div>
 
                       <div className="flex flex-col gap-2 px-6 py-4 sm:flex-row sm:items-center sm:gap-6 sm:px-7">
                         <label
                           htmlFor="bulk-telegram"
-                          className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400"
+                          className="w-40 shrink-0 text-xs font-semibold text-[#66706c] dark:text-slate-400"
                         >
                           Telegram
                         </label>
-                        <div className="flex h-9 w-full items-center rounded-lg border border-neutral-300 bg-white px-3 transition focus-within:border-[#181d1b] focus-within:ring-2 focus-within:ring-[#181d1b]/[0.07] dark:border-white/15 dark:bg-[#0e1412] dark:focus-within:border-primary-400">
-                          <span className="select-none font-mono text-[13px] text-[#8b9490]">
+                        <div className="relative w-full">
+                          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs text-muted-foreground">
                             @
                           </span>
-                          <input
+                          <Input
                             id="bulk-telegram"
                             maxLength={63}
                             value={telegramHandle}
@@ -1007,7 +1007,7 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                               )
                             }
                             placeholder="username"
-                            className="w-full bg-transparent pl-1 text-[13.5px] text-[#181d1b] placeholder:text-[#a2aaa6] focus:outline-none dark:text-white dark:placeholder:text-slate-500"
+                            className={`${botInput} pl-7`}
                           />
                         </div>
                       </div>
@@ -1015,19 +1015,19 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                       <div className="flex flex-col gap-2 px-6 py-4 sm:flex-row sm:items-start sm:gap-6 sm:px-7">
                         <label
                           htmlFor="bulk-bio"
-                          className="w-40 shrink-0 pt-2 text-[13px] text-[#66706c] dark:text-slate-400"
+                          className="w-40 shrink-0 pt-2 text-xs font-semibold text-[#66706c] dark:text-slate-400"
                         >
                           Ghi chú vận hành
                         </label>
                         <div className="w-full space-y-1.5">
-                          <textarea
+                          <Textarea
                             id="bulk-bio"
                             rows={3}
                             maxLength={400}
                             value={bio}
                             onChange={(e) => setBio(e.target.value)}
                             placeholder="Ca trực, bộ phận phụ trách hoặc kênh hỗ trợ khẩn..."
-                            className="w-full resize-none rounded-lg border border-neutral-300 bg-white px-3 py-2 text-[13.5px] leading-relaxed text-[#181d1b] placeholder:text-[#a2aaa6] transition focus:border-[#181d1b] focus:outline-none focus:ring-2 focus:ring-[#181d1b]/[0.07] dark:border-white/15 dark:bg-[#0e1412] dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-400"
+                            className={`${botField} field-sizing-fixed resize-none leading-relaxed`}
                           />
                           <div className="text-right font-mono text-[11px] text-[#9aa39f]">
                             {bio.length} / 400
@@ -1062,10 +1062,10 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
           <section className="grid grid-cols-1 gap-6 py-8 lg:grid-cols-12 lg:gap-10">
             <div className="space-y-3 lg:col-span-4">
               <div>
-                <h2 className="text-[14px] font-semibold text-[#181d1b] dark:text-white">
+                <h2 className="text-sm font-semibold text-[#181d1b] dark:text-white">
                   Mật khẩu &amp; Đăng nhập
                 </h2>
-                <p className="mt-1 text-[13px] leading-relaxed text-[#66706c] dark:text-slate-400">
+                <p className="mt-1 text-xs leading-relaxed text-[#66706c] dark:text-slate-400">
                   Mật khẩu được mã hoá bằng bcrypt. Nên dùng mật khẩu riêng tối thiểu 8–10 ký tự và không dùng chung với tài khoản Telegram cá nhân.
                 </p>
               </div>
@@ -1078,7 +1078,7 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                   {!pwdOpen ? (
                     <div className="flex items-center justify-between gap-4 px-6 py-4.5 sm:px-7">
                       <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-6">
-                        <span className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400">
+                        <span className="w-40 shrink-0 text-xs text-[#66706c] dark:text-slate-400">
                           Mật khẩu
                         </span>
                         <span className="font-mono text-sm tracking-[0.2em] text-[#181d1b] dark:text-slate-200">
@@ -1102,12 +1102,12 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-6">
                           <label
                             htmlFor="pwd-current"
-                            className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400"
+                            className="w-40 shrink-0 text-xs font-semibold text-[#66706c] dark:text-slate-400"
                           >
                             Mật khẩu hiện tại
                           </label>
                           <div className="relative flex-1">
-                            <input
+                            <Input
                               id="pwd-current"
                               autoFocus
                               required
@@ -1115,71 +1115,71 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                               value={currentPassword}
                               onChange={(e) => setCurrentPassword(e.target.value)}
                               placeholder="Nhập mật khẩu đang dùng"
-                              className={`${INLINE_INPUT_CLS} pr-9`}
+                              className={`${botInput} pr-9`}
                             />
-                            <button
+                            <Button size="icon-sm" variant="ghost"
                               type="button"
                               onClick={() => setShowCurrentPwd((v) => !v)}
                               aria-label="Hiện/ẩn mật khẩu hiện tại"
-                              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[#8b9490] hover:text-[#181d1b] dark:hover:text-white cursor-pointer"
+                              className="absolute top-1/2 right-0.5 -translate-y-1/2 text-muted-foreground"
                             >
                               {showCurrentPwd ? (
                                 <EyeOff className="h-3.5 w-3.5" />
                               ) : (
                                 <Eye className="h-3.5 w-3.5" />
                               )}
-                            </button>
+                            </Button>
                           </div>
                         </div>
 
                         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-6">
                           <label
                             htmlFor="pwd-new"
-                            className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400"
+                            className="w-40 shrink-0 text-xs font-semibold text-[#66706c] dark:text-slate-400"
                           >
                             Mật khẩu mới
                           </label>
                           <div className="relative flex-1">
-                            <input
+                            <Input
                               id="pwd-new"
                               required
                               type={showNewPwd ? 'text' : 'password'}
                               value={newPassword}
                               onChange={(e) => setNewPassword(e.target.value)}
                               placeholder="Tối thiểu 6 ký tự"
-                              className={`${INLINE_INPUT_CLS} pr-9`}
+                              className={`${botInput} pr-9`}
                             />
-                            <button
+                            <Button size="icon-sm" variant="ghost"
                               type="button"
                               onClick={() => setShowNewPwd((v) => !v)}
                               aria-label="Hiện/ẩn mật khẩu mới"
-                              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[#8b9490] hover:text-[#181d1b] dark:hover:text-white cursor-pointer"
+                              className="absolute top-1/2 right-0.5 -translate-y-1/2 text-muted-foreground"
                             >
                               {showNewPwd ? (
                                 <EyeOff className="h-3.5 w-3.5" />
                               ) : (
                                 <Eye className="h-3.5 w-3.5" />
                               )}
-                            </button>
+                            </Button>
                           </div>
                         </div>
 
                         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-6">
                           <label
                             htmlFor="pwd-confirm"
-                            className="w-40 shrink-0 sm:pt-2 text-[13px] text-[#66706c] dark:text-slate-400"
+                            className="w-40 shrink-0 sm:pt-2 text-xs font-semibold text-[#66706c] dark:text-slate-400"
                           >
                             Xác nhận mật khẩu
                           </label>
                           <div className="flex-1">
-                            <input
+                            <Input
                               id="pwd-confirm"
                               required
                               type={showNewPwd ? 'text' : 'password'}
                               value={confirmPassword}
                               onChange={(e) => setConfirmPassword(e.target.value)}
                               placeholder="Nhập lại mật khẩu mới"
-                              className={`${INLINE_INPUT_CLS} ${
+                              className={`${botInput} ${
                                 pwdMismatch
                                   ? 'border-red-400 focus:border-red-500 focus:ring-red-500/15'
                                   : ''
@@ -1227,10 +1227,10 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                   {/* Last Sign-in Row */}
                   <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 sm:px-7">
                     <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-6">
-                      <span className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400">
+                      <span className="w-40 shrink-0 text-xs text-[#66706c] dark:text-slate-400">
                         Đăng nhập gần nhất
                       </span>
-                      <span className="tabular-nums text-[13px] text-[#181d1b] dark:text-slate-200">
+                      <span className="tabular-nums text-xs text-[#181d1b] dark:text-slate-200">
                         {profile.stats.lastLoginAt
                           ? formatDateTime(profile.stats.lastLoginAt)
                           : '—'}
@@ -1248,10 +1248,10 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
           {/* Section 3: Permissions, Subscription & Recent Activity */}
           <section className="grid grid-cols-1 gap-6 pt-8 lg:grid-cols-12 lg:gap-10">
             <div className="space-y-2 lg:col-span-4">
-              <h2 className="text-[14px] font-semibold text-[#181d1b] dark:text-white">
+              <h2 className="text-sm font-semibold text-[#181d1b] dark:text-white">
                 Quyền hạn &amp; Lịch sử gần đây
               </h2>
-              <p className="text-[13px] leading-relaxed text-[#66706c] dark:text-slate-400">
+              <p className="text-xs leading-relaxed text-[#66706c] dark:text-slate-400">
                 Tổng hợp phạm vi truy cập Bot, gói dịch vụ đang áp dụng và các thao tác mới nhất gắn với tài khoản này.
               </p>
             </div>
@@ -1260,20 +1260,20 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
               <div className={`${SHEET_CLS} divide-y divide-neutral-100 dark:divide-white/[0.06]`}>
                 <div className="flex flex-col justify-between gap-3 px-6 py-4 sm:flex-row sm:items-center sm:px-7">
                   <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-6">
-                    <span className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400">
+                    <span className="w-40 shrink-0 text-xs text-[#66706c] dark:text-slate-400">
                       Phạm vi quyền
                     </span>
                     <div className="min-w-0 flex-1">
                       {profile.isSuperAdmin ? (
-                        <p className="text-[13px] text-[#181d1b] dark:text-slate-200">
+                        <p className="text-xs text-[#181d1b] dark:text-slate-200">
                           Toàn quyền SuperAdmin trên {profile.stats.botsManaged} Bot, kho tài khoản{showSubscription ? ' và nhân sự.' : '.'}
                         </p>
                       ) : profile.permissions.length === 0 ? (
-                        <p className="text-[13px] text-[#9ea6a2]">
+                        <p className="text-xs text-[#9ea6a2]">
                           Chưa được phân quyền trên Bot nào.
                         </p>
                       ) : (
-                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[13px] text-[#181d1b] dark:text-slate-200">
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-[#181d1b] dark:text-slate-200">
                           {profile.permissions.map((perm) => (
                             <span key={perm.botId}>
                               {perm.bot.name}{' '}
@@ -1300,10 +1300,10 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
 
                 {showSubscription && <div className="flex flex-col justify-between gap-3 px-6 py-4 sm:flex-row sm:items-center sm:px-7">
                   <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-6">
-                    <span className="w-40 shrink-0 text-[13px] text-[#66706c] dark:text-slate-400">
+                    <span className="w-40 shrink-0 text-xs text-[#66706c] dark:text-slate-400">
                       Gói dịch vụ
                     </span>
-                    <p className="text-[13px] text-[#181d1b] dark:text-slate-200">
+                    <p className="text-xs text-[#181d1b] dark:text-slate-200">
                       <span className="font-medium">
                         {PLAN_LABELS[profile.planCode] ?? profile.planCode}
                       </span>{' '}
@@ -1316,19 +1316,19 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                     </p>
                   </div>
 
-                  <button
+                  <Button size="toolbar" variant="ghost"
                     type="button"
                     onClick={() => setLeftTab('subscription')}
                     className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#525e5a] transition hover:text-[#181d1b] dark:text-slate-400 dark:hover:text-white cursor-pointer"
                   >
                     Chi tiết
                     <ArrowUpRight className="h-3.5 w-3.5" />
-                  </button>
+                  </Button>
                 </div>}
 
                 <div className="px-6 py-4 sm:px-7">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] text-[#66706c] dark:text-slate-400">
+                    <span className="text-xs text-[#66706c] dark:text-slate-400">
                       Hoạt động gần nhất
                     </span>
                     <Link
@@ -1349,7 +1349,7 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                       recentActivity?.items.map((act) => (
                         <div
                           key={act.id}
-                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-[13px]"
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
                         >
                           <span className="text-[#181d1b] dark:text-slate-200">
                             {ACTION_LABELS[act.action] ?? act.action}

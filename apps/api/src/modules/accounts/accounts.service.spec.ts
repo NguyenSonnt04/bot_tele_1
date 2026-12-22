@@ -14,7 +14,7 @@ function fixture(status: AccountStatus, role: AdminRole) {
   const lock = vi.fn().mockResolvedValue([{ ...row, stockMode: 'ACCOUNT_POOL' }]);
   const tx = {
     $queryRaw: lock,
-    auditLog: { create: vi.fn() },
+    auditLog: { createMany: vi.fn() },
     product: { findUnique: vi.fn().mockResolvedValue({ id: 3n, botId: 2n }) },
     productAccount: {
       findUnique: vi.fn().mockResolvedValue(row),
@@ -38,14 +38,27 @@ describe('inventory privacy and integrity', () => {
         const { tx, service } = fixture(status, role);
         if (role === 'OWNER' || role === (stock ? 'INVENTORY' : 'SUPPORT')) {
           await expect(service.reveal(4n, 1n)).resolves.toMatchObject({ credential: 'opaque-key' });
-          expect(tx.auditLog.create).toHaveBeenCalledOnce();
+          expect(tx.auditLog.createMany).toHaveBeenCalledOnce();
         } else {
           await expect(service.reveal(4n, 1n)).rejects.toMatchObject({ status: 403 });
-          expect(tx.auditLog.create).not.toHaveBeenCalled();
+          expect(tx.auditLog.createMany).not.toHaveBeenCalled();
         }
       }
     },
   );
+
+  it('refuses the whole reveal if a selected account is outside the current role', async () => {
+    for (const role of ['INVENTORY', 'SUPPORT'] as const) {
+      const { tx, service } = fixture('AVAILABLE', role);
+      const identifiers = { productId: 3n, botId: 2n };
+      tx.$queryRaw.mockResolvedValueOnce([
+        { ...identifiers, id: 4n, status: 'AVAILABLE' },
+        { ...identifiers, id: 5n, status: 'SOLD' },
+      ]);
+      await expect(service.revealMany(3n, [4n, 5n], 1n)).rejects.toMatchObject({ status: 403 });
+      expect(tx.auditLog.createMany).not.toHaveBeenCalled();
+    }
+  });
 
   it('keeps opaque credentials out of search hints and inventory responses', async () => {
     const { service } = fixture('SOLD', 'INVENTORY');

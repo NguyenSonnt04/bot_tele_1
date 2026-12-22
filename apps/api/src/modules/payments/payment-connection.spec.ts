@@ -87,14 +87,20 @@ it('scopes both pages of history to one channel, bot and provider before applyin
   vi.useFakeTimers().setSystemTime(new Date('2026-12-20T17:00:00Z'));
   db.paymentChannel.findMany.mockResolvedValue([{ id: 41n }]);
   db.paymentTransaction.findMany
-    .mockResolvedValueOnce(Array.from({ length: 11 }, (_, i) => ({ id: BigInt(100 - i) })))
-    .mockResolvedValueOnce([{ id: 90n }]);
+    .mockResolvedValueOnce(Array.from({ length: 11 }, (_, i) => ({ id: BigInt(100 - i), refunds: [] })))
+    .mockResolvedValueOnce([{ id: 90n, refunds: [{ id: 2n }] }]);
   const first = await service.list(7n, 1n, undefined, 'THUEAPIBANK', false, 41n);
   expect(first.transactions).toHaveLength(10);
   expect(first.next).toBe(91n);
   const second = await service.list(7n, 1n, first.next!, 'THUEAPIBANK', false, 41n, { limit: 50 });
   expect(second.next).toBeNull();
-  const where = { botId: 7n, provider: 'THUEAPIBANK', channelId: 41n, occurredAt: { gte: new Date('2026-12-06T17:00:00Z') } };
+  expect(first.transactions[0]).toMatchObject({ refundBlocked: false });
+  expect(second.transactions[0]).toMatchObject({ refundBlocked: true });
+  expect(second.transactions[0]).not.toHaveProperty('refunds');
+  const where = { botId: 7n, provider: 'THUEAPIBANK', channelId: 41n, AND: [{ OR: [
+      { occurredAt: { gte: new Date('2026-12-06T17:00:00Z') } },
+      { direction: 'IN', matchStatus: { in: ['UNMATCHED', 'LATE_EXPIRED', 'OVERPAID', 'DUPLICATE'] } },
+    ] }] };
   expect(db.paymentTransaction.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ where, take: 11 }));
   expect(db.paymentTransaction.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
     where: { ...where, id: { lt: 91n } }, take: 11,
@@ -114,14 +120,17 @@ it('applies account, direction and search to both the page and its total, with t
   const { db, service } = setup();
   vi.useFakeTimers().setSystemTime(new Date('2026-12-20T17:00:00Z'));
   db.paymentChannel.findMany.mockResolvedValue([{ id: 41n }]);
-  db.paymentTransaction.findMany.mockResolvedValue([{ id: 9n }, { id: 8n }, { id: 7n }]);
+  db.paymentTransaction.findMany.mockResolvedValue([9n, 8n, 7n].map(id => ({ id, refunds: [] })));
   db.paymentTransaction.count.mockResolvedValue(5);
   const result = await service.list(7n, 1n, 10n, 'THUEAPIBANK', false, 41n, {
     limit: 2, direction: 'OUT', search: 'NT_50%',
   });
   const text = { contains: 'NT\\_50\\%', mode: 'insensitive' };
   const where = {
-    botId: 7n, provider: 'THUEAPIBANK', channelId: 41n, direction: 'OUT', occurredAt: { gte: new Date('2026-12-06T17:00:00Z') },
+    botId: 7n, provider: 'THUEAPIBANK', channelId: 41n, direction: 'OUT', AND: [{ OR: [
+      { occurredAt: { gte: new Date('2026-12-06T17:00:00Z') } },
+      { direction: 'IN', matchStatus: { in: ['UNMATCHED', 'LATE_EXPIRED', 'OVERPAID', 'DUPLICATE'] } },
+    ] }],
     OR: [{ transferContent: text }, { providerTxId: text }, { allocations: { some: { order: { orderCode: text } } } }],
   };
   expect(db.paymentTransaction.findMany).toHaveBeenCalledWith(expect.objectContaining({

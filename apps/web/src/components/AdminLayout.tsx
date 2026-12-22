@@ -9,27 +9,22 @@ import {
 import { useIsFetching, useQuery } from '@tanstack/react-query';
 import {
   ChevronDown,
-  CircleUserRound,
-  CreditCard,
   Layers,
-  LayoutDashboard,
   LogOut,
   Menu,
   Search,
-  Send,
   Settings,
-  ShoppingCart,
-  UserCog,
-  Users,
   X,
 } from 'lucide-react';
 import { apiFetch, forceLogout } from '../lib/api';
+import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from './ui/dialog';
 import { SettingsContent } from '../pages/SettingsPage';
 import { NotificationBell } from './NotificationBell';
 import { BrowserTicketNotices } from './BrowserTicketNotices';
 import { BotSwitcher } from './BotSwitcher';
+import { AdminNavIcon, type AdminNavIconName } from './AdminNavIcon';
 
 export interface BotItem {
   id: number;
@@ -47,39 +42,17 @@ export interface AdminIdentity {
   internalMode: boolean;
 }
 
-const NAV_GROUPS = [
-  {
-    label: 'Bán hàng',
-    icon: ShoppingCart,
-    items: [
-      { label: 'Đơn hàng', to: '/admin/orders' },
-      { label: 'Sản phẩm & kho', to: '/admin/products' },
-      { label: 'Nguồn hàng API', to: '/admin/suppliers' },
-      { label: 'Danh mục sản phẩm', to: '/admin/categories' },
-    ],
-  },
-  {
-    label: 'Thanh toán',
-    icon: CreditCard,
-    items: [
-      { label: 'Cài đặt chung', to: '/admin/payments/settings' },
-      { label: 'Tùy chỉnh QR', to: '/admin/payments/qr' },
-      { label: 'Thanh toán nội địa', to: '/admin/payments/domestic' },
-      { label: 'Thanh toán quốc tế', to: '/admin/payments/international' },
-    ],
-  },
-  {
-    label: 'Khách hàng',
-    icon: Users,
-    items: [
-      { label: 'Danh sách khách hàng', to: '/admin/users' },
-      { label: 'Yêu cầu bảo hành', to: '/admin/tickets' },
-      { label: 'Gửi tin hàng loạt', to: '/admin/broadcast' },
-    ],
-  },
+interface NavGroup {
+  label: string;
+  icon: AdminNavIconName;
+  dividerBefore?: boolean;
+  items: { label: string; to: string; hostedOnly?: boolean }[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Bot Telegram',
-    icon: Send,
+    icon: 'telegram',
     items: [
       { label: 'Quản lý bot', to: '/admin/bots' },
       { label: 'Cài đặt chung', to: '/admin/bot-settings' },
@@ -89,8 +62,39 @@ const NAV_GROUPS = [
     ],
   },
   {
+    label: 'Bán hàng',
+    icon: 'sales',
+    items: [
+      { label: 'Đơn hàng', to: '/admin/orders' },
+      { label: 'Sản phẩm & kho', to: '/admin/products' },
+      { label: 'Nguồn hàng API', to: '/admin/suppliers' },
+      { label: 'API đối tác', to: '/admin/partner-api' },
+      { label: 'Danh mục sản phẩm', to: '/admin/categories' },
+    ],
+  },
+  {
+    label: 'Khách hàng',
+    icon: 'customers',
+    items: [
+      { label: 'Danh sách khách hàng', to: '/admin/users' },
+      { label: 'Yêu cầu bảo hành', to: '/admin/tickets' },
+      { label: 'Gửi tin hàng loạt', to: '/admin/broadcast' },
+    ],
+  },
+  {
+    label: 'Thanh toán',
+    icon: 'wallet',
+    items: [
+      { label: 'Cài đặt chung', to: '/admin/payments/settings' },
+      { label: 'Tùy chỉnh QR', to: '/admin/payments/qr' },
+      { label: 'Thanh toán nội địa', to: '/admin/payments' },
+      { label: 'Thanh toán quốc tế', to: '/admin/payments/international' },
+    ],
+  },
+  {
     label: 'Quản trị hệ thống',
-    icon: UserCog,
+    icon: 'system',
+    dividerBefore: true,
     items: [
       { label: 'Nhân sự & phân quyền', to: '/admin/staff', hostedOnly: true },
       { label: 'Nhật ký hệ thống', to: '/admin/audit' },
@@ -98,7 +102,7 @@ const NAV_GROUPS = [
   },
   {
     label: 'Tài khoản',
-    icon: CircleUserRound,
+    icon: 'account',
     items: [
       { label: 'Hồ sơ cá nhân', to: '/admin/account/profile' },
       { label: 'Gói đăng ký', to: '/admin/account/subscription', hostedOnly: true },
@@ -106,6 +110,11 @@ const NAV_GROUPS = [
     ],
   },
 ];
+
+const navRow = 'h-10 w-full cursor-pointer justify-start gap-2.5 rounded-lg text-[13px] font-semibold leading-5 transition-colors lg:h-9';
+const navIdle = 'text-foreground/85 hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]';
+const navCurrent = 'text-primary-600 hover:text-primary-600 dark:text-primary-300 dark:hover:text-primary-300';
+const navHighlight = 'bg-primary-500/10 hover:bg-primary-500/15 dark:bg-primary-400/15 dark:hover:bg-primary-400/20';
 
 export function AdminLayout({ children, admin }: { children: ReactNode; admin?: AdminIdentity }) {
   const location = useLocation();
@@ -120,8 +129,11 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
     ...group,
     items: group.items.filter((item) => !item.hostedOnly || admin?.internalMode === false),
   }));
+  const isNavItemActive = (to: string) => to === '/admin/payments'
+    ? location.pathname === '/admin/payments' || location.pathname === '/admin/payments/domestic'
+    : Boolean(matchPath({ path: to, end: false }, location.pathname));
   const currentGroup = navGroups.find((group) =>
-    group.items.some((item) => matchPath({ path: item.to, end: false }, location.pathname)),
+    group.items.some((item) => isNavItemActive(item.to)),
   )?.label;
   const [openGroups, setOpenGroups] = useState<string[]>(() => currentGroup ? [currentGroup] : []);
 
@@ -146,6 +158,7 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
     if (!currentBotId || !exists) {
       const next = new URLSearchParams(searchParams);
       next.set('bot_id', String(bots[0].id));
+      if (currentBotId) { next.delete('ticket_id'); next.delete('category_id'); }
       setSearchParams(next, { replace: true });
     }
   }, [bots, currentBotId, searchParams, setSearchParams]);
@@ -154,6 +167,12 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
     const next = new URLSearchParams(searchParams);
     next.set('bot_id', botId);
     next.delete('ticket_id');
+    next.delete('category_id');
+    next.delete('page');
+    if (/^\/admin\/products\/\d+\/accounts\/?$/.test(location.pathname)) {
+      navigate('/admin/products?bot_id=' + botId);
+      return;
+    }
     setSearchParams(next);
   };
 
@@ -161,7 +180,9 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
     e.preventDefault();
     const q = quickSearch.trim();
     if (!q) return;
-    const base = currentBotId ? `?bot_id=${currentBotId}` : '?';
+    const params = new URLSearchParams({ search: q });
+    if (currentBotId) params.set('bot_id', currentBotId);
+    const base = '?' + params;
     if (/^NT/i.test(q)) {
       navigate(`/admin/orders${base}`);
     } else {
@@ -180,6 +201,7 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
   };
 
   const botQuery = currentBotId ? `?bot_id=${currentBotId}` : '';
+  const onDashboard = Boolean(matchPath('/admin/dashboard', location.pathname));
 
   const SidebarContent = (
     <div className="flex h-full flex-col">
@@ -211,21 +233,26 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
         </button>
       </div>
 
-      <nav aria-label="Điều hướng chính" className="thin-scroll flex-1 space-y-1 overflow-y-auto px-3 py-2">
-        <Button asChild variant="ghost" className="w-full justify-start gap-2.5 rounded-xl aria-[current=page]:bg-primary-500/12 aria-[current=page]:text-primary-700 dark:aria-[current=page]:text-primary-300">
+      <nav aria-label="Điều hướng chính" className="thin-scroll flex-1 space-y-1 overflow-y-auto px-3 py-3">
+        <Button
+          asChild
+          variant="ghost"
+          className={cn(navRow, onDashboard ? [navCurrent, navHighlight] : navIdle)}
+        >
           <Link
             to={`/admin/dashboard${botQuery}`}
-            aria-current={matchPath('/admin/dashboard', location.pathname) ? 'page' : undefined}
+            aria-current={onDashboard ? 'page' : undefined}
             onClick={() => setMobileOpen(false)}
           >
-            <LayoutDashboard />
+            <AdminNavIcon name="overview" current={onDashboard} />
             Tổng quan
           </Link>
         </Button>
-        {navGroups.map(({ label, icon: Icon, items }) => {
+        {navGroups.map(({ label, icon, items, dividerBefore }) => {
           const expanded = openGroups.includes(label);
+          const current = currentGroup === label;
           return (
-            <div key={label}>
+            <div key={label} className={cn(dividerBefore && 'mt-3 border-t border-border pt-3 dark:border-white/10')}>
               <Button
                 type="button"
                 variant="ghost"
@@ -233,29 +260,32 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
                 onClick={() => setOpenGroups(groups =>
                   groups.includes(label) ? groups.filter(group => group !== label) : [...groups, label]
                 )}
-                className={`w-full justify-start gap-2.5 rounded-xl ${currentGroup === label ? 'text-primary-700 dark:text-primary-300' : ''}`}
+                className={cn(navRow, navIdle, current && navCurrent, current && !expanded && navHighlight)}
               >
-                <Icon />
+                <AdminNavIcon name={icon} current={current} />
                 {label}
-                <ChevronDown className={`ml-auto size-3.5 text-muted-foreground motion-safe:transition-transform ${expanded ? '' : '-rotate-90'}`} />
+                <ChevronDown className={cn('ml-auto size-3.5 opacity-65 motion-safe:transition-transform', !expanded && '-rotate-90')} />
               </Button>
               {expanded && (
-                <ul className="ml-5.5 mt-0.5 space-y-0.5 border-l border-neutral-200 pl-2 dark:border-white/10">
+                <ul className="my-1 ml-[21px] space-y-0.5 border-l border-border pl-2 dark:border-white/10">
                   {items.map((item) => {
-                    const active = matchPath({ path: item.to, end: false }, location.pathname);
+                    const active = isNavItemActive(item.to);
                     return (
                       <li key={item.to}>
                         <Button
                           asChild
                           variant="ghost"
-                          size="sm"
-                          className={`w-full justify-start rounded-lg px-3 text-[13px] ${active
-                            ? 'bg-primary-500/12 font-semibold text-primary-700 dark:text-primary-300'
-                            : 'font-normal text-muted-foreground'}`}
+                          size="toolbar"
+                          className={cn(
+                            'h-9 w-full justify-start px-3 transition-colors lg:h-8',
+                            active
+                              ? [navCurrent, navHighlight, 'relative font-semibold before:absolute before:-left-2.5 before:h-4 before:w-[3px] before:rounded-full before:bg-primary-500 dark:before:bg-primary-400']
+                              : [navIdle, 'text-muted-foreground'],
+                          )}
                         >
                           <Link
                             to={`${item.to}${botQuery}`}
-                            aria-current={active ? (active.pathname === location.pathname ? 'page' : 'location') : undefined}
+                            aria-current={active ? 'page' : undefined}
                             onClick={() => setMobileOpen(false)}
                           >
                             {item.label}
@@ -335,7 +365,7 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
 
       {/* Floating White Workspace Sheet */}
       <div className="flex min-w-0 flex-1 flex-col lg:p-2.5 lg:pl-0">
-        <div className="flex min-h-[calc(100vh-1.25rem)] flex-1 flex-col overflow-hidden bg-white lg:rounded-3xl lg:border lg:border-neutral-200 lg:shadow-[0_2px_16px_rgba(28,34,32,0.04)] dark:bg-[#0f1412] dark:lg:border-white/[0.08]">
+        <div className="flex min-h-[calc(100vh-1.25rem)] flex-1 flex-col overflow-hidden has-[[data-bot-editor]]:overflow-clip bg-white lg:rounded-3xl lg:border lg:border-neutral-200 lg:shadow-[0_2px_16px_rgba(28,34,32,0.04)] dark:bg-[#0f1412] dark:lg:border-white/[0.08]">
           {/* Compact Workspace Topbar */}
           <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-neutral-200 bg-white/90 px-4 backdrop-blur-md sm:px-6 dark:border-white/[0.07] dark:bg-[#0f1412]/90">
             <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -371,17 +401,17 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
                 onSelect={handleBotChange}
                 manageHref={`/admin/bots${botQuery}`}
               />
-              <BrowserTicketNotices key={currentBotId} botId={currentBotId} adminId={String(admin?.id ?? '')} />
-              <NotificationBell key={currentBotId} botId={currentBotId} />
+              <BrowserTicketNotices key={`notices-${currentBotId}`} botId={currentBotId} adminId={String(admin?.id ?? '')} />
+              <NotificationBell key={`bell-${currentBotId}`} botId={currentBotId} />
 
               <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
                 <DialogTrigger asChild>
-                  <Button variant="ghost" size="icon-lg" className="rounded-xl text-muted-foreground" title="Cài đặt dự án" aria-label="Cài đặt dự án">
+                  <Button variant="ghost" size="icon-lg" className="rounded-xl text-muted-foreground" title="Cài đặt hệ thống" aria-label="Cài đặt hệ thống">
                     <Settings aria-hidden="true" />
                   </Button>
                 </DialogTrigger>
                 <DialogContent aria-describedby={undefined} className="flex h-[88dvh] w-[calc(100%-1.25rem)] max-w-none flex-col gap-0 rounded-2xl p-0 sm:h-[84dvh] sm:max-h-[53rem] sm:w-[80vw] sm:max-w-[98rem]">
-                  <DialogTitle className="shrink-0 border-b border-border px-5 py-4 pr-12 sm:px-8 sm:py-5">Cài đặt dự án</DialogTitle>
+                  <DialogTitle className="shrink-0 border-b border-border px-5 py-4 pr-12 sm:px-8 sm:py-5">Cài đặt hệ thống</DialogTitle>
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-b-2xl">
                     <SettingsContent onNavigate={() => setSettingsOpen(false)} />
                   </div>
@@ -391,7 +421,7 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
           </header>
 
           <main className="w-full flex-1 p-5 sm:p-6">
-            <div key={location.pathname} className="animate-page-enter">
+            <div key={JSON.stringify([location.pathname, currentBotId, searchParams.get('ticket_id'), searchParams.get('search')])} className="animate-page-enter">
               {children}
             </div>
           </main>

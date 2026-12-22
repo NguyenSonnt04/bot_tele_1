@@ -37,36 +37,6 @@ interface CouponRow {
   is_active: boolean;
 }
 
-const DEFAULT_COUPONS = [
-  {
-    code: 'WELCOME10',
-    description: 'Giảm 10% (tối đa 100.000đ) cho mọi gói đăng ký',
-    discountType: 'PERCENT' as const,
-    discountValue: 10,
-    maxDiscountVnd: 100000,
-    minOrderVnd: 0,
-    applicablePlans: [] as string[],
-  },
-  {
-    code: 'PRO20',
-    description: 'Giảm 20% (tối đa 250.000đ) cho gói Basic & Premium',
-    discountType: 'PERCENT' as const,
-    discountValue: 20,
-    maxDiscountVnd: 250000,
-    minOrderVnd: 100000,
-    applicablePlans: ['BASIC', 'PREMIUM'],
-  },
-  {
-    code: 'GIAM50K',
-    description: 'Giảm trực tiếp 50.000đ cho đơn từ 100.000đ',
-    discountType: 'FIXED_VND' as const,
-    discountValue: 50000,
-    maxDiscountVnd: null as number | null,
-    minOrderVnd: 100000,
-    applicablePlans: [] as string[],
-  },
-];
-
 const CATEGORY_PREFIXES: Record<string, string[]> = {
   security: ['ADMIN_LOGIN', 'ACCOUNT_PASSWORD', 'REVEAL', 'EXPORT_'],
   account: ['ACCOUNT_'],
@@ -368,40 +338,7 @@ export class AccountService {
     };
   }
 
-  private couponsBootstrapped = false;
-
-  private async ensureDefaultCoupons() {
-    if (this.couponsBootstrapped) return;
-    const countRows = await this.prisma.$queryRaw<{ cnt: bigint }[]>`
-      SELECT COUNT(*)::bigint AS cnt FROM subscription_coupons
-    `;
-    const total = Number(countRows[0]?.cnt ?? 0n);
-    if (total === 0) {
-      for (const c of DEFAULT_COUPONS) {
-        await this.prisma.$executeRaw`
-          INSERT INTO subscription_coupons (
-            code, description, discount_type, discount_value, max_discount_vnd, min_order_vnd, applicable_plans, is_active, updated_at
-          )
-          VALUES (
-            ${c.code},
-            ${c.description},
-            ${c.discountType}::"DiscountType",
-            ${c.discountValue},
-            ${c.maxDiscountVnd},
-            ${c.minOrderVnd},
-            ${c.applicablePlans}::text[],
-            true,
-            NOW()
-          )
-          ON CONFLICT (code) DO NOTHING
-        `;
-      }
-    }
-    this.couponsBootstrapped = true;
-  }
-
   async listActiveCoupons() {
-    await this.ensureDefaultCoupons();
     const rows = await this.prisma.$queryRaw<CouponRow[]>`
       SELECT id, code, description, discount_type::text AS discount_type,
              discount_value, max_discount_vnd, min_order_vnd, applicable_plans,
@@ -430,7 +367,6 @@ export class AccountService {
     planCode: PlanCode;
     billingCycle: BillingCycle;
   }) {
-    await this.ensureDefaultCoupons();
     const normalizedCode = dto.code.trim().toUpperCase();
     if (!normalizedCode) {
       throw new BadRequestException('Vui lòng nhập mã giảm giá');
@@ -525,7 +461,6 @@ export class AccountService {
       billingCycle?: BillingCycle;
       autoRenew?: boolean;
       couponCode?: string;
-      paymentMethod?: 'VIETQR' | 'USDT_BINANCE' | 'WALLET_BALANCE';
     },
     ipAddress?: string,
   ) {
@@ -646,7 +581,6 @@ export class AccountService {
         originalPriceVnd: cyclePricing.priceVnd,
         couponCode: appliedCouponCode,
         couponDiscountVnd,
-        paymentMethod: dto.paymentMethod ?? 'VIETQR',
         priceVnd: finalPriceVnd,
         autoRenew: nextAutoRenew,
       },

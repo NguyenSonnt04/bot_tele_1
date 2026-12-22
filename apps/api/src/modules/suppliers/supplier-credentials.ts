@@ -15,12 +15,11 @@ export const privateInventory: Prisma.ProductAccountWhereInput = {
 
 // The SQL trigger uses the same, bounded set of advisory locks. Take them in a
 // stable order before reading inventory so overlapping batches cannot race.
-export async function lockCredentialHashes(tx: Prisma.TransactionClient, hashes: string[], local = false) {
+export async function lockCredentialHashes(tx: Prisma.TransactionClient, hashes: string[]) {
   if (!hashes.length) return;
-  const lock = local ? Prisma.sql`pg_advisory_xact_lock_shared` : Prisma.sql`pg_advisory_xact_lock`;
   await tx.$queryRaw`
     SELECT 1::int AS locked FROM (
-      SELECT ${lock}(713029, bucket)
+      SELECT pg_advisory_xact_lock(713029, bucket)
       FROM (
         SELECT DISTINCT hashtext(h) & 511 AS bucket
         FROM unnest(${hashes}::text[]) AS u(h)
@@ -31,14 +30,14 @@ export async function lockCredentialHashes(tx: Prisma.TransactionClient, hashes:
 }
 
 export async function conflictsWithInventory(
-  db: Pick<Prisma.TransactionClient, 'productAccount'>, hashes: string[], excludeIds: bigint[] = [], supplierOnly = false,
+  db: Pick<Prisma.TransactionClient, 'productAccount'>, hashes: string[], excludeIds: bigint[] = [],
 ) {
-  if (!supplierOnly && new Set(hashes).size !== hashes.length) return true;
+  if (new Set(hashes).size !== hashes.length) return true;
   return Boolean(await db.productAccount.findFirst({
     where: {
       credentialHash: { in: hashes },
       ...(excludeIds.length ? { id: { notIn: excludeIds } } : {}),
-      ...(supplierOnly ? { product: { stockMode: 'SUPPLIER_API' as const } } : privateInventory),
+      ...privateInventory,
     },
     select: { id: true },
   }));

@@ -79,10 +79,6 @@ class UpdateSubscriptionDto {
   @IsString()
   @MaxLength(40)
   couponCode?: string;
-
-  @IsOptional()
-  @IsIn(['VIETQR', 'USDT_BINANCE', 'WALLET_BALANCE'])
-  paymentMethod?: 'VIETQR' | 'USDT_BINANCE' | 'WALLET_BALANCE';
 }
 
 class ValidateCouponDto {

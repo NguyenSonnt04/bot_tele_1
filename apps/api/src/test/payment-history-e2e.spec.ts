@@ -17,7 +17,7 @@ it('expires only old bank statements and preserves order, refund and wallet rece
     await tx.$executeRaw`SET LOCAL search_path TO pg_temp`;
     await tx.$executeRaw`SET LOCAL TIME ZONE 'Asia/Ho_Chi_Minh'`;
     await tx.$executeRaw`CREATE TEMP TABLE payment_transactions (
-      id bigint PRIMARY KEY, provider text, occurred_at timestamp, match_status text,
+      id bigint PRIMARY KEY, direction text DEFAULT 'OUT', provider text, occurred_at timestamp, match_status text,
       transfer_content text DEFAULT 'private', raw_payload_json jsonb DEFAULT '{"content":"private","referenceCode":"FT123"}'
     ) ON COMMIT DROP`;
     await tx.$executeRaw`CREATE TEMP TABLE payment_allocations (transaction_id bigint REFERENCES payment_transactions ON DELETE CASCADE) ON COMMIT DROP`;
@@ -31,6 +31,9 @@ it('expires only old bank statements and preserves order, refund and wallet rece
       (5, 'THUEAPIBANK', '2026-11-05', 'MATCHED'),
       (6, 'PAY2S', '2026-11-05', 'UNMATCHED'),
       (7, 'BANK', '2026-11-05', 'MATCHED')`;
+    await tx.$executeRaw`INSERT INTO payment_transactions (id, provider, direction, occurred_at, match_status) VALUES
+      (11, 'BANK', 'IN', '2026-11-05', 'UNMATCHED'), (12, 'BANK', 'IN', '2026-11-05', 'OVERPAID'),
+      (13, 'SEPAY', 'IN', '2026-11-05', 'LATE_EXPIRED'), (14, 'PAY2S', 'IN', '2026-11-05', 'DUPLICATE')`;
     await tx.$executeRaw`INSERT INTO payment_allocations VALUES (4)`;
     await tx.$executeRaw`INSERT INTO wallet_deposits VALUES (5)`;
     await tx.$executeRaw`INSERT INTO refunds VALUES (6)`;
@@ -44,7 +47,8 @@ it('expires only old bank statements and preserves order, refund and wallet rece
     await pruneHistoryBatch(tx, cutoff, 0n);
     const rows = await tx.$queryRaw<{ id: bigint; memo: string; payload: unknown }[]>`
       SELECT id, transfer_content AS memo, raw_payload_json AS payload FROM payment_transactions ORDER BY id`;
-    expect(rows.slice(-3).map(row => [row.id, row.memo, row.payload])).toEqual([
+    expect(rows.slice(-4).map(row => [row.id, row.memo])).toEqual([11n, 12n, 13n, 14n].map(id => [id, 'private']));
+    expect(rows.slice(-7, -4).map(row => [row.id, row.memo, row.payload])).toEqual([
       [8n, 'private', { [reviewKey]: true }], [9n, 'private', { [evidenceKey]: true }], [10n, 'private', { [reportsKey]: true }],
     ]);
     expect(rows.filter(row => row.id <= 7n).map(row => row.id)).toEqual([2n, 3n, 4n, 5n, 6n, 7n]);

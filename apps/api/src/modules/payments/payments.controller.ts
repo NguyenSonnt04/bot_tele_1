@@ -69,9 +69,19 @@ class BankTransferDto {
 }
 
 class MatchTransferDto {
+  @IsOptional() @Matches(/^[1-9]\d{0,18}$/)
+  available?: string;
+
+  @IsOptional() @Matches(/^[1-9]\d{0,18}$/)
+  due?: string;
+
+  @IsOptional() @IsIn(['PENDING_PAYMENT', 'EXPIRED', 'CANCELLED'])
+  status?: string;
+
   @Matches(/^[A-Z0-9]{3,25}$/)
   orderCode: string;
 
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString() @Matches(/\S/) @MinLength(3) @MaxLength(500)
   reason: string;
 }
@@ -283,9 +293,15 @@ export class PaymentsController {
       body.content.trim(), occurredAt);
   }
 
+  @Get('match-target')
+  matchTarget(@Query('bot_id') botId: string, @Query('orderCode') code: string, @CurrentAdmin() admin: { id: bigint }) {
+    if (typeof code !== 'string' || !/^[A-Z0-9]{3,25}$/.test(code)) throw new BadRequestException('Mã đơn không hợp lệ.');
+    return this.payments.matchTarget(parseId(botId), admin.id, code);
+  }
+
   @Post('transactions/:id/match')
   match(@Param('id') id: string, @Query('bot_id') botId: string, @Body() body: MatchTransferDto, @CurrentAdmin() admin: { id: bigint }) {
-    return this.payments.match(parseId(botId), parseId(id), admin.id, body.orderCode, body.reason.trim());
+    return this.payments.match(parseId(botId), parseId(id), admin.id, body.orderCode, body.reason.trim(), body);
   }
 
   @Post('transactions/:id/review')

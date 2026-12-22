@@ -10,7 +10,7 @@ import { apiFetch } from '../lib/api';
 
 import { ConnectionCheck, RecentPosts, RewardCapacity, WaitingRewards, type Product } from './CommunityActivity';
 
-import { botInput, botMenu, botOption, botSelect } from '../components/bot-control-styles';
+import { botInput } from '../components/bot-control-styles';
 
 type Section = 'channel' | 'referrals';
 interface Settings {
@@ -95,9 +95,9 @@ function Editor({ botId, section, data }: { botId: string; section: Section; dat
               <div className="flex flex-wrap items-end gap-3">
                 <div className="min-w-40 flex-1"><label htmlFor={product} className="text-xs font-semibold">Sản phẩm trong kho</label>
                   <Select value={String(draft[product] ?? '')} onValueChange={v => field(product, v)} required={draft.enableReferrals}>
-                    <SelectTrigger id={product} size="sm" className={`${botSelect} mt-1`}><SelectValue placeholder="Chọn sản phẩm" /></SelectTrigger>
-                    <SelectContent position="popper" align="start" className={botMenu}>
-                      {data.products.map(p => <SelectItem key={p.id} value={String(p.id)} className={botOption}>{p.name}</SelectItem>)}
+                    <SelectTrigger id={product} size="sm" className="mt-1"><SelectValue placeholder="Chọn sản phẩm" /></SelectTrigger>
+                    <SelectContent>
+                      {data.products.map(p => <SelectItem key={p.id} value={String(p.id)}>{p.name}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>

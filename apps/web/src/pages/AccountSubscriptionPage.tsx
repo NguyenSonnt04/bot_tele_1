@@ -1,29 +1,24 @@
+import { Input } from '../components/ui/input';
+import { botInput } from '../components/bot-control-styles';
 import { Button } from '../components/ui/button';
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import QRCode from 'qrcode';
 import {
   AlertTriangle,
-  ArrowLeft,
   ArrowRight,
   Calendar,
   Check,
   CheckCircle2,
   ChevronDown,
-  Copy,
-  Download,
   History,
   Layers,
   Loader2,
-  ShieldCheck,
   Tag,
-  Wallet,
   X,
 } from 'lucide-react';
 import {
   BILLING_CYCLE_LABELS,
   BillingCycle,
-  buildVietQrPayload,
   formatVnd,
   getPlanCyclePricing,
   PLAN_LABELS,
@@ -34,6 +29,7 @@ import {
 import { apiFetch } from '../lib/api';
 import {
   Modal,
+  pageTitle,
   Toast,
   ToastState,
   ToggleSwitch,
@@ -76,159 +72,11 @@ interface SubscriptionResponse {
       originalPriceVnd?: number;
       couponCode?: string | null;
       couponDiscountVnd?: number;
-      paymentMethod?: SubscriptionPaymentMethod;
       priceVnd?: number;
       autoRenew?: boolean;
     } | null;
     createdAt: string;
   }[];
-}
-
-type SubscriptionPaymentMethod = 'VIETQR' | 'USDT_BINANCE' | 'WALLET_BALANCE';
-
-const PAYMENT_METHOD_LABELS: Record<SubscriptionPaymentMethod, string> = {
-  VIETQR: 'Chuyển khoản VietQR',
-  USDT_BINANCE: 'USDT (Binance / TRC20)',
-  WALLET_BALANCE: 'Ví tài khoản VND',
-};
-
-const USDT_VND_RATE = 25500;
-
-function PaymentMethodBrandIcon({
-  method,
-}: {
-  method: SubscriptionPaymentMethod;
-}) {
-  if (method === 'VIETQR') {
-    return (
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-neutral-200 bg-white p-1.5 shadow-2xs dark:border-white/15 dark:bg-white">
-        <img
-          src="/logos/vietqr-mark.svg"
-          alt="VietQR"
-          className="h-6 w-6 object-contain"
-        />
-      </span>
-    );
-  }
-
-  if (method === 'USDT_BINANCE') {
-    return (
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#181A20] p-1.5 shadow-2xs ring-1 ring-[#F3BA2F]/35">
-        <img
-          src="/logos/binance.svg"
-          alt="Binance"
-          className="h-6 w-6 object-contain"
-        />
-      </span>
-    );
-  }
-
-  return (
-    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#0f766e] to-[#0d9488] text-white shadow-2xs">
-      <Wallet className="h-5 w-5" />
-    </span>
-  );
-}
-
-const DEMO_TRC20_ADDRESS = 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE';
-
-function RealPaymentQrCode({
-  payload,
-  method,
-  filename,
-}: {
-  payload: string;
-  method: SubscriptionPaymentMethod;
-  filename: string;
-}) {
-  const [dataUrl, setDataUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    QRCode.toDataURL(payload, {
-      errorCorrectionLevel: 'H',
-      margin: 2,
-      width: 400,
-      color: {
-        dark: '#0f172a',
-        light: '#ffffff',
-      },
-    })
-      .then((url) => {
-        if (active) setDataUrl(url);
-      })
-      .catch(() => {
-        if (active) setDataUrl(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [payload]);
-
-  const handleDownload = () => {
-    if (!dataUrl) return;
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  };
-
-  return (
-    <div className="flex flex-col items-center">
-      <div className="relative flex h-[204px] w-[204px] items-center justify-center rounded-xl border border-neutral-200 bg-white p-2 shadow-2xs">
-        {dataUrl ? (
-          <img
-            src={dataUrl}
-            alt={
-              method === 'USDT_BINANCE'
-                ? 'Mã QR thanh toán USDT TRC20'
-                : 'Mã QR chuyển khoản VietQR'
-            }
-            className="h-full w-full object-contain [image-rendering:pixelated]"
-          />
-        ) : (
-          <div className="skeleton-shimmer h-full w-full rounded-lg" />
-        )}
-
-        {/* Compact Center Brand Mark (safe within QR High Error Correction) */}
-        <div
-          className={`absolute flex h-9 w-9 items-center justify-center rounded-lg border-2 border-white shadow-xs ${
-            method === 'USDT_BINANCE' ? 'bg-[#181A20] p-1.5' : 'bg-white p-1'
-          }`}
-        >
-          <img
-            src={
-              method === 'USDT_BINANCE'
-                ? '/logos/binance.svg'
-                : '/logos/vietqr-mark.svg'
-            }
-            alt={method === 'USDT_BINANCE' ? 'Binance' : 'VietQR'}
-            className="h-full w-full object-contain"
-          />
-        </div>
-      </div>
-
-      <div className="mt-2.5 flex items-center gap-3 text-[11px] text-[#64706c] dark:text-slate-400">
-        <span>
-          {method === 'USDT_BINANCE'
-            ? 'Quét bằng Binance hoặc ví TRC20'
-            : 'Quét bằng app Ngân hàng bất kỳ'}
-        </span>
-        <span className="text-[#d6d4cd] dark:text-white/15">|</span>
-        <button
-          type="button"
-          onClick={handleDownload}
-          disabled={!dataUrl}
-          className="inline-flex items-center gap-1 font-medium text-[#1c2220] transition hover:text-primary-700 disabled:opacity-40 dark:text-slate-200 dark:hover:text-primary-300 cursor-pointer"
-        >
-          <Download className="h-3 w-3" />
-          Tải QR
-        </button>
-      </div>
-    </div>
-  );
 }
 
 interface AppliedCouponState {
@@ -299,14 +147,6 @@ export function AccountSubscriptionPage() {
     plan: SubscriptionPlanMeta;
     cycle: BillingCycle;
   } | null>(null);
-  const [modalStep, setModalStep] = useState<'summary' | 'payment' | 'qr'>(
-    'summary',
-  );
-  const [paymentMethod, setPaymentMethod] =
-    useState<SubscriptionPaymentMethod>('VIETQR');
-  const [paymentRefCode, setPaymentRefCode] = useState('');
-  const [qrSecondsLeft, setQrSecondsLeft] = useState(900);
-  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [modalAutoRenew, setModalAutoRenew] = useState(true);
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<AppliedCouponState | null>(
@@ -315,29 +155,6 @@ export function AccountSubscriptionPage() {
   const [couponError, setCouponError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
 
-  useEffect(() => {
-    if (!confirmSelection || modalStep !== 'qr') return;
-    const timer = setInterval(() => {
-      setQrSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [confirmSelection, modalStep]);
-
-  const formatCountdown = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  };
-
-  const handleCopyText = async (key: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedField(key);
-      setTimeout(() => setCopiedField(null), 1500);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const showToast = (msg: string, tone: ToastState['tone'] = 'success') => {
@@ -453,7 +270,6 @@ export function AccountSubscriptionPage() {
       billingCycle?: BillingCycle;
       autoRenew?: boolean;
       couponCode?: string;
-      paymentMethod?: SubscriptionPaymentMethod;
     }) =>
       apiFetch<SubscriptionResponse>('/admin/account/subscription', {
         method: 'PATCH',
@@ -466,7 +282,6 @@ export function AccountSubscriptionPage() {
       qc.invalidateQueries({ queryKey: ['account-activity'] });
       qc.invalidateQueries({ queryKey: ['subscription-coupons'] });
       setConfirmSelection(null);
-      setModalStep('summary');
       setCouponInput('');
       setAppliedCoupon(null);
       setCouponError(null);
@@ -563,7 +378,7 @@ export function AccountSubscriptionPage() {
             <span className="hidden text-xs font-semibold uppercase tracking-[0.08em] text-[#8b9490] sm:absolute sm:left-0 sm:top-1 sm:inline dark:text-slate-500">
               Gói đăng ký
             </span>
-            <h1 className="text-xl font-bold tracking-[-0.025em] text-[#111827] sm:text-[26px] sm:leading-tight dark:text-white">
+            <h1 className={pageTitle}>
               Chọn gói để tiếp tục sử dụng
             </h1>
             <p className="mx-auto mt-1 max-w-lg text-xs leading-relaxed text-[#64706c] dark:text-slate-400">
@@ -572,21 +387,21 @@ export function AccountSubscriptionPage() {
 
             {/* Centered Pill Switcher: Hàng tháng | Hàng năm */}
             <div className="mt-3.5 inline-flex items-center rounded-full border border-neutral-200 bg-white p-0.5 shadow-[0_4px_14px_-6px_rgba(17,24,39,0.14)] dark:border-white/12 dark:bg-[#161e1b]">
-              <button
+              <Button size="toolbar" variant="ghost"
                 type="button"
                 onClick={() => setPeriodMode('MONTHLY_GROUP')}
-                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                className={`rounded-full px-4 font-semibold cursor-pointer ${
                   periodMode === 'MONTHLY_GROUP'
                     ? 'bg-[#141923] text-white shadow-xs dark:bg-white dark:text-[#111827]'
                     : 'text-[#64706c] hover:text-[#1c2220] dark:text-slate-400 dark:hover:text-white'
                 }`}
               >
                 Hàng tháng
-              </button>
-              <button
+              </Button>
+              <Button size="toolbar" variant="ghost"
                 type="button"
                 onClick={() => setPeriodMode('YEARLY')}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 font-semibold cursor-pointer ${
                   periodMode === 'YEARLY'
                     ? 'bg-[#141923] text-white shadow-xs dark:bg-white dark:text-[#111827]'
                     : 'text-[#64706c] hover:text-[#1c2220] dark:text-slate-400 dark:hover:text-white'
@@ -602,7 +417,7 @@ export function AccountSubscriptionPage() {
                 >
                   -20%
                 </span>
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -637,21 +452,21 @@ export function AccountSubscriptionPage() {
                         {plan.code === 'BASIC' &&
                         periodMode === 'MONTHLY_GROUP' ? (
                           <div className="inline-flex items-center rounded-full bg-neutral-100 p-0.5 dark:bg-white/[0.06]">
-                            <button
+                            <Button size="toolbar" variant="ghost"
                               type="button"
                               onClick={() => setMonthlySubCycle('MONTHLY')}
-                              className={`rounded-full px-2.5 py-1 text-[10.5px] font-medium leading-tight transition cursor-pointer ${
+                              className={`rounded-full px-2 cursor-pointer ${
                                 monthlySubCycle === 'MONTHLY'
                                   ? 'border border-neutral-200 bg-white text-[#1c2220] shadow-2xs dark:border-white/15 dark:bg-[#1e2824] dark:text-white'
                                   : 'border border-transparent text-[#64706c] hover:text-[#1c2220] dark:text-slate-400 dark:hover:text-white'
                               }`}
                             >
                               1 tháng
-                            </button>
-                            <button
+                            </Button>
+                            <Button size="toolbar" variant="ghost"
                               type="button"
                               onClick={() => setMonthlySubCycle('QUARTERLY')}
-                              className={`rounded-full px-2.5 py-1 text-[10.5px] font-medium leading-tight transition cursor-pointer ${
+                              className={`rounded-full px-2 cursor-pointer ${
                                 monthlySubCycle === 'QUARTERLY'
                                   ? 'border border-neutral-200 bg-white text-[#1c2220] shadow-2xs dark:border-white/15 dark:bg-[#1e2824] dark:text-white'
                                   : 'border border-transparent text-[#64706c] hover:text-[#1c2220] dark:text-slate-400 dark:hover:text-white'
@@ -661,7 +476,7 @@ export function AccountSubscriptionPage() {
                               <span className="font-semibold text-primary-600 dark:text-primary-400">
                                 -10%
                               </span>
-                            </button>
+                            </Button>
                           </div>
                         ) : isCurrentPlan ? (
                           <span className="rounded-full border border-primary-200 bg-primary-50/90 px-2 py-0.5 text-[10.5px] font-semibold text-primary-700 dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-300">
@@ -722,11 +537,6 @@ export function AccountSubscriptionPage() {
                             type="button"
                             onClick={() => {
                               setModalAutoRenew(current.autoRenew);
-                              setModalStep('summary');
-                              setPaymentMethod('VIETQR');
-                              setPaymentRefCode(
-                                `BD${plan.code.slice(0, 3)}${Date.now().toString(36).slice(-5).toUpperCase()}`,
-                              );
                               setCouponInput('');
                               setAppliedCoupon(null);
                               setCouponError(null);
@@ -785,10 +595,10 @@ export function AccountSubscriptionPage() {
 
             {/* Subtle Collapsible History Drawer Below */}
             <div className="mt-6 flex flex-col items-center">
-              <button
+              <Button size="toolbar" variant="ghost"
                 type="button"
                 onClick={() => setShowHistory((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-[#64706c] transition hover:bg-black/[0.04] hover:text-[#1c2220] dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-white cursor-pointer"
+                className="px-3 text-[#64706c] transition hover:bg-black/[0.04] hover:text-[#1c2220] dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-white cursor-pointer"
               >
                 <History className="h-3.5 w-3.5" />
                 <span>Lịch sử thay đổi gói ({data.history.length})</span>
@@ -797,7 +607,7 @@ export function AccountSubscriptionPage() {
                     showHistory ? 'rotate-180' : ''
                   }`}
                 />
-              </button>
+              </Button>
 
               {showHistory && (
                 <div className="mt-3 w-full overflow-hidden rounded-2xl border border-neutral-200 bg-white dark:border-white/[0.08] dark:bg-[#131917]">
@@ -881,146 +691,36 @@ export function AccountSubscriptionPage() {
         </div>
       )}
 
-      {/* Rich Full-Detail Confirmation & Payment Modal */}
       <Modal
         open={Boolean(confirmSelection)}
-        onClose={() => {
-          setConfirmSelection(null);
-          setModalStep('summary');
-        }}
+        onClose={() => setConfirmSelection(null)}
         maxWidthClass="max-w-[1280px]"
-        title={
-          confirmSelection
-            ? modalStep === 'qr'
-              ? `Quét mã QR thanh toán gói ${CLAUDE_CARD_COPY[confirmSelection.plan.code].displayName}`
-              : modalStep === 'payment'
-                ? `Thanh toán gói ${CLAUDE_CARD_COPY[confirmSelection.plan.code].displayName}`
-                : `Chi tiết đăng ký gói ${CLAUDE_CARD_COPY[confirmSelection.plan.code].displayName}`
-            : ''
-        }
-        subtitle={
-          modalStep === 'qr'
-            ? 'Mở ứng dụng ngân hàng hoặc Binance để quét mã QR bên phải, sau đó bấm xác nhận hoàn tất.'
-            : modalStep === 'payment'
-              ? 'Chọn phương thức thanh toán phù hợp để hoàn tất kích hoạt gói dịch vụ.'
-              : 'Kiểm tra đầy đủ hạn mức, quyền lợi tính năng, thời hạn sử dụng và chi phí trước khi xác nhận.'
-        }
+        title={confirmSelection ? `Đổi sang gói ${CLAUDE_CARD_COPY[confirmSelection.plan.code].displayName}` : ''}
+        subtitle="Kiểm tra quyền lợi và chu kỳ trước khi xác nhận. Thay đổi có hiệu lực ngay và không tự động thu tiền."
         icon={<Layers className="h-4.5 w-4.5" />}
         footer={
-          <>
-            <span className="inline-flex items-center gap-1.5 text-xs text-[#64706c] dark:text-slate-400">
-              <ShieldCheck className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-              {modalStep === 'qr'
-                ? 'Bước 3 / 3 · Quét mã QR & xác nhận đã chuyển khoản'
-                : modalStep === 'payment'
-                  ? 'Bước 2 / 3 · Chọn phương thức thanh toán'
-                  : 'Bước 1 / 3 · Kiểm tra quyền lợi & chu kỳ đăng ký'}
-            </span>
-            <div className="flex items-center gap-2.5">
-              {modalStep === 'qr' ? (
-                <>
-                  <Button size="toolbar" variant="toolbarSecondary"
-                    type="button"
-                    disabled={updateMutation.isPending}
-                    onClick={() => setModalStep('payment')}
-                  >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    Đổi phương thức
-                  </Button>
-                  <Button size="toolbar" variant="toolbarPrimary"
-                    type="button"
-                    disabled={updateMutation.isPending || !confirmSelection}
-                    onClick={() =>
-                      confirmSelection &&
-                      updateMutation.mutate({
-                        planCode: confirmSelection.plan.code,
-                        billingCycle: confirmSelection.cycle,
-                        autoRenew: modalAutoRenew,
-                        paymentMethod,
-                        ...(appliedCoupon
-                          ? { couponCode: appliedCoupon.code }
-                          : {}),
-                      })
-                    }
-                  >
-                    {updateMutation.isPending ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        Đang xác thực...
-                      </>
-                    ) : (
-                      'Tôi đã chuyển khoản · Kích hoạt ngay'
-                    )}
-                  </Button>
-                </>
-              ) : modalStep === 'payment' ? (
-                <>
-                  <Button size="toolbar" variant="toolbarSecondary"
-                    type="button"
-                    disabled={updateMutation.isPending}
-                    onClick={() => setModalStep('summary')}
-                  >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    Quay lại
-                  </Button>
-                  <Button size="toolbar" variant="toolbarPrimary"
-                    type="button"
-                    disabled={updateMutation.isPending || !confirmSelection}
-                    onClick={() => {
-                      if (!confirmSelection) return;
-                      if (paymentMethod === 'WALLET_BALANCE') {
-                        updateMutation.mutate({
-                          planCode: confirmSelection.plan.code,
-                          billingCycle: confirmSelection.cycle,
-                          autoRenew: modalAutoRenew,
-                          paymentMethod,
-                          ...(appliedCoupon
-                            ? { couponCode: appliedCoupon.code }
-                            : {}),
-                        });
-                      } else {
-                        setQrSecondsLeft(900);
-                        setModalStep('qr');
-                      }
-                    }}
-                  >
-                    {updateMutation.isPending
-                      ? 'Đang kích hoạt...'
-                      : paymentMethod === 'WALLET_BALANCE'
-                        ? `Thanh toán ví · ${formatVnd(appliedCoupon ? appliedCoupon.finalVnd : (selectedPricing?.priceVnd ?? 0))}`
-                        : `Xác nhận thanh toán · ${formatVnd(appliedCoupon ? appliedCoupon.finalVnd : (selectedPricing?.priceVnd ?? 0))}`}
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button size="toolbar" variant="toolbarSecondary"
-                    type="button"
-                    onClick={() => {
-                      setConfirmSelection(null);
-                      setModalStep('summary');
-                    }}
-                  >
-                    Huỷ
-                  </Button>
-                  <Button size="toolbar" variant="toolbarPrimary"
-                    type="button"
-                    disabled={
-                      !confirmSelection ||
-                      (current?.planCode === confirmSelection.plan.code &&
-                        current?.billingCycle === confirmSelection.cycle &&
-                        current?.autoRenew === modalAutoRenew)
-                    }
-                    onClick={() => setModalStep('payment')}
-                  >
-                    {selectedPricing
-                      ? `Xác nhận · ${formatVnd(appliedCoupon ? appliedCoupon.finalVnd : selectedPricing.priceVnd)}`
-                      : 'Xác nhận'}
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Button>
-                </>
-              )}
-            </div>
-          </>
+          <div className="ml-auto flex items-center gap-2.5">
+            <Button size="toolbar" variant="toolbarSecondary" type="button"
+              disabled={updateMutation.isPending} onClick={() => setConfirmSelection(null)}>
+              Huỷ
+            </Button>
+            <Button size="toolbar" variant="toolbarPrimary" type="button"
+              disabled={
+                !confirmSelection || updateMutation.isPending || validateCouponMutation.isPending ||
+                (current?.planCode === confirmSelection.plan.code &&
+                  current.billingCycle === confirmSelection.cycle &&
+                  current.autoRenew === modalAutoRenew)
+              }
+              onClick={() => confirmSelection && updateMutation.mutate({
+                planCode: confirmSelection.plan.code,
+                billingCycle: confirmSelection.cycle,
+                autoRenew: modalAutoRenew,
+                couponCode: appliedCoupon?.code,
+              })}
+            >
+              {updateMutation.isPending ? 'Đang cập nhật…' : 'Xác nhận đổi gói'}
+            </Button>
+          </div>
         }
       >
         {confirmSelection && selectedPricing && current && usage && (() => {
@@ -1201,531 +901,7 @@ export function AccountSubscriptionPage() {
                 })()}
               </div>
 
-              {/* Right Column: Switches smoothly between Summary (Step 1), Payment Method (Step 2), and Big QR (Step 3) */}
-              <div
-                key={modalStep}
-                className="animate-page-enter thin-scroll flex flex-col space-y-4 lg:col-span-4 lg:min-h-0 lg:overflow-y-auto"
-              >
-                {modalStep === 'qr' ? (() => {
-                  const payableVnd = appliedCoupon
-                    ? appliedCoupon.finalVnd
-                    : selectedPricing.priceVnd;
-                  const usdtAmount = (payableVnd / USDT_VND_RATE).toFixed(2);
-                  const isBinance = paymentMethod === 'USDT_BINANCE';
-                  const qrPayload = isBinance
-                    ? DEMO_TRC20_ADDRESS
-                    : buildVietQrPayload({
-                        bankBin: '970422',
-                        accountNumber: '0988123456789',
-                        amountVnd: payableVnd,
-                        memo: paymentRefCode,
-                      });
-
-                  return (
-                    <div className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white dark:border-white/[0.09] dark:bg-[#141a18]">
-                      {/* Clean Gateway Header Bar */}
-                      <div
-                        className={`flex items-center justify-between gap-2 border-b px-4 py-3 ${
-                          isBinance
-                            ? 'border-white/10 bg-[#181A20] text-white'
-                            : 'border-neutral-100 bg-neutral-50 dark:border-white/[0.07] dark:bg-white/[0.03]'
-                        }`}
-                      >
-                        {isBinance ? (
-                          <div className="flex items-center gap-2">
-                            <img
-                              src="/logos/binance.svg"
-                              alt="Binance"
-                              className="h-4.5 w-4.5 object-contain"
-                            />
-                            <span className="text-xs font-bold tracking-tight text-white">
-                              Binance Pay
-                            </span>
-                            <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#F3BA2F]">
-                              TRC20
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2">
-                            <img
-                              src="/logos/vietqr.svg"
-                              alt="VietQR"
-                              className="h-4 object-contain"
-                            />
-                            <span className="text-[11px] text-[#8b9490]">
-                              · NAPAS 247
-                            </span>
-                          </div>
-                        )}
-
-                        <div
-                          className={`text-right font-mono text-xs font-semibold tabular-nums ${
-                            isBinance
-                              ? 'text-[#F3BA2F]'
-                              : qrSecondsLeft <= 120
-                                ? 'text-red-600 dark:text-red-400'
-                                : 'text-[#3f4a46] dark:text-slate-300'
-                          }`}
-                        >
-                          {formatCountdown(qrSecondsLeft)}
-                        </div>
-                      </div>
-
-                      {/* QR Code Stage */}
-                      <div className="flex flex-col items-center border-b border-neutral-100 bg-white px-4 py-4 dark:border-white/[0.07] dark:bg-white/[0.015]">
-                        <RealPaymentQrCode
-                          payload={qrPayload}
-                          method={paymentMethod}
-                          filename={`${paymentRefCode}-${isBinance ? 'USDT' : 'VietQR'}.png`}
-                        />
-                      </div>
-
-                      {/* Structured Transfer Details Table */}
-                      <div className="flex flex-1 flex-col justify-between px-4 py-3.5 text-xs">
-                        <div className="divide-y divide-neutral-100 dark:divide-white/[0.06]">
-                          <div className="flex items-center justify-between gap-2 py-2 first:pt-0">
-                            <span className="text-[#6d7874] dark:text-slate-400">
-                              {isBinance ? 'Mạng lưới' : 'Ngân hàng'}
-                            </span>
-                            <span className="font-semibold text-[#1c2220] dark:text-white">
-                              {isBinance
-                                ? 'TRON (TRC20)'
-                                : 'MB Bank (Quân Đội)'}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 py-2">
-                            <span className="text-[#6d7874] dark:text-slate-400">
-                              {isBinance ? 'Binance Pay ID' : 'Chủ tài khoản'}
-                            </span>
-                            {isBinance ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleCopyText('qr_pid', '884920156')
-                                }
-                                className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#1c2220] hover:text-primary-700 dark:text-white cursor-pointer"
-                              >
-                                <span>884920156</span>
-                                {copiedField === 'qr_pid' ? (
-                                  <Check className="h-3.5 w-3.5 text-primary-600" />
-                                ) : (
-                                  <Copy className="h-3 w-3 text-[#8b9490]" />
-                                )}
-                              </button>
-                            ) : (
-                              <span className="font-semibold text-[#1c2220] dark:text-white">
-                                BOTDESK PLATFORM
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 py-2">
-                            <span className="text-[#6d7874] dark:text-slate-400">
-                              {isBinance ? 'Địa chỉ ví' : 'Số tài khoản'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopyText(
-                                  'qr_acc',
-                                  isBinance
-                                    ? DEMO_TRC20_ADDRESS
-                                    : '0988123456789',
-                                )
-                              }
-                              className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#1c2220] hover:text-primary-700 dark:text-white cursor-pointer"
-                            >
-                              <span>
-                                {isBinance
-                                  ? `${DEMO_TRC20_ADDRESS.slice(0, 8)}...${DEMO_TRC20_ADDRESS.slice(-6)}`
-                                  : '0988 123 456 789'}
-                              </span>
-                              {copiedField === 'qr_acc' ? (
-                                <Check className="h-3.5 w-3.5 text-primary-600" />
-                              ) : (
-                                <Copy className="h-3 w-3 text-[#8b9490]" />
-                              )}
-                            </button>
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 py-2">
-                            <span className="text-[#6d7874] dark:text-slate-400">
-                              Số tiền
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopyText(
-                                  'qr_amount',
-                                  isBinance ? usdtAmount : String(payableVnd),
-                                )
-                              }
-                              className="inline-flex items-center gap-1.5 font-mono font-bold text-[#1c2220] hover:text-primary-700 dark:text-white cursor-pointer"
-                            >
-                              <span>
-                                {isBinance
-                                  ? `${usdtAmount} USDT`
-                                  : formatVnd(payableVnd)}
-                              </span>
-                              {copiedField === 'qr_amount' ? (
-                                <Check className="h-3.5 w-3.5 text-primary-600" />
-                              ) : (
-                                <Copy className="h-3 w-3 text-[#8b9490]" />
-                              )}
-                            </button>
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 py-2 last:pb-0">
-                            <span className="text-[#6d7874] dark:text-slate-400">
-                              Nội dung CK
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopyText('qr_memo', paymentRefCode)
-                              }
-                              className="inline-flex items-center gap-1.5 font-mono font-bold text-[#1c2220] hover:text-primary-700 dark:text-white cursor-pointer"
-                            >
-                              <span>{paymentRefCode}</span>
-                              {copiedField === 'qr_memo' ? (
-                                <Check className="h-3.5 w-3.5 text-primary-600" />
-                              ) : (
-                                <Copy className="h-3 w-3 text-[#8b9490]" />
-                              )}
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Subtle Authoritative Status Footer */}
-                        <div className="mt-3 flex items-center justify-center gap-2 border-t border-neutral-100 pt-2.5 text-[11px] text-[#6d7874] dark:border-white/[0.07] dark:text-slate-400">
-                          <Loader2 className="h-3 w-3 animate-spin text-[#8b9490]" />
-                          <span>
-                            Tự động đối soát sau khi chuyển khoản thành công
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })() : modalStep === 'payment' ? (() => {
-                  const payableVnd = appliedCoupon
-                    ? appliedCoupon.finalVnd
-                    : selectedPricing.priceVnd;
-                  const usdtAmount = (payableVnd / USDT_VND_RATE).toFixed(2);
-                  const methods: {
-                    id: SubscriptionPaymentMethod;
-                    title: string;
-                    desc: string;
-                    badge?: string;
-                    badgeCls?: string;
-                    selectedCls: string;
-                  }[] = [
-                    {
-                      id: 'VIETQR',
-                      title: 'Chuyển khoản ngân hàng (VietQR)',
-                      desc: 'Quét QR 24/7, đối soát tự động sau 1–2 phút',
-                      badge: 'Khuyên dùng',
-                      badgeCls:
-                        'bg-rose-500/12 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300',
-                      selectedCls:
-                        'border-[#dc2626]/70 bg-white shadow-2xs ring-1 ring-[#dc2626]/15 dark:border-rose-400/70 dark:bg-[#1e1719]',
-                    },
-                    {
-                      id: 'USDT_BINANCE',
-                      title: 'USDT (Binance Pay / TRC20)',
-                      desc: `Thanh toán Crypto · ~${usdtAmount} USDT`,
-                      badge: 'USDT',
-                      badgeCls:
-                        'bg-[#26A17B]/15 text-[#1b7f60] dark:bg-[#26A17B]/25 dark:text-[#4ade80]',
-                      selectedCls:
-                        'border-[#F0B90B] bg-white shadow-2xs ring-1 ring-[#F0B90B]/25 dark:border-[#F0B90B]/80 dark:bg-[#1f1c14]',
-                    },
-                    {
-                      id: 'WALLET_BALANCE',
-                      title: 'Ví tài khoản VND',
-                      desc: 'Khấu trừ số dư nội bộ · Kích hoạt tức thì',
-                      selectedCls:
-                        'border-primary-500 bg-white shadow-2xs ring-1 ring-primary-500/20 dark:border-primary-400 dark:bg-[#18221e]',
-                    },
-                  ];
-
-                  return (
-                    <>
-                      {/* Payment Method Selector */}
-                      <div className="rounded-2xl border border-neutral-200 bg-neutral-50 p-4 dark:border-white/[0.08] dark:bg-white/[0.03]">
-                        <div className="mb-2.5 flex items-center justify-between">
-                          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
-                            Chọn phương thức thanh toán
-                          </span>
-                          <span className="rounded-full bg-primary-500/12 px-2 py-0.5 text-[10px] font-semibold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300">
-                            Bước 2/3
-                          </span>
-                        </div>
-                        <div className="space-y-2">
-                          {methods.map((m) => {
-                            const selected = paymentMethod === m.id;
-                            return (
-                              <button
-                                key={m.id}
-                                type="button"
-                                onClick={() => setPaymentMethod(m.id)}
-                                className={`flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition cursor-pointer ${
-                                  selected
-                                    ? m.selectedCls
-                                    : 'border-neutral-200 bg-white/70 hover:border-neutral-300 dark:border-white/10 dark:bg-white/[0.02] dark:hover:border-white/20'
-                                }`}
-                              >
-                                <PaymentMethodBrandIcon method={m.id} />
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1c2220] dark:text-white">
-                                    <span className="truncate">{m.title}</span>
-                                    {m.badge && (
-                                      <span
-                                        className={`shrink-0 rounded-full px-1.5 py-0.2 text-[9.5px] font-bold ${
-                                          m.badgeCls ??
-                                          'bg-primary-500/12 text-primary-700'
-                                        }`}
-                                      >
-                                        {m.badge}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="mt-0.5 text-[11px] text-[#7c8783] dark:text-slate-400">
-                                    {m.desc}
-                                  </div>
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* Payment Instructions Card */}
-                      <div className="flex flex-1 flex-col justify-between space-y-3 rounded-2xl border border-neutral-200 bg-white p-4 text-xs text-[#525e5a] dark:border-white/[0.08] dark:bg-white/[0.02] dark:text-slate-300">
-                        {paymentMethod === 'VIETQR' && (
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
-                                Thông tin chuyển khoản VietQR
-                              </span>
-                              <span className="inline-flex items-center rounded-md border border-neutral-200 bg-white px-2 py-0.5">
-                                <img
-                                  src="/logos/vietqr.svg"
-                                  alt="VietQR"
-                                  className="h-3.5 object-contain"
-                                />
-                              </span>
-                            </div>
-
-                            <div className="space-y-2 rounded-xl border border-neutral-100 bg-neutral-50 p-3 dark:border-white/[0.07] dark:bg-white/[0.03]">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[#7c8783]">Ngân hàng</span>
-                                <strong className="text-[#1c2220] dark:text-white">
-                                  MB Bank (Quân Đội)
-                                </strong>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[#7c8783]">Số tài khoản</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleCopyText('bank_acc', '0988123456789')
-                                  }
-                                  className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#1c2220] hover:text-primary-700 dark:text-white dark:hover:text-primary-300 cursor-pointer"
-                                >
-                                  <span>0988 123 456 789</span>
-                                  {copiedField === 'bank_acc' ? (
-                                    <Check className="h-3 w-3 text-primary-600" />
-                                  ) : (
-                                    <Copy className="h-3 w-3 text-[#8b9490]" />
-                                  )}
-                                </button>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[#7c8783]">Chủ tài khoản</span>
-                                <strong className="text-[#1c2220] dark:text-white">
-                                  BOTDESK PLATFORM
-                                </strong>
-                              </div>
-                              <div className="flex items-center justify-between gap-2 border-t border-neutral-200 pt-2 dark:border-white/[0.07]">
-                                <span className="text-[#7c8783]">Nội dung CK</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleCopyText('memo', paymentRefCode)
-                                  }
-                                  className="inline-flex items-center gap-1.5 rounded-md bg-primary-50 px-2 py-0.5 font-mono font-bold text-primary-700 hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300 cursor-pointer"
-                                >
-                                  <span>{paymentRefCode}</span>
-                                  {copiedField === 'memo' ? (
-                                    <Check className="h-3 w-3" />
-                                  ) : (
-                                    <Copy className="h-3 w-3" />
-                                  )}
-                                </button>
-                              </div>
-                            </div>
-
-                            <p className="text-[11px] leading-relaxed text-[#7c8783] dark:text-slate-400">
-                              Chuyển đúng số tiền và nội dung{' '}
-                              <span className="font-mono font-semibold text-[#1c2220] dark:text-white">
-                                {paymentRefCode}
-                              </span>{' '}
-                              để hệ thống tự động đối soát và kích hoạt gói ngay lập tức.
-                            </p>
-                          </div>
-                        )}
-
-                        {paymentMethod === 'USDT_BINANCE' && (
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
-                                Thông tin thanh toán USDT
-                              </span>
-                              <span className="inline-flex items-center gap-1.5 rounded bg-[#181A20] px-2 py-0.5 font-mono text-[10px] font-bold text-[#F3BA2F]">
-                                <img
-                                  src="/logos/binance.svg"
-                                  alt="Binance"
-                                  className="h-3 w-3 object-contain"
-                                />
-                                Binance Pay · TRC20
-                              </span>
-                            </div>
-
-                            <div className="space-y-2 rounded-xl border border-neutral-100 bg-neutral-50 p-3 dark:border-white/[0.07] dark:bg-white/[0.03]">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[#7c8783]">Mạng / Kênh</span>
-                                <strong className="text-[#1c2220] dark:text-white">
-                                  Binance Pay / TRC20
-                                </strong>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[#7c8783]">Số lượng USDT</span>
-                                <strong className="font-mono text-[#26A17B] dark:text-[#4ade80]">
-                                  {usdtAmount} USDT
-                                </strong>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[#7c8783]">Binance Pay ID</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleCopyText('binance_id', '884920156')
-                                  }
-                                  className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#1c2220] hover:text-primary-700 dark:text-white cursor-pointer"
-                                >
-                                  <span>884920156</span>
-                                  {copiedField === 'binance_id' ? (
-                                    <Check className="h-3 w-3 text-primary-600" />
-                                  ) : (
-                                    <Copy className="h-3 w-3 text-[#8b9490]" />
-                                  )}
-                                </button>
-                              </div>
-                              <div className="flex items-center justify-between gap-2 border-t border-neutral-200 pt-2 dark:border-white/[0.07]">
-                                <span className="text-[#7c8783]">Ghi chú đơn</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleCopyText('memo_usdt', paymentRefCode)
-                                  }
-                                  className="inline-flex items-center gap-1.5 rounded-md bg-primary-50 px-2 py-0.5 font-mono font-bold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300 cursor-pointer"
-                                >
-                                  <span>{paymentRefCode}</span>
-                                  {copiedField === 'memo_usdt' ? (
-                                    <Check className="h-3 w-3" />
-                                  ) : (
-                                    <Copy className="h-3 w-3" />
-                                  )}
-                                </button>
-                              </div>
-                            </div>
-
-                            <p className="text-[11px] leading-relaxed text-[#7c8783] dark:text-slate-400">
-                              Tỷ giá quy đổi tham chiếu{' '}
-                              <strong className="text-[#1c2220] dark:text-white">
-                                1 USDT = {formatVnd(USDT_VND_RATE)}
-                              </strong>
-                              . Hệ thống tự động xác nhận sau 1 confirmation.
-                            </p>
-                          </div>
-                        )}
-
-                        {paymentMethod === 'WALLET_BALANCE' && (
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
-                                Thanh toán bằng ví tài khoản
-                              </span>
-                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary-700 dark:text-primary-300">
-                                <Wallet className="h-3.5 w-3.5" />
-                                Tức thì
-                              </span>
-                            </div>
-
-                            <div className="space-y-2 rounded-xl border border-neutral-100 bg-neutral-50 p-3 dark:border-white/[0.07] dark:bg-white/[0.03]">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[#7c8783]">Nguồn thanh toán</span>
-                                <strong className="text-[#1c2220] dark:text-white">
-                                  Ví tài khoản VND
-                                </strong>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[#7c8783]">Phí giao dịch</span>
-                                <strong className="text-primary-700 dark:text-primary-300">
-                                  Miễn phí (0đ)
-                                </strong>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[#7c8783]">Thời gian kích hoạt</span>
-                                <strong className="text-[#1c2220] dark:text-white">
-                                  Ngay lập tức
-                                </strong>
-                              </div>
-                              <div className="flex items-center justify-between gap-2 border-t border-neutral-200 pt-2 dark:border-white/[0.07]">
-                                <span className="text-[#7c8783]">Mã giao dịch</span>
-                                <span className="rounded-md bg-primary-50 px-2 py-0.5 font-mono font-bold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">
-                                  {paymentRefCode}
-                                </span>
-                              </div>
-                            </div>
-
-                            <p className="text-[11px] leading-relaxed text-[#7c8783] dark:text-slate-400">
-                              Hệ thống khấu trừ trực tiếp từ số dư ví VND của tài khoản quản trị và nâng cấp gói ngay sau khi xác nhận.
-                            </p>
-                          </div>
-                        )}
-
-                        {/* Compact Payable Summary Footer (Fixed Height Across All Methods) */}
-                        <div className="space-y-1.5 border-t border-neutral-100 pt-3 dark:border-white/[0.07]">
-                          <div className="flex items-center justify-between text-[11px] text-[#7c8783]">
-                            <span>
-                              Gói {copy.displayName} · {selectedPricing.label}
-                              {appliedCoupon ? ` (${appliedCoupon.code})` : ''}
-                            </span>
-                            <span>{PAYMENT_METHOD_LABELS[paymentMethod]}</span>
-                          </div>
-                          <div className="flex items-baseline justify-between">
-                            <span className="font-semibold text-[#1c2220] dark:text-white">
-                              Cần thanh toán
-                            </span>
-                            <div className="text-right">
-                              <div className="text-lg font-extrabold tracking-tight text-primary-700 dark:text-primary-300">
-                                {formatVnd(payableVnd)}
-                              </div>
-                              <div className="text-[10.5px] text-[#8b9490]">
-                                {paymentMethod === 'USDT_BINANCE'
-                                  ? `≈ ${usdtAmount} USDT · ${selectedPricing.durationDays} ngày`
-                                  : `cho ${selectedPricing.durationDays} ngày sử dụng`}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </>
-                  );
-                })() : (
-                  <>
+              <div className="thin-scroll flex flex-col space-y-4 lg:col-span-4 lg:min-h-0 lg:overflow-y-auto">
                 {/* Cycle Switcher inside Modal */}
                 <div className="rounded-2xl border border-neutral-200 bg-neutral-50 p-4 dark:border-white/[0.08] dark:bg-white/[0.03]">
                   <div className="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:text-slate-400">
@@ -1847,18 +1023,18 @@ export function AccountSubscriptionPage() {
                           Mã giảm giá
                         </span>
                         {appliedCoupon && (
-                          <button
+                          <Button size="toolbar" variant="ghost"
                             type="button"
                             onClick={() => {
                               setAppliedCoupon(null);
                               setCouponInput('');
                               setCouponError(null);
                             }}
-                            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#8b9490] transition hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                            className="gap-0.5 text-xs font-medium text-[#8b9490] transition hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                           >
                             <X className="h-3 w-3" />
                             Gỡ mã
-                          </button>
+                          </Button>
                         )}
                       </div>
 
@@ -1888,7 +1064,7 @@ export function AccountSubscriptionPage() {
                       ) : (
                         <>
                           <div className="flex items-center gap-1.5">
-                            <input
+                            <Input
                               value={couponInput}
                               onChange={(e) => {
                                 setCouponInput(e.target.value.toUpperCase());
@@ -1901,7 +1077,7 @@ export function AccountSubscriptionPage() {
                                 }
                               }}
                               placeholder="Nhập mã giảm giá..."
-                              className="h-8.5 flex-1 rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 font-mono text-xs uppercase text-[#1c2220] placeholder:font-sans placeholder:normal-case placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary-500/15 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                              className={`${botInput} flex-1 font-mono uppercase placeholder:font-sans placeholder:normal-case`}
                             />
                             <Button size="toolbar" variant="toolbarPrimary"
                               type="button"
@@ -1935,7 +1111,7 @@ export function AccountSubscriptionPage() {
 
                   <div className="flex items-baseline justify-between border-t border-neutral-100 pt-3 dark:border-white/[0.07]">
                     <span className="font-semibold text-[#1c2220] dark:text-white">
-                      Tổng thanh toán
+                      Tổng phí gói
                     </span>
                     <div className="text-right">
                       <div className="flex items-baseline justify-end gap-2">
@@ -1971,8 +1147,6 @@ export function AccountSubscriptionPage() {
                       ))}
                     </ul>
                   </div>
-                )}
-                  </>
                 )}
               </div>
             </div>

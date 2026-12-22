@@ -6,14 +6,18 @@ import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import { ImportDuplicateOptions } from '../components/ImportDuplicateOptions';
 import { useRestockOptions, type RestockResult } from '../components/RestockOptions';
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Checkbox } from 'radix-ui';
 import {
   ArrowLeft,
+  Check,
   Copy,
   Eye,
   EyeOff,
+  LockKeyhole,
+  Minus,
   Search,
   Settings2,
   Trash2,
@@ -51,6 +55,7 @@ interface AccountsResponse {
     id: number;
     status: AccountStatus;
     canReveal: boolean;
+    canDelete: boolean;
     maskedCredential: string;
     orderId: number | null;
     orderCode: string | null;
@@ -77,6 +82,27 @@ const STATUS_LABEL: Record<AccountStatus, string> = {
   DEFECTIVE: 'Lỗi / Cách ly',
 };
 
+type InventoryRow = AccountsResponse['items'][number];
+
+function SelectionCheckbox({ label, checked, onChange }: {
+  label: string;
+  checked: boolean | 'indeterminate';
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <Checkbox.Root
+      aria-label={label}
+      checked={checked}
+      onCheckedChange={value => onChange(value === true)}
+      className="grid size-4 cursor-pointer place-items-center rounded border border-input bg-background outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 data-[state=checked]:border-primary-500 data-[state=checked]:bg-primary-500 data-[state=indeterminate]:bg-primary-500"
+    >
+      <Checkbox.Indicator className="text-white">
+        {checked === 'indeterminate' ? <Minus className="size-3" /> : <Check className="size-3" strokeWidth={3} />}
+      </Checkbox.Indicator>
+    </Checkbox.Root>
+  );
+}
+
 export function ProductAccountsPage() {
   const { productId } = useParams();
   const [searchParams] = useSearchParams();
@@ -86,6 +112,9 @@ export function ProductAccountsPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<number[]>([]);
+  const [removal, setRemoval] = useState<InventoryRow[]>([]);
+  const [tableNotice, setTableNotice] = useState<{ msg: string; tone: 'success' | 'error' } | null>(null);
 
   const [singleCred, setSingleCred] = useState('');
   const [bulkText, setBulkText] = useState('');
@@ -94,6 +123,19 @@ export function ProductAccountsPage() {
   const restock = useRestockOptions(productId ?? '', 'import');
 
   const [revealed, setRevealed] = useState<Record<number, string>>({});
+  const revealRequest = useRef<AbortController | null>(null);
+  const [revealing, setRevealing] = useState(false);
+  useEffect(() => {
+    setRevealed({});
+    setRevealing(false);
+    setSelected([]);
+    setRemoval([]);
+    setTableNotice(null);
+    return () => {
+      revealRequest.current?.abort();
+      revealRequest.current = null;
+    };
+  }, [botId, productId]);
   const [notice, setNotice] = useState<{ msg: string; tone: 'info' | 'success' | 'error' } | null>(null);
 
   const { data: me } = useQuery({
@@ -178,30 +220,56 @@ export function ProductAccountsPage() {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: number) =>
-      apiFetch(`/admin/accounts/${id}`, { method: 'DELETE' }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['product-accounts', productId] });
+    mutationFn: (ids: number[]) => apiFetch(`/admin/products/${productId}/accounts/bulk-delete`, {
+      method: 'POST', body: JSON.stringify({ ids }),
+    }),
+    onSuccess: (_, ids) => {
+      setRevealed(prev => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      setTableNotice({ msg: `Đã xóa ${ids.length} tài khoản khỏi kho.`, tone: 'success' });
+      if (data && page > 1 && ids.length === data.items.length) setPage(page - 1);
       qc.invalidateQueries({ queryKey: ['products'] });
     },
-    onError: (err) =>
-      setNotice({ msg: err instanceof Error ? err.message : 'Không thể xoá', tone: 'error' }),
+    onError: err => setTableNotice({ msg: err instanceof Error ? err.message : 'Không thể xóa tài khoản.', tone: 'error' }),
+    onSettled: () => {
+      setRemoval([]);
+      setSelected([]);
+      qc.invalidateQueries({ queryKey: ['product-accounts', productId] });
+    },
   });
 
-  const handleReveal = async (id: number) => {
-    if (revealed[id]) {
+  const toggleReveal = async (rows: InventoryRow[]) => {
+    if (revealRequest.current) return;
+    const ids = rows.filter(row => row.canReveal && !revealed[row.id]).map(row => row.id);
+    if (!ids.length) {
       const next = { ...revealed };
-      delete next[id];
+      for (const row of rows) delete next[row.id];
       setRevealed(next);
       return;
     }
+    const request = new AbortController();
+    revealRequest.current = request;
+    setRevealing(true);
+    setTableNotice(null);
     try {
-      const res = await apiFetch<{ credential: string }>(
-        `/admin/accounts/${id}/reveal`,
+      const accounts = await apiFetch<{ id: number; credential: string }[]>(
+        `/admin/products/${productId}/accounts/bulk-reveal`,
+        { method: 'POST', body: JSON.stringify({ ids }), signal: request.signal, cache: 'no-store' },
       );
-      setRevealed((prev) => ({ ...prev, [id]: res.credential }));
+      if (request.signal.aborted) return;
+      setRevealed(prev => ({ ...prev, ...Object.fromEntries(accounts.map(row => [row.id, row.credential])) }));
     } catch (err) {
-      setNotice({ msg: err instanceof Error ? err.message : 'Không thể giải mã', tone: 'error' });
+      if (request.signal.aborted) return;
+      setTableNotice({ msg: err instanceof Error ? err.message : 'Không thể giải mã', tone: 'error' });
+      qc.invalidateQueries({ queryKey: ['product-accounts', productId] });
+    } finally {
+      if (revealRequest.current === request) {
+        revealRequest.current = null;
+        setRevealing(false);
+      }
     }
   };
 
@@ -218,6 +286,20 @@ export function ProductAccountsPage() {
   if (error) return <p role="alert" className="text-destructive">{error.message}</p>;
   if (!data) return <p>Đang tải kho…</p>;
   const s = data.summary;
+  const viewable = data.items.filter(row => row.canReveal);
+  const allVisible = viewable.every(row => revealed[row.id]);
+  const eligible = data.items.filter(row => row.canDelete);
+  const chosen = eligible.filter(row => selected.includes(row.id));
+  const showSelection = eligible.length > 0;
+  const changePage = (next: number) => {
+    revealRequest.current?.abort();
+    revealRequest.current = null;
+    setRevealing(false);
+    setRevealed({});
+    setPage(next);
+    setSelected([]);
+    setTableNotice(null);
+  };
 
   return (
     <div className="space-y-5">
@@ -364,11 +446,46 @@ export function ProductAccountsPage() {
         </SurfaceCard>
       </div>
 
+      <Dialog open={removal.length > 0} onOpenChange={open => {
+        if (!open && !deleteMutation.isPending) setRemoval([]);
+      }}>
+        <DialogContent className="rounded-2xl p-5 sm:max-w-md" showCloseButton={!deleteMutation.isPending}>
+          <DialogHeader className="text-left">
+            <DialogTitle className="pr-6 text-base">
+              {removal.length === 1 ? `Xóa tài khoản #${removal[0].id}?` : `Xóa ${removal.length} tài khoản khỏi kho?`}
+            </DialogTitle>
+            <DialogDescription className="text-sm">
+              Chỉ xóa tài khoản chưa bán của <strong>{data.product.name}</strong>. Thao tác này không thể hoàn tác.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="thin-scroll max-h-[35dvh] divide-y divide-border overflow-y-auto rounded-lg border border-border bg-muted/30 px-3">
+            {removal.map(row => (
+              <div key={row.id} className="flex items-center gap-3 py-2.5 text-xs">
+                <span className="font-mono text-muted-foreground">#{row.id}</span>
+                <span className="min-w-0 flex-1 truncate font-mono">{row.maskedCredential}</span>
+                <span className="shrink-0 text-emerald-700 dark:text-emerald-400">Còn lại</span>
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="toolbarSecondary" size="toolbar" disabled={deleteMutation.isPending}>Hủy</Button>
+            </DialogClose>
+            <Button type="button" variant="destructive" size="toolbar" className="cursor-pointer px-3 font-semibold"
+              disabled={deleteMutation.isPending || !removal.length}
+              onClick={() => deleteMutation.mutate(removal.map(row => row.id))}>
+              <Trash2 />{deleteMutation.isPending ? 'Đang xóa…' : `Xóa ${removal.length} tài khoản`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {tableNotice && <NoticeBanner message={tableNotice.msg} tone={tableNotice.tone} onClose={() => setTableNotice(null)} />}
       <SurfaceCard className="overflow-hidden">
         <div className="flex flex-wrap items-center gap-2.5 border-b border-neutral-200 bg-neutral-50/70 p-3.5 dark:border-white/[0.07] dark:bg-white/[0.02]">
           <Select value={statusFilter || 'all'} onValueChange={value => {
             setStatusFilter(value === 'all' ? '' : value);
-            setPage(1);
+            changePage(1);
           }}>
             <SelectTrigger size="sm" aria-label="Trạng thái tài khoản" className="sm:w-52"><SelectValue /></SelectTrigger>
             <SelectContent>
@@ -384,18 +501,43 @@ export function ProductAccountsPage() {
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9aa39f]" />
             <Input
               value={search}
-              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+              onChange={(e) => { setSearch(e.target.value); changePage(1); }}
               placeholder="Tìm theo email / username..."
               className={`${botInput} pl-8.5`}
             />
           </div>
-          <span className="text-xs text-[#64706c] dark:text-slate-400">50 / trang · Tổng {data.pagination.total}</span>
+          {viewable.length > 0 && (
+            <Button type="button" size="toolbar" variant="toolbarSecondary" disabled={revealing}
+              title={allVisible ? 'Ẩn nội dung tài khoản trên trang này' : `Hiện ${viewable.length} tài khoản được phép xem trên trang này và ghi nhật ký`}
+              onClick={() => toggleReveal(viewable)}>
+              {allVisible ? <EyeOff /> : <Eye />}
+              {allVisible ? 'Ẩn tất cả' : 'Hiện tất cả'}
+            </Button>
+          )}
+          {chosen.length > 0 ? (
+            <>
+              <Button type="button" size="toolbar" variant="toolbarSecondary" onClick={() => setSelected([])}>Bỏ chọn</Button>
+              <Button type="button" size="toolbar" variant="destructive" className="cursor-pointer px-3 font-semibold"
+                onClick={() => setRemoval(chosen)}>
+                <Trash2 /> Xóa đã chọn ({chosen.length})
+              </Button>
+            </>
+          ) : (
+            <span className="text-xs text-[#64706c] dark:text-slate-400">50 / trang · Tổng {data.pagination.total}</span>
+          )}
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left">
             <thead className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wider text-[#64706c] dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
               <tr>
+                {showSelection && (
+                  <th className="w-10 py-3 pl-4">
+                    <SelectionCheckbox label="Chọn tất cả tài khoản có thể xóa trên trang này"
+                      checked={chosen.length === eligible.length || (chosen.length ? 'indeterminate' : false)}
+                      onChange={checked => setSelected(checked ? eligible.map(row => row.id) : [])} />
+                  </th>
+                )}
                 <th className="px-4 py-3">ID</th>
                 <th className="px-4 py-3">Tài khoản</th>
                 <th className="px-4 py-3">Trạng thái</th>
@@ -412,6 +554,13 @@ export function ProductAccountsPage() {
               ) : (
                 data.items.map((acc) => (
                   <tr key={acc.id} className="border-t border-neutral-100 transition hover:bg-neutral-50 dark:border-white/[0.06] dark:hover:bg-white/[0.02]">
+                    {showSelection && (
+                      <td className="py-3 pl-4">
+                        {acc.canDelete && <SelectionCheckbox label={`Chọn tài khoản #${acc.id}`}
+                          checked={selected.includes(acc.id)}
+                          onChange={checked => setSelected(prev => checked ? [...prev, acc.id] : prev.filter(id => id !== acc.id))} />}
+                      </td>
+                    )}
                     <td className="px-4 py-3 font-mono text-xs text-[#64706c]">#{acc.id}</td>
                     <td className="max-w-md break-all px-4 py-3 font-mono text-xs text-[#1c2220] dark:text-slate-200">{(acc.canReveal && revealed[acc.id]) || acc.maskedCredential}</td>
                     <td className="px-4 py-3">
@@ -424,9 +573,22 @@ export function ProductAccountsPage() {
                       {acc.soldAt && <div className="text-primary-600 dark:text-primary-400">Bán: {new Date(acc.soldAt).toLocaleString('vi-VN')}</div>}
                     </td>
                     <td className="space-x-1 whitespace-nowrap px-4 py-3 text-right">
-                      {acc.canReveal && <Button type="button" variant="toolbarSecondary" size="icon-sm" onClick={() => handleReveal(acc.id)} className="text-[#64706c] hover:text-[#1c2220] dark:text-slate-300" title={revealed[acc.id] ? 'Ẩn' : 'Xem rõ (ghi log)'}>{revealed[acc.id] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}</Button>}
+                      {acc.canReveal && <Button type="button" variant="toolbarSecondary" size="icon-sm" disabled={revealing}
+                        onClick={() => toggleReveal([acc])} className="text-[#64706c] hover:text-[#1c2220] dark:text-slate-300"
+                        aria-label={`${revealed[acc.id] ? 'Ẩn' : 'Hiện'} tài khoản #${acc.id}`}
+                        title={revealed[acc.id] ? 'Ẩn' : 'Xem rõ (ghi log)'}>{revealed[acc.id] ? <EyeOff /> : <Eye />}</Button>}
                       {acc.canReveal && revealed[acc.id] && <Button size="icon-sm" variant="toolbarSecondary" onClick={() => { void navigator.clipboard.writeText(revealed[acc.id]); setNotice({ msg: `Đã sao chép tài khoản #${acc.id}`, tone: 'info' }); }} className="text-[#64706c] hover:text-[#1c2220] dark:text-slate-300" title="Sao chép"><Copy className="h-3.5 w-3.5" /></Button>}
-                      {acc.status === 'AVAILABLE' && <Button size="icon-sm" variant="ghost" onClick={() => { if (window.confirm(`Xoá tài khoản #${acc.id} khỏi kho?`)) deleteMutation.mutate(acc.id); }} className="cursor-pointer text-[#8b9490] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400" title="Xoá khỏi kho"><Trash2 className="h-3.5 w-3.5" /></Button>}
+                      {acc.canDelete ? (
+                        <Button type="button" size="icon-sm" variant="toolbarSecondary" onClick={() => setRemoval([acc])}
+                          className="text-red-600 hover:border-red-200 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10"
+                          aria-label={`Xóa tài khoản #${acc.id}`} title="Xóa khỏi kho"><Trash2 /></Button>
+                      ) : (
+                        <span role="img" aria-label={`Khóa xóa tài khoản #${acc.id}`}
+                          title={acc.status === 'AVAILABLE' ? 'Tài khoản đã gắn với đơn hàng, không thể xóa' : `${STATUS_LABEL[acc.status]} · Không thể xóa`}
+                          className="inline-flex size-8 cursor-not-allowed items-center justify-center rounded-lg border border-border bg-muted/40 align-middle text-muted-foreground">
+                          <LockKeyhole className="size-3.5" />
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -439,8 +601,8 @@ export function ProductAccountsPage() {
           <div className="flex items-center justify-between border-t border-neutral-200 px-4 py-3 text-xs text-[#64706c] dark:border-white/[0.07]">
             <span>Trang {data.pagination.page} / {data.pagination.totalPages}</span>
             <div className="space-x-1.5">
-              <Button size="toolbar" variant="toolbarSecondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Trước</Button>
-              <Button size="toolbar" variant="toolbarSecondary" disabled={page >= data.pagination.totalPages} onClick={() => setPage((p) => p + 1)}>Sau</Button>
+              <Button size="toolbar" variant="toolbarSecondary" disabled={page <= 1} onClick={() => changePage(page - 1)}>Trước</Button>
+              <Button size="toolbar" variant="toolbarSecondary" disabled={page >= data.pagination.totalPages} onClick={() => changePage(page + 1)}>Sau</Button>
             </div>
           </div>
         )}

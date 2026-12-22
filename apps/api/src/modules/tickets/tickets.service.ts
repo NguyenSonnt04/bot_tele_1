@@ -1,3 +1,4 @@
+import { customerOrders } from '../orders/sales-filter';
 import {
   BadRequestException,
   ConflictException,
@@ -53,7 +54,7 @@ export class TicketsService {
       this.prisma.ticket.count({ where }),
       this.prisma.ticket.findMany({
         where,
-        orderBy: [{ isUrgent: 'desc' }, { updatedAt: 'desc' }],
+        orderBy: [{ isUrgent: 'desc' }, { updatedAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
         include: {
@@ -155,9 +156,9 @@ export class TicketsService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
-  async getById(ticketId: bigint, actorId: bigint) {
+  async getById(ticketId: bigint, actorId: bigint, botId?: bigint) {
     const ticket = await this.prisma.ticket.findUnique({
-      where: { id: ticketId },
+      where: { id: ticketId, botId },
       include: {
         botUser: {
           select: {
@@ -204,8 +205,8 @@ export class TicketsService {
 
     const deliveries = await this.warrantyDeliveries(this.prisma, ticket.botId, ticket.orderId);
     if (ticket.hasUnreadCustomerMsg) {
-      await this.prisma.ticket.update({
-        where: { id: ticketId },
+      await this.prisma.ticket.updateMany({
+        where: { id: ticketId, updatedAt: ticket.updatedAt },
         data: { hasUnreadCustomerMsg: false },
       });
     }
@@ -243,6 +244,7 @@ export class TicketsService {
   }) {
     const order = await this.prisma.order.findFirst({
       where: {
+        ...customerOrders,
         id: params.orderId,
         botId: params.botId,
         botUserId: params.botUserId,
@@ -304,8 +306,9 @@ export class TicketsService {
           lane: OutboxLane.TRANSACTIONAL,
           jobType: 'TICKET_ADMIN_REPLY',
           payloadJson: {
-            ticketId: Number(ticket.id),
-            botUserId: Number(ticket.botUserId),
+            ticketId: String(ticket.id),
+            messageId: String(msg.id),
+            botUserId: String(ticket.botUserId),
             content: trimmed,
           },
         },
@@ -475,6 +478,9 @@ export class TicketsService {
           throw new ConflictException('Lần gửi trước thất bại. Hãy gửi lại tài khoản đã cấp từ ticket #' + delivery.ticketId + '.');
         }
         if (delivery && delivery.status !== 'DONE') throw new ConflictException('Tài khoản đổi đang được gửi cho khách.');
+        if (!oldAccount.soldAt || !await tx.ticketMessage.findFirst({
+          where: { ticketId, senderType: 'CUSTOMER', createdAt: { gt: oldAccount.soldAt } }, select: { id: true },
+        })) throw new ConflictException('Cần phản hồi mới của khách về tài khoản vừa đổi.');
       }
       const claimed = await tx.productAccount.updateMany({
         where: { id: oldAccountId, orderId: ticket.orderId, status: oldAccount.status },

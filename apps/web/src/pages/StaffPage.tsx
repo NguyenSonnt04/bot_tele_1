@@ -1,3 +1,5 @@
+import { Input } from '../components/ui/input';
+import { botInput } from '../components/bot-control-styles';
 import { Button } from '../components/ui/button';
 import { FormEvent, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -15,11 +17,9 @@ import { AdminRole, normalizePlanCode, PlanCode } from '@bot/shared';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { apiFetch } from '../lib/api';
 import {
-  INPUT_CLS,
   Modal,
   NoticeBanner,
   PageHeader,
-  SELECT_CLS,
   SurfaceCard,
   ToggleSwitch,
 } from '../components/ui';
@@ -411,7 +411,7 @@ function StaffDirectory({ botId }: { botId?: string }) {
                           <Pencil className="h-3 w-3" />
                           Phân quyền
                         </Button>
-                        <button
+                        <Button size="icon-sm" variant="ghost"
                           type="button"
                           onClick={() => {
                             if (
@@ -422,11 +422,11 @@ function StaffDirectory({ botId }: { botId?: string }) {
                               deleteMutation.mutate(item.id);
                             }
                           }}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8b9490] transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400 cursor-pointer"
+                          className="text-[#8b9490] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400 cursor-pointer"
                           title={botId ? 'Thu hồi quyền' : 'Xoá tài khoản'}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        </Button>
                       </div>
                     </td>
                   </tr>
@@ -487,7 +487,7 @@ function StaffDirectory({ botId }: { botId?: string }) {
               <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 Tên đăng nhập <span className="text-red-500">*</span>
               </label>
-              <input
+              <Input
                 required
                 disabled={Boolean(editing)}
                 name="staff_login_name"
@@ -495,7 +495,7 @@ function StaffDirectory({ botId }: { botId?: string }) {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="VD: cskh_shop1"
-                className={`${INPUT_CLS} disabled:opacity-60`}
+                className={`${botInput} disabled:opacity-60`}
               />
             </div>
 
@@ -504,7 +504,7 @@ function StaffDirectory({ botId }: { botId?: string }) {
                 {editing ? 'Đổi mật khẩu (để trống nếu giữ)' : 'Mật khẩu *'}
               </label>
               <div className="relative">
-                <input
+                <Input
                   required={!editing}
                   type={showPwd ? 'text' : 'password'}
                   name="staff_new_password"
@@ -512,19 +512,20 @@ function StaffDirectory({ botId }: { botId?: string }) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Tối thiểu 6 ký tự"
-                  className={`${INPUT_CLS} pr-9`}
+                  className={`${botInput} pr-9`}
                 />
-                <button
+                <Button size="icon-sm" variant="ghost"
                   type="button"
+                  aria-label={showPwd ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
                   onClick={() => setShowPwd((v) => !v)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[#64706c] hover:text-[#1c2220] cursor-pointer"
+                  className="absolute top-1/2 right-0.5 -translate-y-1/2 text-muted-foreground"
                 >
                   {showPwd ? (
                     <EyeOff className="h-3.5 w-3.5" />
                   ) : (
                     <Eye className="h-3.5 w-3.5" />
                   )}
-                </button>
+                </Button>
               </div>
             </div>}
           </div>}
@@ -566,7 +567,7 @@ function StaffDirectory({ botId }: { botId?: string }) {
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs font-semibold">Gói dịch vụ</span>
               <Select value={planCode} onValueChange={value => setPlanCode(value as PlanCode)}>
-                <SelectTrigger aria-label="Gói dịch vụ"><SelectValue /></SelectTrigger>
+                <SelectTrigger className="w-32" aria-label="Gói dịch vụ"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="LITE">LITE</SelectItem>
                   <SelectItem value="BASIC">BASIC</SelectItem>
@@ -590,7 +591,7 @@ function StaffDirectory({ botId }: { botId?: string }) {
                   availableBots.map((b) => (
                     <div
                       key={b.id}
-                      className="flex items-center justify-between gap-3 bg-white px-3.5 py-2.5 dark:bg-[#121816]"
+                      className="flex flex-col gap-3 bg-white px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:bg-[#121816]"
                     >
                       <div className="min-w-0">
                         <div className="truncate text-xs font-semibold text-[#1c2220] dark:text-white">
@@ -600,22 +601,22 @@ function StaffDirectory({ botId }: { botId?: string }) {
                           {b.username ? `@${b.username}` : 'Chưa đồng bộ'}
                         </div>
                       </div>
-                      <select
-                        value={permMap[b.id] ?? ''}
-                        onChange={(e) =>
-                          setPermMap((prev) => ({
-                            ...prev,
-                            [b.id]: e.target.value as AdminRole | '',
-                          }))
-                        }
-                        className={`${SELECT_CLS} w-48`}
+                      <Select
+                        value={permMap[b.id] || 'none'}
+                        onValueChange={value => setPermMap(prev => ({
+                          ...prev,
+                          [b.id]: value === 'none' ? '' : value as AdminRole,
+                        }))}
                       >
-                        {!botId && <option value="">— Không cấp quyền —</option>}
-                        {!botId && <option value="OWNER">Chủ shop (OWNER)</option>}
-                        <option value="INVENTORY">Kho hàng (INVENTORY)</option>
-                        <option value="SUPPORT">CSKH / Bảo hành (SUPPORT)</option>
-                        <option value="ACCOUNTANT">Kế toán (ACCOUNTANT)</option>
-                      </select>
+                        <SelectTrigger size="sm" aria-label={`Quyền trên bot ${b.name}`} className="sm:w-60 sm:shrink-0"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {!botId && <SelectItem value="none">— Không cấp quyền —</SelectItem>}
+                          {!botId && <SelectItem value="OWNER">Chủ shop (OWNER)</SelectItem>}
+                          <SelectItem value="INVENTORY">Kho hàng (INVENTORY)</SelectItem>
+                          <SelectItem value="SUPPORT">CSKH / Bảo hành (SUPPORT)</SelectItem>
+                          <SelectItem value="ACCOUNTANT">Kế toán (ACCOUNTANT)</SelectItem>
+                        </SelectContent>
+                      </Select>
                     </div>
                   ))
                 )}

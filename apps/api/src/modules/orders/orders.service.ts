@@ -21,14 +21,15 @@ import {
 } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { AdminOrderStatus, readProductSettings, salePrice, saleTerms } from '@bot/shared';
+import { customerOrders } from './sales-filter';
 import { OrderFilters, salesFilter } from './admin-status';
 import { queueShopNotice } from '../telegram/shop-notices';
 import { queuePaymentMessageCleanup } from '../telegram/payment-message';
 import { reserveMomoOffset } from '../payments/momo-amount';
-import { BinanceMethod, binanceLabels } from '../payments/binance-routes';
+import { BinanceMethod } from '../payments/binance-routes';
 import { checkAmbiguousBinanceReceiver } from '../payments/binance-conflicts';
-import { binanceCredentials, binanceInvoice, binanceReference, verifyBinanceDestination, verifyBinanceReference } from '../payments/binance-history';
-import { acbBankBin, BinanceCheckoutSnapshot, domesticProviders, formatUsdtAmount, invoiceDefault, isBinanceReady, momoAmountsEnabled, paymentSettings, PaymentSettings, QrMethod, qrMethodOf, thueApiBankAcbPolling, thueApiBankEnvSecret } from '../payments/payment-settings';
+import { binanceCredentials, binanceInvoice, binanceReference, claimBinanceReceipt, verifyBinanceDestination, verifyBinanceReference } from '../payments/binance-history';
+import { acbBankBin, binanceQuote, domesticProviders, formatUsdtAmount, invoiceDefault, isBinanceReady, momoAmountsEnabled, paymentSettings, PaymentSettings, QrMethod, qrMethodOf, thueApiBankAcbPolling, thueApiBankEnvSecret } from '../payments/payment-settings';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { accountingRoles, assertBotAccess, customerReadRoles, hasBotAccess } from '../../common/guards/bot-access';
 import { CryptoService } from '../../common/crypto/crypto.service';
@@ -36,6 +37,14 @@ import { AuditService } from '../../common/audit/audit.service';
 import { requiresOrderLookup, supplierFormat, supplierHasEnoughTime, SupplierApi } from '../suppliers/supplier-api';
 import { DUPLICATE_SUPPLIER_ITEMS, safeSupplierDelivery, saveSupplierItems } from '../suppliers/supplier-credentials';
 import { DELIVER_SUPPLIER_ORDER, SUPPLIER_PURCHASE, supplierDeliveryPayload } from '../suppliers/supplier-fulfillment';
+
+// Older Telegram buttons used a separate key per method. Look them up too,
+// including after a restart, so a stale picker cannot pay a second time.
+function checkoutKeys(key: string) {
+  const picker = /^tg:(\d+:\d+:\d+):checkout:msg:(\d+)$/.exec(key);
+  return picker ? [key, ...['qr', 'bal', 'binance'].map(method =>
+    `tg:${picker[1]}:${method}:msg:${picker[2]}`)] : [key];
+}
 
 type SaleSnapshot = { testOnly?: boolean; requireDeliveryAnswer?: boolean; deliveryPrompt?: string };
 function waitingForAnswer(order: Pick<Order, 'productSnapshotJson' | 'deliveryAnswer'>) {
@@ -129,7 +138,7 @@ export class OrdersService {
       ...salesFilter(params),
     };
 
-    const [total, items] = await Promise.all([
+    const [total, items, canEditStatus] = await Promise.all([
       this.prisma.order.count({ where }),
       this.prisma.order.findMany({
         where,
@@ -152,6 +161,7 @@ export class OrdersService {
           _count: { select: { accounts: true } },
         },
       }),
+      hasBotAccess(this.prisma, actorId, params.botId, accountingRoles),
     ]);
 
     const paidOrderIds = items
@@ -175,6 +185,7 @@ export class OrdersService {
     }
 
     return {
+      canEditStatus,
       pagination: {
         page,
         pageSize,
@@ -206,8 +217,8 @@ export class OrdersService {
     if (order.status !== 'DELIVERED' && order.status !== 'PAID' && order.status !== 'EXCEPTION') return [];
     const purchase = order.supplierPurchase;
     if (waitingForAnswer(order)) return ['REFUNDED'];
-    // An expired Binance receipt goes to review before a supplier job is ever queued.
-    if (purchase?.status === 'QUEUED' && !(order.status === 'EXCEPTION' && order.paymentMethod === 'BINANCE_USDT'
+    // A late paid order may fail before a supplier job is ever queued.
+    if (purchase?.status === 'QUEUED' && !(order.status === 'EXCEPTION' && (order.paymentMethod === 'BINANCE_USDT' || order.paymentChannelId)
       && !purchase.requestedAt && !purchase.upstreamOrderId)) return [];
     const active = await db.jobOutbox.findFirst({
       where: {
@@ -228,7 +239,7 @@ export class OrdersService {
   }
 
   async setAdminStatus(orderId: bigint, actorId: bigint, input: {
-    previousStatus: OrderStatus; previousDisplay: string; status: AdminOrderStatus;
+    previousStatus: OrderStatus; previousDisplay: string; status: AdminOrderStatus | 'EXPIRED' | 'EXCEPTION';
   }) {
     return this.prisma.$transaction(async tx => {
       const order = await this.lockOrderForPayment(tx, orderId);
@@ -236,6 +247,9 @@ export class OrdersService {
       await assertBotAccess(tx, actorId, order.botId, accountingRoles);
       if (order.status !== input.previousStatus || (order.adminStatus ?? order.status) !== input.previousDisplay) {
         throw new ConflictException('Đơn hàng vừa thay đổi. Vui lòng chọn lại trạng thái.');
+      }
+      if (['EXPIRED', 'EXCEPTION'].includes(input.status) && input.status !== order.status) {
+        throw new ConflictException('Chỉ được khôi phục trạng thái gốc của đơn.');
       }
       if (input.status === 'REFUNDED' && order.status !== 'REFUNDED') {
         throw new ConflictException('Hãy ghi nhận hoàn tiền trên đơn thay vì chỉ đổi nhãn quản trị.');
@@ -278,6 +292,13 @@ export class OrdersService {
         });
         await queuePaymentMessageCleanup(tx, order);
       } else if (status === 'REFUNDED') {
+        if (order.supplierPurchase?.status === 'QUEUED') {
+          const stopped = await tx.supplierPurchase.updateMany({
+            where: { orderId, status: 'QUEUED', requestedAt: null, upstreamOrderId: null },
+            data: { status: 'REVIEW', issue: 'Đã hoàn tiền trước khi gửi yêu cầu mua hàng.' },
+          });
+          if (!stopped.count) throw new ConflictException('Đơn nguồn đã thay đổi. Cần đối soát trước khi hoàn.');
+        }
         // Already issued credentials may have been read. Never resell them.
         await tx.productAccount.updateMany({
           where: { botId: order.botId, orderId, status: { in: ['SOLD', 'WARRANTY_REPLACED'] } },
@@ -384,7 +405,7 @@ export class OrdersService {
       canEditStatus, binanceReceipt: receipt?.transaction.providerTxId ?? null,
       statusOptions: await this.statusOptions(this.prisma, order, partialVnd),
       partialRefundVnd: partialVnd > 0n ? String(partialVnd) : null,
-      canRetryDelivery: order.status === OrderStatus.PAID && !waitingForAnswer(order) && hasAllocatedGoods && !hasActiveDelivery,
+      canRetryDelivery: canEditStatus && order.status === OrderStatus.PAID && !waitingForAnswer(order) && hasAllocatedGoods && !hasActiveDelivery,
       supplierPurchase: purchase && {
         ...purchase, needsReconciliation: Boolean(purchase.requestedAt && !purchase.upstreamOrderId && requiresOrderLookup(purchase.supplier)),
         canFetchDelivery: Boolean(purchase.upstreamOrderId && !soldCount && purchase.issue !== DUPLICATE_SUPPLIER_ITEMS &&
@@ -498,11 +519,7 @@ export class OrdersService {
     binance?: BinanceMethod;
     source?: OrderSource;
     idempotencyKey?: string;
-  }, adminId?: bigint) {
-    if (adminId !== undefined) {
-      await assertBotAccess(this.prisma, adminId, params.botId, accountingRoles);
-      if (params.idempotencyKey) params = { ...params, idempotencyKey: 'test:' + params.idempotencyKey };
-    }
+  }) {
     const buyer = await this.prisma.botUser.findUnique({
       where: { id_botId: { id: params.botUserId, botId: params.botId } }, select: { id: true, groupId: true, adminBlocked: true },
     });
@@ -514,6 +531,9 @@ export class OrdersService {
     }
 
     const reuseOrder = (existing: Order) => {
+      if (existing.paymentMethod === 'POINTS' || (params.qrMethod && !existing.paymentChannelId)) {
+        throw new ConflictException('Bạn đã chọn phương thức khác. Hãy kiểm tra đơn đã tạo.');
+      }
       if (params.binance && binanceInvoice(existing)?.method !== params.binance) {
         throw new ConflictException('Đã tạo hóa đơn USDT bằng phương thức khác. Vui lòng kiểm tra đơn trước.');
       }
@@ -526,7 +546,7 @@ export class OrdersService {
       const existing = await this.prisma.order.findFirst({
         where: {
           botId: params.botId,
-          idempotencyKey: params.idempotencyKey,
+          idempotencyKey: { in: checkoutKeys(params.idempotencyKey) },
           botUserId: params.botUserId,
         },
       });
@@ -543,7 +563,6 @@ export class OrdersService {
     const checked = await this.prisma.product.findFirst({ where: productWhere });
     if (!checked) throw new NotFoundException('Sản phẩm hiện tạm ngưng giao dịch hoặc không tồn tại');
     if (checked.stockMode === StockMode.SUPPLIER_API) {
-      if (adminId !== undefined) throw new BadRequestException('Đơn test chỉ hỗ trợ kho nội bộ.');
       if (quantity > checked.maxQuantityPerOrder || await this.availableFromSupplier(checked, quantity) < quantity) {
         throw new ConflictException('Số lượng đặt vượt tồn khả dụng ở shop nguồn.');
       }
@@ -610,7 +629,7 @@ export class OrdersService {
       await tx.$queryRaw`SELECT id FROM products WHERE id = ${params.productId} AND bot_id = ${params.botId} FOR UPDATE`;
       if (params.idempotencyKey) {
         const existing = await tx.order.findFirst({ where: {
-          botId: params.botId, botUserId: params.botUserId, idempotencyKey: params.idempotencyKey,
+          botId: params.botId, botUserId: params.botUserId, idempotencyKey: { in: checkoutKeys(params.idempotencyKey) },
         } });
         if (existing) return reuseOrder(existing);
       }
@@ -662,6 +681,7 @@ export class OrdersService {
       if (onlineCheckout && reserveStock && product.stockMode === StockMode.ACCOUNT_POOL) {
         // Buyer row is locked and retries have already returned their original invoice.
         const held = await tx.order.count({ where: {
+          ...customerOrders,
           botId: params.botId, botUserId: params.botUserId, status: 'PENDING_PAYMENT',
           reservedUntil: { gt: new Date() }, accounts: { some: { status: 'RESERVED' } },
         } });
@@ -672,18 +692,8 @@ export class OrdersService {
       }
 
       const route = checkoutSettings?.binanceRoutes.find(r => r.method === params.binance && r.enabled);
-      const binanceSnapshot: BinanceCheckoutSnapshot | undefined = route && checkoutSettings?.usdtRateVnd
-        ? {
-          method: route.method,
-          verify: true,
-          expiresAtMs: reservedUntil.getTime(),
-          usdtAmount: formatUsdtAmount(totalVnd, checkoutSettings.usdtRateVnd),
-          usdtRateVnd: checkoutSettings.usdtRateVnd,
-          payId: route.method === 'UID' ? route.destination : '',
-          accountName: route.method === 'UID' ? checkoutSettings.binanceAccountName : '',
-          walletAddress: route.method === 'UID' ? '' : route.destination,
-          network: binanceLabels[route.method],
-        }
+      const binanceSnapshot = route && checkoutSettings?.usdtRateVnd
+        ? binanceQuote(route, totalVnd, checkoutSettings.usdtRateVnd, checkoutSettings.binanceAccountName, reservedUntil)
         : undefined;
 
       const order = await tx.order.create({
@@ -696,7 +706,6 @@ export class OrdersService {
             ? { create: { encrypted: product.infiniteContentEncrypted } } : undefined,
           productSnapshotJson: {
             name: product.name,
-            ...(adminId !== undefined ? { testOnly: true } : {}),
             deliveryPrompt: settings.deliveryPrompt.trim(),
             requireDeliveryAnswer: !!settings.deliveryPrompt.trim(),
             customerNote: settings.customerNote.trim(),
@@ -811,9 +820,14 @@ export class OrdersService {
 
       if (params.idempotencyKey) {
         const existing = await tx.order.findFirst({
-          where: { botId: params.botId, botUserId: params.botUserId, idempotencyKey: params.idempotencyKey },
+          where: { botId: params.botId, botUserId: params.botUserId, idempotencyKey: { in: checkoutKeys(params.idempotencyKey) } },
         });
-        if (existing) return { order: existing, remainingBalance: buyer.pointsBalance };
+        if (existing) {
+          if (existing.paymentMethod !== 'POINTS' || existing.status !== 'PAID') {
+            throw new ConflictException('Đơn đã được tạo. Vui lòng kiểm tra lịch sử đơn hàng.');
+          }
+          return { order: existing, remainingBalance: buyer.pointsBalance };
+        }
       }
 
       const product = await tx.product.findFirst({ where: productWhere });
@@ -935,7 +949,6 @@ export class OrdersService {
       throw new ConflictException('Hóa đơn Binance không còn có thể đối soát.');
     }
     const reference = binanceReference(invoice.method, input);
-    const providerTxId = invoice.method + ':' + reference;
     // External I/O outside the transaction. Recheck the locked order before committing the receipt.
     const bot = await this.prisma.bot.findUniqueOrThrow({ where: { id: original.botId }, select: { paymentSettingsJson: true } });
     const proof = await verifyBinanceReference(original, reference, binanceCredentials(original.botId, bot.paymentSettingsJson, this.crypto));
@@ -950,19 +963,8 @@ export class OrdersService {
       }
       await assertBotAccess(tx, actorId, order.botId, accountingRoles);
       await checkAmbiguousBinanceReceiver(tx, order, proof.occurredAt, reviewedOrderCode);
-      const receipt = await tx.paymentTransaction.createMany({
-        skipDuplicates: true,
-        data: [{
-          botId: order.botId, provider: 'BINANCE', providerTxId, direction: 'IN',
-          amountVnd: order.totalVnd, transferContent: order.orderCode, matchStatus: 'MATCHED',
-          occurredAt: proof.occurredAt,
-          rawPayloadJson: { method: invoice.method, usdtAmount: invoice.usdtAmount, verified: true, depositId: proof.depositId },
-        }],
-      });
-      if (!receipt.count) throw new ConflictException('Mã giao dịch Binance đã được sử dụng.');
-      const transaction = await tx.paymentTransaction.findUniqueOrThrow({
-        where: { provider_providerTxId: { provider: 'BINANCE', providerTxId } }, select: { id: true },
-      });
+      const transaction = await claimBinanceReceipt(tx, order.botId, order.totalVnd, order.orderCode, invoice, reference, proof);
+      const { providerTxId } = transaction;
       await tx.paymentAllocation.create({ data: { orderId, transactionId: transaction.id, allocatedVnd: order.totalVnd } });
       // A verified credit must remain claimed even if the reservation expired or stock ran out.
       // Never place a supplier purchase or reallocate released stock without admin review.
@@ -1112,8 +1114,15 @@ export class OrdersService {
           (order.supplierPurchase.status !== 'QUEUED' || order.supplierPurchase.requestedAt || order.supplierPurchase.upstreamOrderId))) {
           throw new ConflictException('Kiểm tra lại khoản thu Binance và đơn nguồn trước khi cấp hàng.');
         }
-      } else if (!order.paymentChannelId) {
-        throw new ConflictException('Đơn này chưa thể cấp hàng lại.');
+      } else {
+        if (!order.paymentChannelId || (order.supplierPurchase && (order.supplierPurchase.status !== 'QUEUED'
+          || order.supplierPurchase.requestedAt || order.supplierPurchase.upstreamOrderId))) {
+          throw new ConflictException('Đơn này chưa thể cấp hàng lại.');
+        }
+        const paid = await tx.paymentAllocation.aggregate({ where: { orderId,
+          transaction: { botId: order.botId, direction: 'IN', provider: { in: [...domesticProviders] } },
+        }, _sum: { allocatedVnd: true } });
+        if (paid._sum.allocatedVnd !== order.totalVnd) throw new ConflictException('Cần đối soát đủ tiền trước khi cấp hàng lại.');
       }
       const result = await this.fulfillPaidOrder(tx, order);
       if (!result) throw new ConflictException('Sản phẩm chưa có đủ hàng để giao.');
@@ -1374,6 +1383,22 @@ export class OrdersService {
     });
   }
 
+  // Caller holds the order row lock. A late partial receipt can race the
+  // SKIP LOCKED sweep and must release its own reservation in that case.
+  async expireLockedReservation(tx: Prisma.TransactionClient, order: Pick<Order,
+    'id' | 'botId' | 'botUserId' | 'paymentMessageId'> & { paymentMethod: string }) {
+    const released = await tx.productAccount.updateMany({
+      where: { orderId: order.id, status: AccountStatus.RESERVED },
+      data: { status: AccountStatus.AVAILABLE, orderId: null, reservedUntil: null },
+    });
+    await tx.order.update({
+      where: { id: order.id },
+      data: { status: OrderStatus.EXPIRED, adminStatus: null, paymentMessageId: null },
+    });
+    await queuePaymentMessageCleanup(tx, order, 'expiry');
+    return released.count;
+  }
+
   /**
    * Periodic sweep: releases RESERVED accounts for expired PENDING_PAYMENT orders.
    */
@@ -1401,21 +1426,7 @@ export class OrdersService {
         `);
         if (!locked || locked.status !== 'PENDING_PAYMENT' || !locked.reservedUntil || locked.reservedUntil >= new Date()) return;
 
-        const res = await tx.productAccount.updateMany({
-          where: { orderId: item.id, status: AccountStatus.RESERVED },
-          data: {
-            status: AccountStatus.AVAILABLE,
-            orderId: null,
-            reservedUntil: null,
-          },
-        });
-
-        await tx.order.update({
-          where: { id: item.id },
-          data: { status: OrderStatus.EXPIRED, adminStatus: null, paymentMessageId: null },
-        });
-        await queuePaymentMessageCleanup(tx, locked, 'expiry');
-        releasedTotal += res.count;
+        releasedTotal += await this.expireLockedReservation(tx, locked);
       });
     }
 

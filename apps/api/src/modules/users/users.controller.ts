@@ -15,7 +15,6 @@ import {
   IsBoolean,
   IsInt,
   Max, MaxLength,
-  IsOptional,
   IsString,
   Min,
   ValidateIf,
@@ -24,19 +23,6 @@ import { Transform } from 'class-transformer';
 import { ImportUserEntry, UsersService } from './users.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
-
-class CreateDemoUserDto {
-  @IsInt()
-  botId: number;
-
-  @IsOptional()
-  @IsString()
-  username?: string;
-
-  @IsOptional()
-  @IsString()
-  firstName?: string;
-}
 
 class UpdateUserDto {
   @ValidateIf((_, value) => value !== undefined)
@@ -152,16 +138,6 @@ export class UsersController {
       BigInt(dto.botId),
       dto.users,
       admin.id,
-    );
-  }
-
-  @Post('demo')
-  createDemo(@Body() dto: CreateDemoUserDto, @CurrentAdmin() admin: { id: bigint }) {
-    return this.usersService.createDemoUser(
-      BigInt(dto.botId),
-      admin.id,
-      dto.username,
-      dto.firstName,
     );
   }
 }

@@ -1,3 +1,4 @@
+import { customerOrders } from '../orders/sales-filter';
 import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { SupportController, verifyTelegramUser } from './support.controller';
@@ -36,7 +37,7 @@ describe('Telegram support', () => {
       where: { botId: 5n, telegramUserId: 123n, isBlocked: false },
     }));
     expect(updateMany).toHaveBeenCalledWith({
-      where: { botId: 5n, botUserId: 77n, id: 8n, status: { not: 'CLOSED' } },
+      where: { botId: 5n, botUserId: 77n, order: customerOrders, id: 8n, status: { not: 'CLOSED' } },
       data: { status: 'NEED_REPLY', hasUnreadCustomerMsg: true },
     });
     expect(create).toHaveBeenCalledTimes(count);

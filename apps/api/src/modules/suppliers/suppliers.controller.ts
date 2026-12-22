@@ -102,7 +102,7 @@ export class SuppliersController {
       throw new BadRequestException('Nhập tên shop và API key hợp lệ.');
     }
     const apiKeyEncrypted = key ? this.crypto.encrypt(key) : undefined;
-    if (key && supplierFormat(record) !== 'GENERIC' && key !== this.crypto.decrypt(record.apiKeyEncrypted)) {
+    if (key && !['GENERIC', 'PARTNER'].includes(supplierFormat(record)) && key !== this.crypto.decrypt(record.apiKeyEncrypted)) {
       throw new BadRequestException('Tạo kết nối mới khi đổi API key để các đơn cũ vẫn gắn đúng ví.');
     }
     if (apiKeyEncrypted) await this.api.balance({ ...record, apiKeyEncrypted });

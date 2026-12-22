@@ -1,3 +1,5 @@
+import { Textarea } from '../components/ui/textarea';
+import { botField, botInput } from '../components/bot-control-styles';
 import { Button } from '../components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Input } from '../components/ui/input';
@@ -13,13 +15,11 @@ import {
   Search,
   Trash2,
   Upload,
-  UserPlus,
   X,
 } from 'lucide-react';
 import { formatVnd } from '@bot/shared';
 import { apiDownloadCsv, apiFetch } from '../lib/api';
 import {
-  INPUT_CLS,
   Modal,
   NoticeBanner,
   PageHeader,
@@ -77,12 +77,6 @@ interface UserDetail {
   }[];
 }
 
-const COMPACT_INPUT =
-  'h-8.5 w-full rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 text-xs text-[#1c2220] placeholder:text-[#96a09c] transition focus:border-primary-500 focus:bg-white focus:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-white';
-
-const COMPACT_SELECT =
-  'h-8.5 w-full rounded-lg border border-neutral-200 bg-white px-2.5 text-xs text-[#1c2220] transition focus:border-primary-500 focus:outline-none dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100';
-
 const TOTAL_USERS_CACHE_PREFIX = 'users_total_bot_';
 
 function readCachedBotUsersTotal(botId: string): number | null {
@@ -117,15 +111,15 @@ function PriceGroupEditor({ user, pending, save }: { user: UserDetail; pending: 
     <div className="flex flex-wrap items-center gap-2">
       <Select value={selected} onValueChange={setSelected} disabled={pending}>
         <SelectTrigger id="price-group" className="min-w-40 flex-1"><SelectValue /></SelectTrigger>
-        <SelectContent className="z-[120]">
+        <SelectContent>
           <SelectItem value="default">Khách hàng</SelectItem>
           {groups.map(g => <SelectItem key={g.id} value={String(g.id)}>{g.name}</SelectItem>)}
           <SelectItem value="new">Tạo nhóm mới</SelectItem>
         </SelectContent>
       </Select>
-      {selected === 'new' && <Input aria-label="Tên nhóm mới" className="min-w-36 flex-1" maxLength={64}
+      {selected === 'new' && <Input aria-label="Tên nhóm mới" className={`${botInput} min-w-36 flex-1`} maxLength={64}
         placeholder="Tên nhóm mới" value={name} onChange={e => setName(e.target.value)} />}
-      <Button type="button" size="sm" disabled={pending || selected === current || (selected !== 'default' && !next) || next === 'Khách hàng'}
+      <Button type="button" size="toolbar" variant="toolbarPrimary" disabled={pending || selected === current || (selected !== 'default' && !next) || next === 'Khách hàng'}
         onClick={() => save(next)}>Lưu nhóm</Button>
     </div>
     <p className="text-xs text-muted-foreground">Đặt giá riêng cho nhóm trong phần chỉnh sửa sản phẩm. Đơn đã tạo giữ nguyên giá.</p>
@@ -143,7 +137,7 @@ function BalanceEditor({ balance, pending, save }: {
   return (
     <>
       <div className="flex gap-2">
-        <Input inputMode="numeric" aria-label="Số dư mới" value={draft} disabled={pending}
+        <Input className={botInput} inputMode="numeric" aria-label="Số dư mới" value={draft} disabled={pending}
           onChange={event => setDraft(event.target.value)} aria-invalid={!valid} />
         <Button size="toolbar" variant="toolbarPrimary" type="button"
           disabled={pending || !valid || amount === balance} onClick={() => save(amount)}>
@@ -267,19 +261,6 @@ export function UsersPage() {
     );
   };
 
-  const demoMutation = useMutation({
-    mutationFn: () =>
-      apiFetch('/admin/users/demo', {
-        method: 'POST',
-        body: JSON.stringify({ botId: Number(botId) }),
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['users'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
-      setNotice({ msg: 'Đã tạo 1 thành viên demo.', tone: 'success' });
-    },
-  });
-
   const importMutation = useMutation({
     mutationFn: () => {
       let parsed: unknown;
@@ -328,6 +309,7 @@ export function UsersPage() {
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['users'] }),
         qc.invalidateQueries({ queryKey: ['user-detail', id] }),
+        qc.invalidateQueries({ queryKey: ['partner-api', botId] }),
         qc.invalidateQueries({ queryKey: ['price-groups'] }),
       ]);
     },
@@ -493,14 +475,6 @@ export function UsersPage() {
               <Download className="h-3.5 w-3.5" />
               Xuất CSV
             </Button>
-            <Button size="toolbar" variant="toolbarSecondary"
-              type="button"
-              onClick={() => demoMutation.mutate()}
-              disabled={demoMutation.isPending}
-            >
-              <UserPlus className="h-3.5 w-3.5" />
-              Demo
-            </Button>
             <Button size="toolbar" variant="toolbarPrimary"
               type="button"
               onClick={() => setShowImport((v) => !v)}
@@ -551,17 +525,14 @@ export function UsersPage() {
       >
         <div className="space-y-2.5">
           <p className="text-xs text-[#64706c] dark:text-slate-400">
-            Định dạng mảng JSON:{' '}
-            <code className="font-mono text-[11px]">
-              {`[{"telegram_user_id": 6246958481, "first_name": "Le Nhi", "username": "nhilt12"}]`}
-            </code>
+            Nhập mảng JSON. Mỗi phần tử cần có <code>telegram_user_id</code>, <code>telegramUserId</code> hoặc <code>id</code>. Có thể thêm <code>first_name</code> và <code>username</code>.
           </p>
-          <textarea
+          <Textarea
             rows={6}
             value={jsonText}
             onChange={(e) => setJsonText(e.target.value)}
-            placeholder={`[\n  { "telegram_user_id": 6246958481, "first_name": "Le Nhi", "username": "nhilt12" }\n]`}
-            className={`${INPUT_CLS} font-mono text-xs`}
+            placeholder="Dán danh sách khách hàng dạng JSON"
+            className={`${botField} field-sizing-fixed font-mono`}
           />
         </div>
       </Modal>
@@ -570,85 +541,83 @@ export function UsersPage() {
       <SurfaceCard className="px-3.5 py-3">
         <form
           onSubmit={applyFilter}
-          className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-12 items-end"
+          className="grid grid-cols-2 items-end gap-2.5 sm:grid-cols-3 xl:grid-cols-[1fr_1fr_1.5fr_1fr_1fr_auto]"
         >
-          <div className="lg:col-span-2">
-            <label className="mb-1 block text-[11px] font-medium text-[#64706c] dark:text-slate-400">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#64706c] dark:text-slate-400">
               Telegram ID
             </label>
-            <input
+            <Input
               value={telegramIdInput}
               onChange={(e) => setTelegramIdInput(e.target.value)}
               placeholder="ID..."
-              className={COMPACT_INPUT}
+              className={botInput}
             />
           </div>
 
-          <div className="lg:col-span-2">
-            <label className="mb-1 block text-[11px] font-medium text-[#64706c] dark:text-slate-400">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#64706c] dark:text-slate-400">
               Tên
             </label>
-            <input
+            <Input
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
               placeholder="Tên..."
-              className={COMPACT_INPUT}
+              className={botInput}
             />
           </div>
 
-          <div className="lg:col-span-3">
-            <label className="mb-1 block text-[11px] font-medium text-[#64706c] dark:text-slate-400">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#64706c] dark:text-slate-400">
               Username
             </label>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#96a09c]" />
-              <input
+              <Input
                 value={usernameInput}
                 onChange={(e) => setUsernameInput(e.target.value)}
                 placeholder="@username..."
-                className={`${COMPACT_INPUT} pl-8`}
+                className={`${botInput} pl-8`}
               />
             </div>
           </div>
 
-          <div className="lg:col-span-2">
-            <label className="mb-1 block text-[11px] font-medium text-[#64706c] dark:text-slate-400">
+          <div>
+            <label htmlFor="user-status" className="mb-1 block text-xs font-semibold text-[#64706c] dark:text-slate-400">
               Trạng thái
             </label>
-            <select
-              value={statusInput}
-              onChange={(e) => setStatusInput(e.target.value)}
-              className={COMPACT_SELECT}
-            >
-              <option value="">Tất cả</option>
-              <option value="false">Hoạt động</option>
-              <option value="true">Đã chặn</option>
-            </select>
+            <Select value={statusInput || 'all'} onValueChange={value => setStatusInput(value === 'all' ? '' : value)}>
+              <SelectTrigger size="sm" id="user-status"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Tất cả</SelectItem>
+                <SelectItem value="false">Hoạt động</SelectItem>
+                <SelectItem value="true">Đã chặn</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
-          <div className="lg:col-span-2">
-            <label className="mb-1 block text-[11px] font-medium text-[#64706c] dark:text-slate-400">
+          <div>
+            <label htmlFor="user-balance-sort" className="mb-1 block text-xs font-semibold text-[#64706c] dark:text-slate-400">
               Số dư
             </label>
-            <select
-              value={sortInput}
-              onChange={(e) => setSortInput(e.target.value)}
-              className={COMPACT_SELECT}
-            >
-              <option value="">Mặc định</option>
-              <option value="desc">Cao → Thấp</option>
-              <option value="asc">Thấp → Cao</option>
-            </select>
+            <Select value={sortInput || 'default'} onValueChange={value => setSortInput(value === 'default' ? '' : value)}>
+              <SelectTrigger size="sm" id="user-balance-sort"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="default">Mặc định</SelectItem>
+                <SelectItem value="desc">Cao → Thấp</SelectItem>
+                <SelectItem value="asc">Thấp → Cao</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
-          <div className="flex items-center gap-1.5 lg:col-span-1">
-            <button
+          <div className="flex h-8.5 items-center gap-1.5">
+            <Button size="toolbar" variant="toolbarPrimary"
               type="submit"
               disabled={filterFeedback === 'applying' && isFetching}
-              className={`relative inline-flex h-8.5 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold text-white transition-all duration-150 active:scale-[0.95] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-[#121816] cursor-pointer disabled:opacity-80 ${
+              className={`relative flex-1 duration-150 active:scale-[0.95] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-[#121816] cursor-pointer disabled:opacity-80 ${
                 filterFeedback === 'done'
                   ? 'bg-emerald-600 hover:bg-emerald-600'
-                  : 'bg-primary-500 hover:bg-primary-600'
+                  : ''
               } ${
                 hasPendingFilterChanges
                   ? 'ring-2 ring-primary-500/35 ring-offset-1 dark:ring-offset-[#121816]'
@@ -673,11 +642,11 @@ export function UsersPage() {
                   {activeFilterCount}
                 </span>
               )}
-            </button>
-            <button
+            </Button>
+            <Button size="icon-sm" variant="toolbarSecondary"
               type="button"
               onClick={resetFilters}
-              className={`group inline-flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-lg border transition-all duration-150 active:scale-[0.94] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/35 cursor-pointer ${
+              className={`group duration-150 active:scale-[0.94] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/35 cursor-pointer ${
                 activeFilterCount > 0 || hasPendingFilterChanges
                   ? 'border-primary-300 bg-primary-50/70 text-primary-700 hover:bg-primary-100/70 dark:border-primary-500/30 dark:bg-primary-500/10 dark:text-primary-300'
                   : 'border-neutral-200 bg-white text-[#64706c] hover:bg-neutral-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
@@ -685,7 +654,7 @@ export function UsersPage() {
               title="Đặt lại bộ lọc"
             >
               <RotateCcw className="h-3.5 w-3.5 transition-transform duration-200 group-active:-rotate-90" />
-            </button>
+            </Button>
           </div>
         </form>
       </SurfaceCard>
@@ -697,14 +666,14 @@ export function UsersPage() {
             Đã chọn {selectedIds.length} thành viên
           </span>
           <div className="flex items-center gap-2">
-            <button
+            <Button size="toolbar" variant="toolbarSecondary"
               type="button"
               onClick={() => setSelectedIds([])}
-              className="rounded-lg border border-red-200 bg-white px-2.5 py-1 font-medium text-[#64706c] hover:bg-red-50 dark:border-white/10 dark:bg-transparent dark:text-slate-300 cursor-pointer"
+              className="border-red-200 text-[#64706c] hover:bg-red-50 dark:bg-transparent dark:text-slate-300"
             >
               Bỏ chọn
-            </button>
-            <button
+            </Button>
+            <Button size="toolbar" variant="destructive"
               type="button"
               disabled={bulkDeleteMutation.isPending}
               onClick={() => {
@@ -716,11 +685,11 @@ export function UsersPage() {
                   bulkDeleteMutation.mutate(selectedIds);
                 }
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1 font-semibold text-white transition hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              className="px-3 font-semibold cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5" />
               Xoá đã chọn ({selectedIds.length})
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -831,14 +800,14 @@ export function UsersPage() {
                       </td>
                       <td className="px-4 py-2.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
-                          <button
+                          <Button size="toolbar" variant="ghost"
                             type="button"
                             onClick={() => setSelectedUserId(u.id)}
-                            className="rounded-md bg-primary-50 px-2 py-1 text-[11px] font-semibold text-primary-700 transition hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300 cursor-pointer"
+                            className="bg-primary-50 px-2 font-semibold text-primary-700 transition hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300 cursor-pointer"
                           >
                             Chi tiết
-                          </button>
-                          <button
+                          </Button>
+                          <Button size="icon-sm" variant="ghost"
                             type="button"
                             onClick={() => {
                               if (
@@ -849,11 +818,11 @@ export function UsersPage() {
                                 deleteMutation.mutate(u.id);
                               }
                             }}
-                            className="rounded-md p-1 text-red-500 transition hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+                            className="rounded-lg text-red-500 transition hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
                             title="Xoá thành viên"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -904,7 +873,7 @@ export function UsersPage() {
           <div className="animate-drawer-in relative z-10 flex h-full w-full max-w-lg flex-col bg-white shadow-2xl dark:bg-[#121816]">
             <div className="flex items-center justify-between border-b border-neutral-200 px-5 py-4 dark:border-white/[0.08]">
               <div>
-                <h2 className="text-base font-bold text-[#1c2220] dark:text-white">
+                <h2 className="text-sm font-semibold text-[#1c2220] dark:text-white">
                   Chi tiết thành viên #{selectedUserId}
                 </h2>
                 <p className="text-xs text-[#64706c] dark:text-slate-400">
@@ -912,13 +881,14 @@ export function UsersPage() {
                   {detail?.telegramUserId}
                 </p>
               </div>
-              <button
+              <Button size="icon-sm" variant="ghost"
                 type="button"
                 onClick={() => setSelectedUserId(null)}
-                className="rounded-lg p-1.5 text-[#64706c] hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer"
+                aria-label="Đóng chi tiết thành viên"
+                className="text-muted-foreground"
               >
                 <X className="h-4 w-4" />
-              </button>
+              </Button>
             </div>
 
             <div className="thin-scroll flex-1 space-y-5 overflow-y-auto p-5">

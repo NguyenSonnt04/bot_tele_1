@@ -202,6 +202,7 @@ export class OutboxWorker {
         where: { id: botUserId, botId: job.botId },
       });
       if (!user || user.isBlocked || (job.jobType === 'RESTOCK_ALERT' && user.adminBlocked)) {
+        if (job.jobType === 'TICKET_ADMIN_REPLY') return await this.failTicketReply(job, !!user?.isBlocked);
         if (orderDelivery || warrantyDelivery) throw new DeliveryError('Khách đã chặn bot hoặc không còn trong danh sách.');
         await this.updateClaimed(this.prisma, job, {
           status: OutboxStatus.DONE,
@@ -243,9 +244,13 @@ export class OutboxWorker {
           'Đã nhận tiền đơn ' + order.orderCode + '. Vui lòng gửi thông tin để shop giao hàng.',
           { reply_markup: new InlineKeyboard().text('Gửi thông tin nhận hàng', 'form:' + order.id) });
       } else if (job.jobType === 'TICKET_ADMIN_REPLY') {
+        const ticket = await this.prisma.ticket.findFirst({
+          where: { id: BigInt(String(payload.ticketId)), botId: job.botId, botUserId: user.id }, select: { id: true },
+        });
+        if (!ticket) return await this.failTicketReply(job, false);
         await bot.api.sendMessage(
           chatId,
-          `<b>Phản hồi ticket #${payload.ticketId}:</b>\n${String(payload.content ?? '')}`,
+          `<b>Phản hồi ticket #${payload.ticketId}:</b>\n${escapeHtml(String(payload.content ?? ''))}`,
           { parse_mode: 'HTML' },
         );
       } else if (job.jobType === 'RESTOCK_ALERT') {
@@ -450,7 +455,7 @@ export class OutboxWorker {
     const infinite = !reward && !supplierDelivery && (snap.stockMode ?? order.product.stockMode) === StockMode.INFINITE;
     // Also protect previously queued deliveries and legacy data predating the database guard.
     if (!infinite && order.accounts.length && await conflictsWithInventory(
-      this.prisma, order.accounts.map(a => a.credentialHash), order.accounts.map(a => a.id), !supplierDelivery,
+      this.prisma, order.accounts.map(a => a.credentialHash), order.accounts.map(a => a.id),
     )) throw new DeliveryError(DUPLICATE_SUPPLIER_ITEMS);
     let creds: string[] = [];
     if (infinite) {
@@ -690,7 +695,7 @@ export class OutboxWorker {
       select: { id: true, credentialHash: true, credentialEncrypted: true, product: { select: { stockMode: true } } },
     });
     if (!acc) throw new DeliveryError('Tài khoản đổi không còn khớp với đơn hàng đã giao.');
-    if (await conflictsWithInventory(this.prisma, [acc.credentialHash], [acc.id], acc.product.stockMode !== 'SUPPLIER_API')) {
+    if (await conflictsWithInventory(this.prisma, [acc.credentialHash], [acc.id])) {
       throw new DeliveryError(DUPLICATE_SUPPLIER_ITEMS);
     }
     const plain = this.crypto.decrypt(acc.credentialEncrypted);
@@ -733,6 +738,35 @@ export class OutboxWorker {
     );
   }
 
+  private async failTicketReply(job: JobOutbox, blocked: boolean) {
+    const data = job.payloadJson as Prisma.JsonObject;
+    const ticketId = BigInt(String(data.ticketId));
+    const botUserId = BigInt(String(data.botUserId));
+    await this.prisma.$transaction(async tx => {
+      const owned = await this.updateClaimed(tx, job, {
+        status: 'FAILED', lastError: blocked ? 'Khách đã chặn bot.' : 'Không gửi được phản hồi Telegram.',
+      });
+      if (!owned.count) return;
+      const ticket = await tx.ticket.findFirst({ where: { id: ticketId, botId: job.botId, botUserId }, select: { id: true } });
+      if (!ticket) return;
+      if (blocked) await tx.botUser.updateMany({ where: { id: botUserId, botId: job.botId }, data: { isBlocked: true } });
+      // A delayed failure must not reopen a closed ticket or supersede a newer reply.
+      const latest = await tx.ticketMessage.findFirst({
+        where: { ticketId, senderType: 'ADMIN' }, orderBy: { id: 'desc' }, select: { id: true, content: true },
+      });
+      if (!latest || (data.messageId ? String(latest.id) !== data.messageId : latest.content !== data.content)) return;
+      const updated = await tx.ticket.updateMany({
+        where: { id: ticketId, status: 'WAITING_CUSTOMER', messages: { none: { senderType: 'ADMIN', id: { gt: latest.id } } } },
+        data: { status: 'NEED_REPLY' },
+      });
+      if (updated.count) await tx.ticketMessage.create({ data: {
+        ticketId, senderType: 'SYSTEM', content: blocked
+          ? 'Không gửi được phản hồi qua Telegram vì khách đã chặn bot.'
+          : 'Không gửi được phản hồi qua Telegram. Vui lòng kiểm tra và gửi lại.',
+      } });
+    });
+  }
+
   private async handleError(
     job: JobOutbox,
     err: unknown,
@@ -743,6 +777,10 @@ export class OutboxWorker {
       parameters?: { retry_after?: number };
       message?: string;
     };
+
+    if (job.jobType === 'TICKET_ADMIN_REPLY' && (errObj?.error_code === 403 || (errObj?.error_code !== 429 && job.attempts >= 5))) {
+      return this.failTicketReply(job, errObj?.error_code === 403);
+    }
 
     // 403 Forbidden: user blocked the bot -> mark isBlocked = true and stop retrying
     if (errObj?.error_code === 403 && (job.payloadJson as Record<string, unknown>)?.botUserId) {
@@ -796,7 +834,7 @@ export class OutboxWorker {
     }
 
     const msg = job.jobType === ORDER_PAYMENT_UI ? 'Chưa cập nhật được tin thanh toán trên Telegram.'
-      : errObj?.description ?? errObj?.message ?? String(err);
+      : Number.isInteger(errObj?.error_code) ? 'Telegram trả lỗi ' + errObj.error_code : 'Không gửi được tin Telegram.';
     const maxAttempts = 5;
     const isFinal = job.attempts >= maxAttempts;
     this.logger.warn(`Outbox job #${job.id} error (attempt ${job.attempts}): ${msg}`);

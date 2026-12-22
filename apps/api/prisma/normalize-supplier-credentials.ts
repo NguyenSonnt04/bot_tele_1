@@ -49,7 +49,7 @@ async function main() {
         SELECT coalesce(h.value, a.credential_hash) FROM product_accounts a
         JOIN products p ON p.id = a.product_id LEFT JOIN proposed_hashes h ON h.id = a.id
         WHERE p.stock_mode <> 'INFINITE' OR a.status <> 'AVAILABLE' OR a.sold_at IS NOT NULL GROUP BY 1
-        HAVING count(*) > 1 AND bool_or(p.stock_mode = 'SUPPLIER_API')
+        HAVING count(*) > 1
       ) AS duplicates`;
     if (mode !== '--dry-run' && changes) {
       const updated = await tx.$executeRaw`UPDATE product_accounts a SET credential_hash = h.value

@@ -1,3 +1,5 @@
+import { Input } from '../components/ui/input';
+import { botInput } from '../components/bot-control-styles';
 import { Button } from '../components/ui/button';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -70,26 +72,26 @@ function ConnectionCheckButton({
 }) {
   if (checking) {
     return (
-      <button
+      <Button size="toolbar" variant="toolbarSecondary"
         type="button"
         disabled
-        className="inline-flex h-7 items-center gap-1.5 rounded-md border border-primary-200 bg-primary-50/70 px-2.5 text-[11.5px] font-medium text-primary-700 transition dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-300"
+        className="border-primary-200 bg-primary-50/70 text-primary-700 transition dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-300"
       >
         <Loader2 className="h-3 w-3 animate-spin" />
         <span>Đang test...</span>
-      </button>
+      </Button>
     );
   }
 
   if (result?.ok) {
     return (
-      <button
+      <Button size="toolbar" variant="toolbarSecondary"
         type="button"
         onClick={onClick}
         title={`Telegram API OK (${result.latencyMs}ms) · ${
           result.webhookUrl ? `Webhook: ${result.webhookUrl}` : 'Sẵn sàng Polling'
         } — Bấm để kiểm tra lại`}
-        className="inline-flex h-7 items-center gap-1.5 rounded-md border border-emerald-300/80 bg-emerald-50 px-2.5 text-[11.5px] font-semibold text-emerald-700 transition hover:bg-emerald-100/80 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300 cursor-pointer"
+        className="border-emerald-300/80 bg-emerald-50 text-emerald-700 transition hover:bg-emerald-100/80 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300 cursor-pointer"
       >
         <span
           key={`ok-${result.checkedAt}`}
@@ -98,7 +100,7 @@ function ConnectionCheckButton({
           <svg
             viewBox="0 0 16 16"
             fill="none"
-            className="h-2.5 w-2.5"
+            className="size-2.5"
             aria-hidden="true"
           >
             <path
@@ -112,17 +114,17 @@ function ConnectionCheckButton({
           </svg>
         </span>
         <span>OK · {result.latencyMs}ms</span>
-      </button>
+      </Button>
     );
   }
 
   if (result && !result.ok) {
     return (
-      <button
+      <Button size="toolbar" variant="toolbarSecondary"
         type="button"
         onClick={onClick}
         title={`${result.error ?? 'Token không hợp lệ hoặc mất mạng'} — Bấm để thử lại`}
-        className="animate-check-shake inline-flex h-7 items-center gap-1.5 rounded-md border border-red-300/80 bg-red-50 px-2.5 text-[11.5px] font-semibold text-red-600 transition hover:bg-red-100/80 dark:border-red-500/35 dark:bg-red-500/15 dark:text-red-300 cursor-pointer"
+        className="animate-check-shake border-red-300/80 bg-red-50 text-red-600 transition hover:bg-red-100/80 dark:border-red-500/35 dark:bg-red-500/15 dark:text-red-300 cursor-pointer"
       >
         <span
           key={`err-${result.checkedAt}`}
@@ -131,7 +133,7 @@ function ConnectionCheckButton({
           <svg
             viewBox="0 0 16 16"
             fill="none"
-            className="h-2.5 w-2.5"
+            className="size-2.5"
             aria-hidden="true"
           >
             <path
@@ -144,19 +146,18 @@ function ConnectionCheckButton({
           </svg>
         </span>
         <span>Lỗi kết nối</span>
-      </button>
+      </Button>
     );
   }
 
   return (
-    <button
+    <Button size="toolbar" variant="toolbarSecondary"
       type="button"
       onClick={onClick}
-      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2.5 text-[11.5px] font-medium text-[#1c2220] transition hover:bg-neutral-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 cursor-pointer"
     >
       <Wifi className="h-3 w-3 text-primary-500" />
       <span>{label}</span>
-    </button>
+    </Button>
   );
 }
 
@@ -698,7 +699,7 @@ export function BotsPage() {
               <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 Tên cửa hàng / Bot <span className="text-red-500">*</span>
               </label>
-              <input
+              <Input
                 required
                 autoFocus
                 name="bot_display_name"
@@ -706,7 +707,7 @@ export function BotsPage() {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="VD: Shop Tài Khoản AI"
-                className="h-10.5 w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 text-sm text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                className={botInput}
               />
             </div>
 
@@ -714,17 +715,17 @@ export function BotsPage() {
               <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                 Username <span className="font-normal text-[#8b9490]">(tuỳ chọn)</span>
               </label>
-              <div className="flex h-10.5 items-center overflow-hidden rounded-xl border border-neutral-200 bg-neutral-50 transition focus-within:border-primary-500 focus-within:bg-white focus-within:ring-3 focus-within:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04]">
-                <span className="flex h-full items-center border-r border-neutral-200 bg-neutral-100 px-3 text-xs font-semibold text-[#64706c] dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-400">
+              <div className="relative">
+                <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs text-muted-foreground">
                   @
                 </span>
-                <input
+                <Input
                   name="telegram_bot_handle"
                   autoComplete="off"
                   value={username}
                   onChange={(e) => setUsername(e.target.value.replace(/^@/, ''))}
                   placeholder="ten_bot_cua_ban"
-                  className="h-full w-full bg-transparent px-3 text-sm text-[#1c2220] placeholder:text-[#9aa39f] focus:outline-none dark:text-white"
+                  className={`${botInput} pl-7`}
                 />
               </div>
             </div>
@@ -736,7 +737,7 @@ export function BotsPage() {
             </label>
             <div className="relative">
               <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9aa39f]" />
-              <input
+              <Input
                 required
                 type={showNewToken ? 'text' : 'password'}
                 name="telegram_bot_api_token"
@@ -744,12 +745,12 @@ export function BotsPage() {
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 placeholder="123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                className="h-10.5 w-full rounded-xl border border-neutral-200 bg-neutral-50 pl-10 pr-10 font-mono text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                className={`${botInput} px-10 font-mono`}
               />
-              <button
+              <Button size="icon-sm" variant="ghost"
                 type="button"
                 onClick={() => setShowNewToken((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-[#64706c] hover:text-[#1c2220] dark:hover:text-white cursor-pointer"
+                className="absolute top-1/2 right-0.5 -translate-y-1/2 text-muted-foreground"
                 aria-label="Hiện/ẩn token"
               >
                 {showNewToken ? (
@@ -757,7 +758,7 @@ export function BotsPage() {
                 ) : (
                   <Eye className="h-4 w-4" />
                 )}
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -770,7 +771,7 @@ export function BotsPage() {
                 href="https://t.me/BotFather"
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-md bg-[#229ED9]/10 px-2.5 py-1 text-[11.5px] font-semibold text-[#1884ba] transition hover:bg-[#229ED9]/18 dark:bg-[#229ED9]/20 dark:text-[#6bc4f0]"
+                className="inline-flex items-center gap-1 rounded-md bg-[#229ED9]/10 px-2.5 py-1 text-xs font-semibold text-[#1884ba] transition hover:bg-[#229ED9]/18 dark:bg-[#229ED9]/20 dark:text-[#6bc4f0]"
               >
                 Mở @BotFather
                 <ExternalLink className="h-3 w-3" />
@@ -971,7 +972,7 @@ export function BotsPage() {
                 </div>
 
                 {/* Quick card actions */}
-                <div className="mt-3 flex items-center justify-between gap-2 border-t border-neutral-100 pt-2.5 dark:border-white/[0.06]">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-2.5 dark:border-white/[0.06]">
                   <div className="flex items-center gap-1.5">
                     <ConnectionCheckButton
                       checking={checkingBotId === bot.id}
@@ -990,7 +991,7 @@ export function BotsPage() {
                       </Button>
                     </div>
 
-                    <button
+                    <Button size="icon-sm" variant="ghost"
                       type="button"
                       disabled={deleteMutation.isPending}
                       onClick={() => {
@@ -1002,11 +1003,11 @@ export function BotsPage() {
                           deleteMutation.mutate(bot.id);
                         }
                       }}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8b9490] transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400 cursor-pointer"
+                      className="text-[#8b9490] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400 cursor-pointer"
                       title="Xoá Bot"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    </Button>
                   </div>
                 </SurfaceCard>
               );
@@ -1028,7 +1029,7 @@ export function BotsPage() {
                   <TelegramLogo className="h-9.5 w-9.5 shrink-0" />
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <h2 className="truncate text-[15px] font-bold text-[#1c2220] dark:text-white">
+                      <h2 className="truncate text-sm font-semibold text-[#1c2220] dark:text-white">
                         Chỉnh sửa Bot #{selectedBot.id} · {selectedBot.name}
                       </h2>
                     </div>
@@ -1080,13 +1081,13 @@ export function BotsPage() {
                     <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Tên cửa hàng / Bot <span className="text-red-500">*</span>
                     </label>
-                    <input
+                    <Input
                       required
                       name="panel_bot_display_name"
                       autoComplete="off"
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
-                      className="h-10.5 w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 text-sm text-[#1c2220] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                      className={botInput}
                     />
                   </div>
 
@@ -1094,11 +1095,11 @@ export function BotsPage() {
                     <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                       Username Telegram
                     </label>
-                    <div className="flex h-10.5 items-center overflow-hidden rounded-xl border border-neutral-200 bg-neutral-50 transition focus-within:border-primary-500 focus-within:bg-white focus-within:ring-3 focus-within:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04]">
-                      <span className="flex h-full items-center border-r border-neutral-200 bg-neutral-100 px-3 text-xs font-semibold text-[#64706c] dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-400">
+                    <div className="relative">
+                      <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs text-muted-foreground">
                         @
                       </span>
-                      <input
+                      <Input
                         name="panel_bot_username"
                         autoComplete="off"
                         value={editUsername}
@@ -1106,7 +1107,7 @@ export function BotsPage() {
                           setEditUsername(e.target.value.replace(/^@/, ''))
                         }
                         placeholder="ten_bot_cua_ban"
-                        className="h-full w-full bg-transparent px-3 text-sm text-[#1c2220] placeholder:text-[#9aa39f] focus:outline-none dark:text-white"
+                        className={`${botInput} pl-7`}
                       />
                     </div>
                   </div>
@@ -1122,19 +1123,19 @@ export function BotsPage() {
                   </label>
                   <div className="relative">
                     <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9aa39f]" />
-                    <input
+                    <Input
                       type={showEditToken ? 'text' : 'password'}
                       name="panel_bot_rotate_token"
                       autoComplete="new-password"
                       value={editToken}
                       onChange={(e) => setEditToken(e.target.value)}
                       placeholder="Dán token mới từ @BotFather nếu muốn thay..."
-                      className="h-10.5 w-full rounded-xl border border-neutral-200 bg-neutral-50 pl-10 pr-10 font-mono text-xs text-[#1c2220] placeholder:text-[#9aa39f] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white"
+                      className={`${botInput} px-10 font-mono`}
                     />
-                    <button
+                    <Button size="icon-sm" variant="ghost"
                       type="button"
                       onClick={() => setShowEditToken((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-[#64706c] hover:text-[#1c2220] dark:hover:text-white cursor-pointer"
+                      className="absolute top-1/2 right-0.5 -translate-y-1/2 text-muted-foreground"
                       aria-label="Hiện/ẩn token"
                     >
                       {showEditToken ? (
@@ -1142,7 +1143,7 @@ export function BotsPage() {
                       ) : (
                         <Eye className="h-4 w-4" />
                       )}
-                    </button>
+                    </Button>
                   </div>
                   <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-[#7c8783]">
                     <ShieldCheck className="h-3.5 w-3.5 text-primary-500" />
@@ -1303,7 +1304,7 @@ export function BotsPage() {
                   <span className="text-[11.5px] text-[#8b9490]">
                     Bot đã phát sinh đơn hàng sẽ được bảo vệ khỏi xoá cứng để giữ lịch sử doanh thu.
                   </span>
-                  <button
+                  <Button size="toolbar" variant="ghost"
                     type="button"
                     disabled={deleteMutation.isPending}
                     onClick={() => {
@@ -1315,11 +1316,11 @@ export function BotsPage() {
                         deleteMutation.mutate(selectedBot.id);
                       }
                     }}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-red-200 bg-red-50/70 px-3 text-xs font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-400 cursor-pointer"
+                    className="border border-red-200 bg-red-50/70 px-3 font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-400 cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Xoá Bot này
-                  </button>
+                  </Button>
                 </div>
               </form>
             </SurfaceCard>

@@ -3,18 +3,26 @@ export const AUTH_LOGOUT_EVENT = 'botdesk:auth-logout';
 
 let redirectingToLogin = false;
 
-export function parseJwtExpMs(token: string): number | null {
+function tokenClaims(token: string) {
   try {
     const parts = token.split('.');
     if (parts.length !== 3) return null;
     const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
     const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
-    const json = atob(padded);
-    const payload = JSON.parse(json) as { exp?: number };
-    return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
+    return JSON.parse(atob(padded)) as { exp?: number; sid?: string };
   } catch {
     return null;
   }
+}
+
+export function parseJwtExpMs(token: string): number | null {
+  const exp = tokenClaims(token)?.exp;
+  return typeof exp === 'number' && Number.isFinite(exp) ? exp * 1000 : null;
+}
+
+export function currentSessionId() {
+  const token = getAuthToken();
+  return token ? tokenClaims(token)?.sid : undefined;
 }
 
 export function isTokenExpired(token: string | null, skewMs = 5000): boolean {
@@ -89,6 +97,7 @@ export async function apiFetch<T>(
     headers,
   });
 
+  if (token && token !== localStorage.getItem(TOKEN_KEY)) throw new Error('Phiên đăng nhập đã thay đổi.');
   if (res.status === 401 && !isLoginCall) {
     forceLogout('expired');
     throw new Error('Phiên đăng nhập hết hạn');
@@ -118,6 +127,7 @@ export async function apiDownloadCsv(path: string, fallbackFilename: string) {
   const res = await fetch(`/api${path}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
+  if (token && token !== localStorage.getItem(TOKEN_KEY)) throw new Error('Phiên đăng nhập đã thay đổi.');
   if (res.status === 401) {
     forceLogout('expired');
     throw new Error('Phiên đăng nhập đã hết hạn');

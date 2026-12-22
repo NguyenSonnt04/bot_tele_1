@@ -1,3 +1,4 @@
+import { customerOrders } from '../orders/sales-filter';
 import { BadRequestException, Body, Controller, NotFoundException, Param, Post, UnauthorizedException } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { CryptoService } from '../../common/crypto/crypto.service';
@@ -68,11 +69,11 @@ export class SupportController {
     const { name, owner } = await this.session(bot, raw);
     const [orders, tickets] = await Promise.all([
       this.prisma.order.findMany({
-        where: owner, orderBy: { id: 'desc' },
+        where: { ...owner, ...customerOrders }, orderBy: { id: 'desc' },
         select: { id: true, orderCode: true, product: { select: { name: true } } },
       }),
       this.prisma.ticket.findMany({
-        where: owner, orderBy: { updatedAt: 'desc' },
+        where: { ...owner, order: customerOrders }, orderBy: { updatedAt: 'desc' },
         select: {
           id: true, subject: true, status: true, updatedAt: true, order: { select: { orderCode: true } },
           messages: { where: { senderType: { not: 'SYSTEM' } }, orderBy: { id: 'desc' }, take: 1, select: { content: true } },
@@ -98,7 +99,7 @@ export class SupportController {
   async messages(@Param('bot') bot: string, @Param('id') id: string, @Body('initData') raw: unknown) {
     const { owner } = await this.session(bot, raw);
     const ticket = await this.prisma.ticket.findFirst({
-      where: { ...owner, id: parseId(id) },
+      where: { ...owner, order: customerOrders, id: parseId(id) },
       select: {
         subject: true, status: true, order: { select: { orderCode: true } },
         messages: {
@@ -118,7 +119,7 @@ export class SupportController {
     const content = required(body.message, 3000);
     await this.prisma.$transaction(async tx => {
       const result = await tx.ticket.updateMany({
-        where: { ...owner, id: ticketId, status: { not: 'CLOSED' } },
+        where: { ...owner, order: customerOrders, id: ticketId, status: { not: 'CLOSED' } },
         data: { status: 'NEED_REPLY', hasUnreadCustomerMsg: true },
       });
       if (!result.count) throw new BadRequestException('Yêu cầu đã đóng hoặc không tồn tại.');

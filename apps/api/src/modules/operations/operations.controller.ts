@@ -289,7 +289,7 @@ export class ExportsController {
         'Ngày thanh toán',
       ],
       orders.map((o) => {
-        const snap = o.productSnapshotJson as { name?: string; testOnly?: boolean };
+        const snap = o.productSnapshotJson as { name?: string };
         return [
           o.orderCode,
           o.botUser.telegramUserId.toString(),
@@ -300,7 +300,7 @@ export class ExportsController {
           o.unitPriceVnd.toString(),
           o.totalVnd.toString(),
           o.adminStatus ?? o.status,
-          snap.testOnly ? 'TEST' : o.paymentMethod,
+          o.paymentMethod,
           o.createdAt.toISOString(),
           o.paidAt ? o.paidAt.toISOString() : '',
         ];

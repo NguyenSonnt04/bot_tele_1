@@ -102,6 +102,12 @@ $$\text{Tổng cộng} = \text{Còn lại} + \text{Đang giữ} + \text{Đã bá
 
 ### Bảng Danh sách tài khoản và quyền thao tác theo trạng thái
 
+**Hiện tất cả** mở nội dung những tài khoản được phép xem trên trang hiện tại, tối đa 50 dòng. Mỗi lần mở đều ghi nhật ký theo từng tài khoản. Bấm **Ẩn tất cả** để che lại, hoặc dùng biểu tượng mắt cho từng dòng. Đổi trang, tìm kiếm hoặc đổi bộ lọc cũng che lại nội dung.
+
+Nút thùng rác xóa một tài khoản. Để xóa nhiều dòng, chọn các ô bên trái rồi bấm **Xóa đã chọn**. Ô trên tiêu đề chỉ chọn các dòng đủ điều kiện trên trang hiện tại, tối đa 50 dòng. Đổi trang, tìm kiếm hoặc đổi bộ lọc sẽ bỏ chọn.
+
+Kiểm tra ID và nội dung đã che trong hộp xác nhận trước khi xóa. Các dòng có ổ khóa không thể chọn hoặc xóa. Nếu một tài khoản vừa được giữ, đã bán hoặc không còn trong kho khi xác nhận, hệ thống hủy toàn bộ lượt xóa. Mỗi tài khoản xóa thành công đều có bản ghi trong nhật ký.
+
 Hỗ trợ tìm kiếm theo nội dung (trên phần định danh đã lập chỉ mục an toàn như email/username), lọc theo trạng thái và chọn kích thước trang (`50 / trang`):
 
 | Trạng thái dòng tài khoản | Cho phép xem nội dung | Cho phép Sửa | Cho phép Xoá |

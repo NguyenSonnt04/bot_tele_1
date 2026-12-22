@@ -184,6 +184,11 @@ describe('Bot API authorization', () => {
     expect(jobs).toEqual([{ botId: BigInt(botA) }]);
   });
 
+  it('does not expose demo creation routes even to the shop owner', async () => {
+    expect((await request('ownerA', 'admin/users/demo', 'POST', { botId: botA })).status).toBe(404);
+    expect((await request('ownerA', 'admin/orders/test-create', 'POST', { botId: botA })).status).toBe(404);
+  });
+
   it('scopes customer reads and writes, including role-specific fields and bulk actions', async () => {
     const customer = (id: number) => `admin/users/${id}`;
     const updates = { pointsBalance: 50, expectedBalance: 20, isBlocked: true };
@@ -193,7 +198,6 @@ describe('Bot API authorization', () => {
     expect((await request('ownerA', customer(customerB), 'DELETE')).status).toBe(403);
     expect((await request('ownerA', 'admin/users/bulk-delete', 'POST', { botId: botA, ids: [customerA, customerB] })).status).toBe(403);
     expect((await request('ownerA', 'admin/users/import-json', 'POST', { botId: botB, users: [{ id: 102 }] })).status).toBe(403);
-    expect((await request('ownerA', 'admin/users/demo', 'POST', { botId: botB })).status).toBe(403);
     expect((await request('ownerA', customer(customerA), 'PATCH', updates)).status).toBe(200);
     expect(await prisma.botUser.findUnique({ where: { id: BigInt(customerA) } }))
       .toMatchObject({ adminBlocked: true, isBlocked: false });
@@ -258,6 +262,15 @@ describe('Bot API authorization', () => {
     expect(await prisma.botUser.findUnique({ where: { id: empty.id } })).toBeNull();
     expect(await prisma.walletDeposit.findUnique({ where: { transactionId: payment.id } })).toBeTruthy();
     expect((await match()).status).toBe(409);
+  });
+
+  it('advertises order actions only to accounting roles in the selected bot', async () => {
+    for (const role of ['ownerA', 'ACCOUNTANT', 'SUPPORT']) {
+      const response = await request(role, `admin/orders?bot_id=${botA}`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ canEditStatus: role !== 'SUPPORT' });
+    }
+    expect((await request('ownerB', `admin/orders?bot_id=${botA}`)).status).toBe(403);
   });
 
   it('scopes both exports, dashboard, and audit rows and action filters', async () => {

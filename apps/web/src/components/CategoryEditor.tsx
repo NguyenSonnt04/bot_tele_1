@@ -1,3 +1,4 @@
+import { botField, botInput } from './bot-control-styles';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, ImagePlus, ShoppingCart } from 'lucide-react';
 import { CategoryTelegramPreview } from './CategoryTelegramPreview';
@@ -24,7 +25,7 @@ export interface CategoryItem {
   _count?: { products: number; children: number };
 }
 
-const field = 'mt-1.5 h-8 w-full bg-background text-xs font-normal md:text-xs focus-visible:ring-0 focus-visible:border-ring';
+const field = `${botInput} mt-1.5`;
 const hint = 'mt-1.5 text-xs font-normal leading-relaxed text-neutral-500 dark:text-neutral-400';
 const customId = /^\{\{(\d{1,20})\}\}$/;
 function emojiMode(value: string) {
@@ -123,10 +124,10 @@ export function CategoryEditor({ botId, category, categories, onOpenCategory, on
         className="block max-h-[92dvh] overflow-hidden rounded-2xl border-border p-0 text-foreground sm:max-w-[min(1024px,calc(100%-3rem))] motion-reduce:animate-none">
         <form onSubmit={submit} className="flex max-h-[calc(92dvh-2px)] flex-col">
         <DialogHeader className="border-b border-border px-5 py-4 text-left md:px-6">
-          <DialogTitle className="text-base tracking-tight">{title}</DialogTitle>
+          <DialogTitle className="tracking-tight">{title}</DialogTitle>
         </DialogHeader>
         <div className="min-h-0 overflow-y-auto">
-          <fieldset disabled={save.isPending} className="grid min-w-0 text-xs font-medium md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <fieldset disabled={save.isPending} className="grid min-w-0 text-xs font-semibold md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
             <div className="grid min-w-0 content-start gap-4 p-5 md:px-6">
               <label>Tên danh mục <span className="text-red-500">*</span>
                 <Input ref={nameInput} required pattern=".*\S.*" name="name" value={name} onChange={e => setName(e.target.value)}
@@ -143,7 +144,7 @@ export function CategoryEditor({ botId, category, categories, onOpenCategory, on
               <Tabs value={language} onValueChange={setLanguage}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>Mô tả</span>
-                  <TabsList className="group-data-[orientation=horizontal]/tabs:h-8" aria-label="Ngôn ngữ mô tả">
+                  <TabsList aria-label="Ngôn ngữ mô tả">
                     <TabsTrigger className="text-xs" value="vi">Tiếng Việt</TabsTrigger>
                     <TabsTrigger className="text-xs" value="en">Tiếng Anh</TabsTrigger>
                   </TabsList>
@@ -155,7 +156,7 @@ export function CategoryEditor({ botId, category, categories, onOpenCategory, on
                       aria-describedby="category-description-note"
                       value={descriptions[lang]}
                       onChange={e => setDescriptions({ ...descriptions, [lang]: e.target.value })}
-                      maxLength={2000} className="min-h-36 resize-y text-xs font-normal md:min-h-48 md:text-xs lg:min-h-56 focus-visible:ring-0" />
+                      maxLength={2000} className={`${botField} min-h-36 resize-y md:min-h-48 lg:min-h-56`} />
                   </TabsContent>
                 ))}
                 <p id="category-description-note" className="text-xs font-normal leading-relaxed text-muted-foreground">
@@ -166,11 +167,11 @@ export function CategoryEditor({ botId, category, categories, onOpenCategory, on
             </div>
             <div className="grid min-w-0 content-start gap-4 border-t border-neutral-200 bg-neutral-50 p-5 md:px-6 md:border-t-0 md:border-l dark:border-white/10 dark:bg-white/[0.025]">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-[13px] font-semibold">Hiển thị trên bot</h3>
+                <h3 className="text-sm font-semibold">Hiển thị trên bot</h3>
                 <Button type="button" size="icon-sm" variant="ghost"
                   aria-label="Xem trước trên Telegram" aria-expanded={previewOpen}
                   title={previewOpen ? 'Ẩn bản xem trước' : 'Xem trước trên Telegram'}
-                  className="size-7 text-muted-foreground hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground focus-visible:ring-1"
+                  className="text-muted-foreground hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground focus-visible:ring-1"
                   onClick={() => setPreviewOpen(open => !open)}>
                   {previewOpen ? <EyeOff aria-hidden="true" className="size-4" /> : <Eye aria-hidden="true" className="size-4" />}
                 </Button>
@@ -180,8 +181,8 @@ export function CategoryEditor({ botId, category, categories, onOpenCategory, on
                 description={language === 'en' ? descriptions.en.trim() || descriptions.vi.trim() : descriptions.vi.trim() || descriptions.en.trim()}
                 empty={!category?._count?.products} />}
               <div>
-                <div className="mb-1 flex justify-between"><span>Ảnh bìa</span>
-                  <button type="button" onClick={() => setShowUrl(!showUrl)} className="text-xs text-neutral-600 underline decoration-neutral-300 underline-offset-4 hover:text-black dark:text-neutral-300">{showUrl ? 'Ẩn ô nhập link' : 'Nhập link ảnh'}</button>
+                <div className="mb-1 flex items-center justify-between"><span>Ảnh bìa</span>
+                  <Button size="toolbar" variant="link" type="button" onClick={() => setShowUrl(!showUrl)} className="text-xs text-neutral-600 underline decoration-neutral-300 underline-offset-4 hover:text-black dark:text-neutral-300">{showUrl ? 'Ẩn ô nhập link' : 'Nhập link ảnh'}</Button>
                 </div>
                 {showUrl && <Input type="url" aria-label="Link ảnh banner" placeholder="https://" pattern="https?://.+" value={url.startsWith('/api/category-banners/') ? '' : url} onChange={e => { setUrl(e.target.value); setFile(null); }} className={field + ' mb-2'} />}
                 <input ref={picker} type="file" accept="image/jpeg,image/png,image/gif,image/webp" hidden onChange={e => { if (e.target.files?.[0]) selectFile(e.target.files[0]); e.target.value = ''; }} />
@@ -202,17 +203,17 @@ export function CategoryEditor({ botId, category, categories, onOpenCategory, on
                   <span className="text-xs font-normal text-neutral-500 dark:text-neutral-400">JPG, PNG, GIF hoặc WEBP, tối đa 5 MB.</span>
                 </button>
                 <div className="flex items-baseline justify-between gap-2"><p className={hint}>Ảnh xuất hiện phía trên mô tả trong Telegram.</p>
-                  {(file || url) && <button type="button" className="shrink-0 text-xs underline" onClick={() => { setFile(null); setUrl(''); }}>Gỡ ảnh</button>}
+                  {(file || url) && <Button size="toolbar" variant="link" type="button" className="shrink-0 text-xs underline" onClick={() => { setFile(null); setUrl(''); }}>Gỡ ảnh</Button>}
                 </div>
               </div>
               <div>
                 <label htmlFor="category-emoji">Biểu tượng</label>
                 <Select value={mode} onValueChange={setMode} disabled={save.isPending}>
-                  <SelectTrigger size="sm" id="category-emoji" className={field}><SelectValue /></SelectTrigger>
-                  <SelectContent position="popper">
-                    <SelectItem className="text-xs" value="default"><ShoppingCart /> Icon mặc định (🛒)</SelectItem>
-                    <SelectItem className="text-xs" value="emoji">Emoji tùy chọn</SelectItem>
-                    <SelectItem className="text-xs" value="custom">Custom Emoji Telegram</SelectItem>
+                  <SelectTrigger size="sm" id="category-emoji" className="mt-1.5"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="default"><ShoppingCart className="inline-block align-middle" /> Icon mặc định (🛒)</SelectItem>
+                    <SelectItem value="emoji">Emoji tùy chọn</SelectItem>
+                    <SelectItem value="custom">Custom Emoji Telegram</SelectItem>
                   </SelectContent>
                 </Select>
                 {mode === 'custom' && <Input name="emojiId" aria-label="ID emoji Telegram" placeholder="ID emoji Telegram" required pattern="[0-9]{1,20}" value={emojiId} onChange={e => setEmojiId(e.target.value)} className={field + ' max-w-[405px]'} />}
@@ -220,7 +221,7 @@ export function CategoryEditor({ botId, category, categories, onOpenCategory, on
               </div>
               <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-neutral-200 pt-4 dark:border-white/10">
                 Hiển thị danh mục
-                <Switch checked={visible} onCheckedChange={setVisible} disabled={save.isPending} className="data-[state=checked]:bg-primary-500 focus-visible:ring-1" />
+                <Switch checked={visible} onCheckedChange={setVisible} disabled={save.isPending} />
               </label>
             </div>
           </fieldset>

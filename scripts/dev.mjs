@@ -170,26 +170,34 @@ function startService(svc) {
     );
   });
 
+  if (svc === services.api && !services.web.child) {
+    void startWebWhenApiReady(child, services.web.runId);
+  }
   return child;
 }
 
-async function startWebWhenApiReady() {
+async function startWebWhenApiReady(apiChild, webRunId) {
   logDev('Dang cho API san sang truoc khi khoi dong WEB...', COLORS.yellow);
   const deadline = Date.now() + 60_000;
+  let warned = false;
+  // A watch build can recover after a compile error. Keep hotkeys available
+  // and discard stale probes after a restart or a manual Web launch.
+  const waiting = () => !shuttingDown && services.api.child === apiChild &&
+    services.web.runId === webRunId && !services.web.child;
 
-  while (!shuttingDown && services.api.child && Date.now() < deadline) {
+  while (waiting()) {
     const response = await fetch(URLS.health, { signal: AbortSignal.timeout(1500) }).catch(() => null);
-    if (response?.ok && !shuttingDown && services.api.child) {
+    if (!waiting()) return;
+    if (response?.ok) {
       startService(services.web);
-      return true;
+      return;
     }
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
+    if (!warned && Date.now() >= deadline) {
+      warned = true;
+      logDev('API chua san sang. Van dang cho de tu khoi dong WEB. Bam [W] de chay WEB rieng.', COLORS.yellow);
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, warned ? 2000 : 500));
   }
-
-  if (!shuttingDown) {
-    logDev('API chua san sang. Xem log [API], bam [R] de thu lai hoac [W] de chay WEB rieng.', COLORS.red);
-  }
-  return false;
 }
 
 function killProcessTree(child) {
@@ -311,11 +319,10 @@ async function restartTargets(keys) {
     }
     if (keys.includes('api')) {
       startService(services.api);
-      if (keys.includes('web') && !(await startWebWhenApiReady())) return;
     } else {
       startService(services.web);
     }
-    logDev(`Da khoi dong lai ${names}.`, COLORS.green);
+    logDev(`Da gui lenh khoi dong lai ${names}.`, COLORS.green);
   });
 }
 
@@ -339,9 +346,6 @@ async function rebuildSharedAndRestart() {
     services.api.restartCount += 1;
     services.web.restartCount += 1;
     startService(services.api);
-    if (await startWebWhenApiReady()) {
-      logDev('Da restart API + WEB sau khi build @bot/shared.', COLORS.green);
-    }
   });
 }
 
@@ -590,7 +594,6 @@ function bootstrap() {
   printBanner();
   startService(services.api);
   setupKeyboardShortcuts();
-  void withActionLock('start WEB', startWebWhenApiReady);
 }
 
 process.on('SIGINT', () => void shutdown(0));

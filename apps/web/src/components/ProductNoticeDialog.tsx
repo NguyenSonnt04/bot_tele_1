@@ -1,3 +1,4 @@
+import { botField, botInput } from './bot-control-styles';
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Send } from 'lucide-react';
@@ -58,36 +59,36 @@ export function ProductNoticeDialog({ product, close, onSent }: {
           <div className="grid min-w-0 content-start gap-4">
             {canBroadcast && <Tabs value={kind} onValueChange={value => { setKind(value as ProductNoticeType); send.reset(); }}>
               <TabsList className="w-full" aria-label="Loại thông báo">
-                <TabsTrigger value="RESTOCK">Hàng về</TabsTrigger>
-                <TabsTrigger value="SALE">Khuyến mãi</TabsTrigger>
-                <TabsTrigger value="CUSTOM">Tùy chỉnh</TabsTrigger>
+                <TabsTrigger className="text-xs" value="RESTOCK">Hàng về</TabsTrigger>
+                <TabsTrigger className="text-xs" value="SALE">Khuyến mãi</TabsTrigger>
+                <TabsTrigger className="text-xs" value="CUSTOM">Tùy chỉnh</TabsTrigger>
               </TabsList>
             </Tabs>}
             {kind === 'RESTOCK' && <label className="grid gap-1.5">
-              <span className="font-medium">Số lượng hiển thị</span>
-              <Input value={quantity} inputMode="numeric" placeholder="Để trống để dùng tồn kho hiện tại"
+              <span className="text-xs font-semibold">Số lượng hiển thị</span>
+              <Input className={botInput} value={quantity} inputMode="numeric" placeholder="Để trống để dùng tồn kho hiện tại"
                 onChange={e => setQuantity(e.target.value)} />
               <span className="text-xs text-muted-foreground">Số lượng nhập ở đây chỉ hiển thị trong tin nhắn. Tồn kho thực tế giữ nguyên.</span>
             </label>}
             {kind === 'SALE' && <label className="grid gap-1.5">
-              <span className="font-medium">Giá khuyến mãi (VNĐ)</span>
-              <Input value={salePrice} inputMode="numeric" placeholder="Ví dụ 89000" onChange={e => setSalePrice(e.target.value)} />
+              <span className="text-xs font-semibold">Giá khuyến mãi (VNĐ)</span>
+              <Input className={botInput} value={salePrice} inputMode="numeric" placeholder="Ví dụ 89000" onChange={e => setSalePrice(e.target.value)} />
               <span className="text-xs text-muted-foreground">Giá này chỉ hiển thị trong tin. Hãy kiểm tra giá bán trước khi gửi.</span>
             </label>}
             {kind === 'CUSTOM' && <label className="grid gap-1.5">
-              <span className="font-medium">Tiêu đề (tùy chọn)</span>
-              <Input value={title} maxLength={100} placeholder="Ví dụ: Cập nhật chính sách bảo hành" onChange={e => setTitle(e.target.value)} />
+              <span className="text-xs font-semibold">Tiêu đề (tùy chọn)</span>
+              <Input className={botInput} value={title} maxLength={100} placeholder="Ví dụ: Cập nhật chính sách bảo hành" onChange={e => setTitle(e.target.value)} />
             </label>}
             {canBroadcast && <label className="grid gap-1.5">
-              <span className="font-medium">{kind === 'CUSTOM' ? 'Nội dung' : 'Lời nhắn thêm (tùy chọn)'}</span>
-              <Textarea className="max-h-32" rows={2} maxLength={2000} value={message}
+              <span className="text-xs font-semibold">{kind === 'CUSTOM' ? 'Nội dung' : 'Lời nhắn thêm (tùy chọn)'}</span>
+              <Textarea className={`${botField} max-h-32`} rows={2} maxLength={2000} value={message}
                 placeholder={kind === 'SALE' ? 'Thời gian và điều kiện áp dụng…' : 'Nhập lời nhắn cho khách…'}
                 onChange={e => setMessages({ ...messages, [kind]: e.target.value })} />
             </label>}
             <div className="grid gap-1.5">
-              <label htmlFor="notice-button" className="font-medium">Nút mở sản phẩm</label>
+              <label htmlFor="notice-button" className="text-xs font-semibold">Nút mở sản phẩm</label>
               <Select value={buttonLabel} onValueChange={setButtonLabel} disabled={send.isPending}>
-                <SelectTrigger id="notice-button" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger id="notice-button"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="Mua ngay">Mua ngay</SelectItem>
                   <SelectItem value="Xem sản phẩm">Xem sản phẩm</SelectItem>
@@ -114,7 +115,7 @@ export function ProductNoticeDialog({ product, close, onSent }: {
               <ol className="divide-y divide-border" aria-live="polite">
                 {targets.settings.history.map(batch => <li key={batch.batchId} className="space-y-1 py-2">
                   <div className="flex flex-wrap justify-between gap-1">
-                    <span className="font-medium">{noticeLabels[batch.kind]}</span>
+                    <span className="text-xs font-semibold">{noticeLabels[batch.kind]}</span>
                     <time className="text-muted-foreground" dateTime={batch.createdAt}>{new Date(batch.createdAt).toLocaleString('vi-VN')}</time>
                   </div>
                   <p>
@@ -133,8 +134,8 @@ export function ProductNoticeDialog({ product, close, onSent }: {
         </fieldset>
         {send.error && <p role="alert" className="px-5 pb-3 text-sm text-destructive">{send.error.message}</p>}
         <DialogFooter className="border-t border-border px-5 py-4">
-          <Button variant="outline" disabled={send.isPending} onClick={close}>Huỷ</Button>
-          <Button disabled={send.isPending || !targets.ready || !targets.selected || !!error} onClick={() => send.mutate()}>
+          <Button size="toolbar" variant="toolbarSecondary" disabled={send.isPending} onClick={close}>Huỷ</Button>
+          <Button size="toolbar" variant="toolbarPrimary" disabled={send.isPending || !targets.ready || !targets.selected || !!error} onClick={() => send.mutate()}>
             <Send />{send.isPending ? 'Đang xử lý…' : 'Gửi thông báo'}
           </Button>
         </DialogFooter>

@@ -1,3 +1,4 @@
+import { botInput } from '../components/bot-control-styles';
 import { useState, type FormEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Check, Copy, Eye, EyeOff, Landmark, X } from 'lucide-react';
@@ -68,8 +69,7 @@ export function PaymentAccountDialog({ botId, method, active, onClose, onSaved }
     });
   }
 
-  const inputStyle = 'h-8 rounded-lg border-border px-2.5 text-xs font-normal shadow-none focus-visible:border-primary-500 focus-visible:ring-primary-500/10 md:text-xs';
-  const labelStyle = 'grid min-w-0 content-start gap-1.5 text-xs font-medium';
+  const labelStyle = 'grid min-w-0 content-start gap-1.5 text-xs font-semibold';
   const url = target && webhookUrl(method, target.id);
 
   return <Dialog open={open} onOpenChange={next => { if (!pending) setOpen(next); }}>
@@ -81,7 +81,7 @@ export function PaymentAccountDialog({ botId, method, active, onClose, onSaved }
           {target ? <Check className="size-4" /> : <Landmark className="size-4" />}
         </span>
         <DialogHeader className="min-w-0 flex-1 gap-0.5 text-left">
-          <DialogTitle className="text-[15px] leading-5 font-semibold tracking-[-0.015em]">
+          <DialogTitle className="tracking-[-0.015em]">
             {target ? 'Đã lưu tài khoản' : 'Thêm tài khoản'}
           </DialogTitle>
           <DialogDescription className="text-xs leading-4">
@@ -90,7 +90,7 @@ export function PaymentAccountDialog({ botId, method, active, onClose, onSaved }
           </DialogDescription>
         </DialogHeader>
         <DialogClose asChild>
-          <Button variant="ghost" size="icon-sm" aria-label="Đóng hộp thoại" disabled={pending} className="size-7 text-muted-foreground">
+          <Button variant="ghost" size="icon-sm" aria-label="Đóng hộp thoại" disabled={pending} className="text-muted-foreground">
             <X className="size-3.5" />
           </Button>
         </DialogClose>
@@ -103,9 +103,9 @@ export function PaymentAccountDialog({ botId, method, active, onClose, onSaved }
               <p className="text-muted-foreground">{target.accountHolder} · Tiền tố {target.memoPrefix}</p>
             </div>
             {method !== 'BANK' && url && <div className="grid min-w-0 gap-1.5">
-              <label htmlFor="account-webhook" className="font-medium">URL webhook {provider}</label>
+              <label htmlFor="account-webhook" className="font-semibold">URL webhook {provider}</label>
               <div className="flex items-center gap-2">
-                <Input id="account-webhook" readOnly spellCheck={false} className={`${inputStyle} font-mono`} value={url}
+                <Input id="account-webhook" readOnly spellCheck={false} className={`${botInput} font-mono`} value={url}
                   onFocus={event => event.currentTarget.select()} />
                 <Button type="button" variant="toolbarSecondary" size="toolbar" aria-label="Sao chép URL webhook" onClick={async event => {
                   const input = event.currentTarget.previousElementSibling as HTMLInputElement;
@@ -127,40 +127,40 @@ export function PaymentAccountDialog({ botId, method, active, onClose, onSaved }
                 create.reset();
                 activate.reset();
               }}>
-                <SelectTrigger size="sm" id="receiving-bank" className={`${inputStyle} w-full min-w-0`}>
+                <SelectTrigger size="sm" id="receiving-bank">
                   <SelectValue placeholder="Chọn ngân hàng" />
                 </SelectTrigger>
-                <SelectContent position="popper" className="max-h-[min(18rem,var(--radix-select-content-available-height))] w-(--radix-select-trigger-width) border-border">
-                  {vietQrBanks.map(item => <SelectItem className="text-xs" key={item.bin} value={item.bin} textValue={item.name}>
+                <SelectContent>
+                  {vietQrBanks.map(item => <SelectItem key={item.bin} value={item.bin} textValue={item.name}>
                     {item.name} <span className="text-[11px] tabular-nums text-muted-foreground">· {item.bin}</span>
                   </SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
             <label className={labelStyle}>Số tài khoản hoặc VA
-              <Input className={inputStyle} name="accountNumber" required pattern="[A-Za-z0-9]{4,40}" autoComplete="off" placeholder="Nhập số tài khoản" />
+              <Input className={botInput} name="accountNumber" required pattern="[A-Za-z0-9]{4,40}" autoComplete="off" placeholder="Nhập số tài khoản" />
             </label>
             <label className={labelStyle}>Chủ tài khoản
-              <Input className={inputStyle} name="accountHolder" required maxLength={100} pattern=".*\S.*" placeholder="Tên trên tài khoản ngân hàng" />
+              <Input className={botInput} name="accountHolder" required maxLength={100} pattern=".*\S.*" placeholder="Tên trên tài khoản ngân hàng" />
             </label>
             <label className={labelStyle}>Tiền tố mã đơn
-              <Input className={`${inputStyle} uppercase`} name="memoPrefix" required pattern="[A-Za-z]{2,5}" defaultValue={active?.memoPrefix ?? 'NT'} />
+              <Input className={`${botInput} uppercase`} name="memoPrefix" required pattern="[A-Za-z]{2,5}" defaultValue={active?.memoPrefix ?? 'NT'} />
             </label>
             {method !== 'BANK' && <div className="grid min-w-0 gap-1.5 border-t border-border pt-4 text-xs sm:col-span-2">
-              <label htmlFor="account-webhook-key" className="font-medium">
+              <label htmlFor="account-webhook-key" className="font-semibold">
                 {method === 'SEPAY' ? 'Khóa ký HMAC-SHA256' : method === 'PAY2S' ? 'Token webhook (Bearer)' : 'Khóa webhook (signature)'}
               </label>
               <div className="relative">
-                <Input id="account-webhook-key" className={`${inputStyle} pr-9`} name="webhookSecret" type={showSecret ? 'text' : 'password'}
+                <Input id="account-webhook-key" className={`${botInput} pr-9`} name="webhookSecret" type={showSecret ? 'text' : 'password'}
                   autoComplete="new-password" required minLength={16} maxLength={500} pattern="\S{16,500}" placeholder="Ít nhất 16 ký tự, không có khoảng trắng" />
-                <Button type="button" variant="ghost" size="icon-sm" className="absolute top-0.5 right-1 size-7 text-muted-foreground"
+                <Button type="button" variant="ghost" size="icon-sm" className="absolute top-1/2 right-0.5 -translate-y-1/2 text-muted-foreground"
                   aria-label={showSecret ? 'Ẩn khóa' : 'Hiện khóa'} onClick={() => setShowSecret(!showSecret)}>
                   {showSecret ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                 </Button>
               </div>
               {bank && (method === 'SEPAY' || method === 'PAY2S') && <details className="mt-1">
                 <summary className="cursor-pointer text-muted-foreground">Tên ngân hàng trên webhook · {bank.name}</summary>
-                <Input key={bank.bin} className={`${inputStyle} mt-2`} aria-label="Tên ngân hàng trên webhook" name="bankCode" maxLength={50} defaultValue={bank.name} />
+                <Input key={bank.bin} className={`${botInput} mt-2`} aria-label="Tên ngân hàng trên webhook" name="bankCode" maxLength={50} defaultValue={bank.name} />
               </details>}
             </div>}
           </fieldset>}

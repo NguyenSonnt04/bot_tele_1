@@ -1,3 +1,6 @@
+import { Input } from '../components/ui/input';
+import { Textarea } from '../components/ui/textarea';
+import { botField, botInput } from '../components/bot-control-styles';
 import { Button } from '../components/ui/button';
 import { FormEvent, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -12,7 +15,6 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
-  INPUT_CLS,
   NoticeBanner,
   PageHeader,
   SurfaceCard,
@@ -208,13 +210,13 @@ export function BroadcastPage() {
                 <label className="mb-1.5 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                   Nội dung tin nhắn <span className="text-red-500">*</span>
                 </label>
-                <textarea
+                <Textarea
                   required
                   rows={5}
                   value={text}
                   onChange={(e) => setText(e.target.value)}
                   placeholder="Nhập thông báo hàng mới về, chương trình ưu đãi hoặc lưu ý vận hành..."
-                  className={INPUT_CLS}
+                  className={`${botField} field-sizing-fixed`}
                 />
               </div>
 
@@ -225,22 +227,22 @@ export function BroadcastPage() {
                     Nút bấm đính kèm{' '}
                     <span className="font-normal text-[#8b9490]">(tuỳ chọn)</span>
                   </label>
-                  <input
+                  <Input
                     value={buttonLabel}
                     onChange={(e) => setButtonLabel(e.target.value)}
                     placeholder="VD: Xem kênh thông báo"
-                    className={`${INPUT_CLS} h-8.5`}
+                    className={botInput}
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-[#1c2220] dark:text-slate-200">
                     Đường dẫn nút (https://...)
                   </label>
-                  <input
+                  <Input
                     value={buttonUrl}
                     onChange={(e) => setButtonUrl(e.target.value)}
                     placeholder="https://t.me/..."
-                    className={`${INPUT_CLS} h-8.5 font-mono`}
+                    className={`${botInput} font-mono`}
                   />
                 </div>
               </div>

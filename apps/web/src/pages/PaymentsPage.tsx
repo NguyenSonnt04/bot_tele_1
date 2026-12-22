@@ -95,7 +95,7 @@ function PaymentsForBot({ botId, method }: { botId: string; method: DomesticMeth
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold">Tài khoản nhận tiền</h2>
           <span className="text-xs tabular-nums text-muted-foreground">({channels.length})</span>
-          <Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label="Làm mới" title="Làm mới"
+          <Button size="icon-sm" variant="ghost" className="text-muted-foreground" aria-label="Làm mới" title="Làm mới"
             onClick={() => { connection.reset(); query.refetch(); }} disabled={query.isFetching}>
             <RefreshCw className={query.isFetching ? 'motion-safe:animate-spin' : ''} />
           </Button>
@@ -132,8 +132,7 @@ function PaymentsForBot({ botId, method }: { botId: string; method: DomesticMeth
                   {channel.isActive ? 'Đang dùng' : 'Tạm dừng'}
                 </span>
                 <Switch checked={channel.isActive} disabled={status.isPending}
-                  aria-label={`Nhận đơn mới qua ${name}`} onCheckedChange={() => status.mutate(channel)}
-                  className="cursor-pointer data-[state=checked]:bg-primary-500 dark:data-[state=checked]:bg-primary-400" />
+                  aria-label={`Nhận đơn mới qua ${name}`} onCheckedChange={() => status.mutate(channel)} />
               </label>
               <div className="col-span-2 flex flex-wrap items-center text-muted-foreground @xs:gap-1 @5xl:col-span-1">
                 <PaymentHistoryDialog botId={botId} method={method} channel={channel} onSaved={refreshPayments} />
@@ -191,8 +190,8 @@ export function PaymentsPage() {
         return next;
       }, { replace: true });
     }} className="min-w-0 gap-3">
-      <TabsList variant="line" aria-label="Phương thức thanh toán nội địa" className="w-full justify-start gap-0 border-b border-border p-0 @md:gap-2">
-        {methods.map(method => <TabsTrigger key={method} value={method} className="h-9 flex-none rounded-none px-1.5 text-xs text-muted-foreground after:bg-primary-500 group-data-[orientation=horizontal]/tabs:after:bottom-[-1px] data-[state=active]:font-semibold data-[state=active]:text-primary-600 @md:px-3 dark:data-[state=active]:text-primary-300">
+      <TabsList variant="line" aria-label="Phương thức thanh toán nội địa" className="w-full justify-start gap-0 border-b border-border p-0 group-data-[orientation=horizontal]/tabs:h-auto @md:gap-2">
+        {methods.map(method => <TabsTrigger key={method} value={method} className="flex-none rounded-none px-1.5 text-xs text-muted-foreground after:bg-primary-500 group-data-[orientation=horizontal]/tabs:after:bottom-[-1px] data-[state=active]:font-semibold data-[state=active]:text-primary-600 @md:px-3 dark:data-[state=active]:text-primary-300">
           {domesticMethods[method]}
         </TabsTrigger>)}
       </TabsList>

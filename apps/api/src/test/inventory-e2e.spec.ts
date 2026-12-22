@@ -118,6 +118,60 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
     await prisma.$disconnect();
   }, 30_000);
 
+  it('reveals one page in a single transaction and audits each account without logging its contents', async () => {
+    const productId = (await prisma.product.create({ data: { botId: testBotId, name: 'Reveal page', priceVnd: 10000 } })).id;
+    const lines = Array.from({ length: 50 }, (_, i) => `reveal-${productId}-${i}|private-value`);
+    await accountsService.addBulk(productId, { rawText: lines.join('\n') }, adminId);
+    const ids = (await accountsService.listForProduct(adminId, { productId })).items.map(row => row.id);
+    await prisma.productAccount.update({ where: { id: ids[0] }, data: { status: 'SOLD', soldAt: new Date() } });
+    const logs = () => prisma.auditLog.findMany({
+      where: { botId: testBotId, action: 'ACCOUNT_REVEAL', targetId: { in: ids.map(String) } },
+    });
+    await expect(accountsService.revealMany(k02ProductId, ids, adminId)).rejects.toMatchObject({ status: 404 });
+    expect(await logs()).toHaveLength(0);
+    const result = await accountsService.revealMany(productId, ids, adminId, '127.0.0.1');
+    expect(result.map(row => row.credential)).toEqual(lines);
+    const entries = await logs();
+    expect(entries).toHaveLength(50);
+    expect(new Set(entries.map(entry => entry.targetId))).toEqual(new Set(ids.map(String)));
+    expect(entries.every(entry => entry.ipAddress === '127.0.0.1' && !JSON.stringify(entry.metadataRedacted).includes('private-value'))).toBe(true);
+  });
+
+  it('deletes only available unassigned accounts and rolls back mixed or stale selections', async () => {
+    const product = await prisma.product.create({ data: { botId: testBotId, name: 'Safe removal', priceVnd: 10000 } });
+    const productId = product.id;
+    const list = () => accountsService.listForProduct(adminId, { productId });
+    const states = ['AVAILABLE', 'AVAILABLE', 'RESERVED', 'SOLD', 'WARRANTY_REPLACED', 'DEFECTIVE', 'AVAILABLE'] as const;
+    await accountsService.addBulk(productId, {
+      rawText: states.map((_, i) => `removal-${productId}-${i}`).join('\n'),
+    }, adminId);
+    const rows = (await list()).items;
+    const ids = rows.map(row => row.id);
+    for (let i = 2; i < states.length; i++) {
+      await prisma.productAccount.update({
+        where: { id: ids[i] }, data: { status: states[i], soldAt: i >= 3 ? new Date() : null },
+      });
+    }
+    expect((await list()).items.map(row => row.canDelete)).toEqual([true, true, false, false, false, false, false]);
+    const auditCount = () => prisma.auditLog.count({
+      where: { botId: testBotId, action: 'ACCOUNT_DELETE', targetId: { in: ids.map(String) } },
+    });
+    for (const id of ids.slice(2)) {
+      await expect(accountsService.removeMany(productId, [ids[0], id], adminId)).rejects.toThrow('#' + id);
+      await expect(accountsService.remove(id, adminId)).rejects.toMatchObject({ status: 409 });
+    }
+    await expect(accountsService.removeMany(k02ProductId, [ids[0]], adminId)).rejects.toMatchObject({ status: 409 });
+    expect(await auditCount()).toBe(0);
+    expect((await list()).summary.total).toBe(states.length);
+    await expect(accountsService.removeMany(productId, ids.slice(0, 2), adminId)).resolves.toEqual({ deletedCount: 2 });
+    expect(await auditCount()).toBe(2);
+    const remaining = await list();
+    expect(remaining.items.map(row => row.id)).toEqual(ids.slice(2));
+    expect(remaining.summary).toMatchObject({ total: 5, available: 1, reserved: 1, sold: 1 });
+    const fresh = await accountsService.addSingle(productId, { credential: 'safe-remove-single' }, adminId);
+    await expect(accountsService.remove(fresh.account.id, adminId)).resolves.toEqual({ deleted: true });
+  });
+
   it('applies import criteria to history, current stock and the batch without changing the delivered value', async () => {
     const product = await prisma.product.create({ data: { botId: testBotId, name: 'Import rules', priceVnd: 10000 } });
     const id = product.id;
@@ -220,16 +274,62 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
     await expect(add('NOTE\nline b')).resolves.toMatchObject({ added: 1 });
   });
 
-  it('keeps admin test reservations out of fulfillment and releases all held items on cancel', async () => {
+  it('keeps legacy test reservations out of fulfillment and releases all held items on cancel', async () => {
     const p = await prisma.product.create({ data: { botId: testBotId, name: 'Hold only', priceVnd: 10000 } });
     await accountsService.addBulk(p.id, { rawText: 'hold-only@example.com:key', checkDuplicate: true }, adminId);
     const order = await ordersService.createAndReserve({
       botId: testBotId, botUserId: testUserId, productId: p.id, quantity: 1,
-    }, adminId);
+    });
+    const filter = { botId: testBotId, search: order.orderCode };
+    expect((await ordersService.list(adminId, filter)).pagination.total).toBe(1);
+    await prisma.order.update({ where: { id: order.id }, data: { productSnapshotJson: { testOnly: true } } });
+    await expect(ticketsService.createCustomerTicket({
+      botId: testBotId, botUserId: testUserId, orderId: order.id, subject: 'legacy', message: 'help',
+    })).rejects.toMatchObject({ status: 404 });
+    const sales = await ordersService.list(adminId, filter);
+    expect(sales.pagination.total).toBe(0);
     expect((await ordersService.getById(order.id, adminId)).statusOptions).toEqual(['CANCELLED']);
     await expect(ordersService.confirmManualPayment(order.id, adminId)).rejects.toThrow('Đơn thử');
     await ordersService.cancelOrder(order.id, adminId);
     expect((await prisma.product.findUniqueOrThrow({ where: { id: p.id } })).availableCount).toBe(1);
+  });
+
+  it('reserves the last private account for just one of 100 distinct customers', async () => {
+    const botId = testBotId;
+    const product = await prisma.product.create({ data: { botId, name: 'Last account', priceVnd: 15000 } });
+    await accountsService.addSingle(product.id, { credential: 'last-' + botId }, adminId);
+    const buyers = await prisma.botUser.createManyAndReturn({ data: Array.from({ length: 100 }, (_, i) =>
+      ({ botId, telegramUserId: BigInt(4210000 + i) })) });
+    const results = await Promise.allSettled(buyers.map(buyer => ordersService.createAndReserve({
+      botId, botUserId: buyer.id, productId: product.id, quantity: 1,
+    })));
+    const wins = results.filter(r => r.status === 'fulfilled');
+    expect(wins).toHaveLength(1);
+    for (const r of results) if (r.status === 'rejected') expect(r.reason).toMatchObject({ status: 409 });
+    expect(await prisma.productAccount.findMany({ where: { productId: product.id } })).toMatchObject([
+      { orderId: wins[0].value.id, status: 'RESERVED' },
+    ]);
+    expect(await prisma.order.count({ where: { productId: product.id } })).toBe(1);
+  }, 30000);
+
+  it('updates all five counters once per product across mixed batch insert, update and delete', async () => {
+    const botId = testBotId;
+    const products = await prisma.product.createManyAndReturn({ data: ['Left', 'Right'].map(name => ({ botId, name, priceVnd: 15000 })) });
+    const ids = products.map(product => product.id);
+    const statusList = ['AVAILABLE', 'RESERVED', 'SOLD', 'WARRANTY_REPLACED', 'DEFECTIVE'] as const;
+    const counters = () => prisma.product.findMany({ where: { id: { in: ids } }, select: {
+      availableCount: true, reservedCount: true, soldCount: true, warrantyReplacedCount: true, defectiveCount: true,
+    } });
+    await prisma.productAccount.createMany({ data: ids.flatMap(productId => statusList.map(status => {
+      const value = 'batch-' + productId + status;
+      return { botId, productId, status, credentialEncrypted: crypto.encrypt(value), credentialHash: crypto.hashCredential(value), searchHint: '' };
+    })) });
+    const counts = { availableCount: 1, reservedCount: 1, soldCount: 1, warrantyReplacedCount: 1, defectiveCount: 1 };
+    expect(await counters()).toEqual([counts, counts]);
+    await prisma.productAccount.updateMany({ where: { productId: { in: ids }, status: 'RESERVED' }, data: { status: 'SOLD' } });
+    expect(await counters()).toEqual(ids.map(() => ({ ...counts, reservedCount: 0, soldCount: 2 })));
+    await prisma.productAccount.deleteMany({ where: { productId: { in: ids } } });
+    for (const row of await counters()) expect(Object.values(row)).toEqual([0, 0, 0, 0, 0]);
   });
 
   it('K02: 30 concurrent purchases for 5 last accounts reserve exactly 5 with zero oversell/deadlock', async () => {
@@ -469,6 +569,8 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(await latest()).toMatchObject({ status: 'DONE', payloadJson: { newAccountId: String(replacement.id) } });
     await expect(retry(nextJob.id)).rejects.toMatchObject({ status: 409 });
+    await setExpiry(new Date(Date.now() + 3600000));
+    await expect(swap(replacement.id)).rejects.toThrow('phản hồi mới');
     expect(await prisma.productAccount.count({ where: { replacedFromId: replacement.id } })).toBe(0);
     await refund();
     await expect(swap(replacement.id)).rejects.toThrow('chưa giao');

@@ -10,6 +10,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { OrdersService } from '../orders/orders.service';
 import { TicketsService } from '../tickets/tickets.service';
+import { PartnerService } from '../partners/partner.service';
 import { registerCommandMenu } from './command-menu';
 import { createShopBot } from './telegram.builder';
 
@@ -24,6 +25,7 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
     private readonly crypto: CryptoService,
     private readonly ordersService: OrdersService,
     private readonly ticketsService: TicketsService,
+    private readonly partnerService: PartnerService,
   ) {}
 
   onModuleInit() {
@@ -43,7 +45,7 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
         } catch (err) {
           this.logger.warn(
             `Không thể tự chạy Polling cho Bot #${b.id.toString()} (${b.name}): ${
-              err instanceof Error ? err.message : String(err)
+              err instanceof GrammyError ? 'Telegram ' + err.error_code : 'Lỗi kết nối'
             }`,
           );
         }
@@ -51,7 +53,7 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
     } catch (err) {
       this.logger.warn(
         `Không thể tải danh sách Bot để tự chạy Polling: ${
-          err instanceof Error ? err.message : String(err)
+          err instanceof GrammyError ? 'Telegram ' + err.error_code : 'Lỗi kết nối'
         }`,
       );
     }
@@ -71,6 +73,7 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
       crypto: this.crypto,
       ordersService: this.ordersService,
       ticketsService: this.ticketsService,
+      partnerService: this.partnerService,
     });
     bot.catch(({ error, ctx }) => {
       const reason = error instanceof GrammyError
@@ -154,7 +157,7 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
         lastErrorMessage: webhookInfo.last_error_message ?? null,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = err instanceof GrammyError ? 'Telegram ' + err.error_code : 'Lỗi kết nối';
       return {
         ok: false,
         latencyMs: Math.round(performance.now() - start),
@@ -201,7 +204,7 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
       })
       .catch((err) => {
         this.pollingActive.delete(key);
-        this.logger.error(`Polling stopped for Bot #${key}: ${err}`);
+        this.logger.error(`Polling stopped for Bot #${key}`);
       });
 
     return {

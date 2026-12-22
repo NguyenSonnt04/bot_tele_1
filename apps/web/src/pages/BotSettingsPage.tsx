@@ -10,7 +10,7 @@ import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
-import { botField, botInput, botMenu, botOption, botSelect, botSwitch } from '../components/bot-control-styles';
+import { botField, botInput } from '../components/bot-control-styles';
 import { Switch } from '../components/ui/switch';
 import { BrowserSettings } from '../components/BrowserTicketNotices';
 import { TelegramRecipients } from './TelegramRecipients';
@@ -54,8 +54,8 @@ function ShopForm({ bot, inventory, editable }: { bot: Bot; inventory: boolean; 
       {inventory ? <div className="space-y-4">
         {([{ key: 'hideOutOfStock', label: 'Ẩn sản phẩm hết hàng' }, { key: 'showFeaturedOnMain', label: 'Hiện sản phẩm nổi bật ở menu chính' }] as const).map(({ key, label }) =>
           <div key={key} className="flex items-center justify-between gap-4 border-b border-border pb-4">
-            <label htmlFor={key} className="text-sm font-medium">{label}</label>
-            <Switch className={botSwitch} id={key} disabled={!editable || save.isPending} checked={config[key]} onCheckedChange={value => set(key, value)} />
+            <label htmlFor={key} className="text-xs font-semibold">{label}</label>
+            <Switch id={key} disabled={!editable || save.isPending} checked={config[key]} onCheckedChange={value => set(key, value)} />
           </div>)}
       </div> : <div className="grid gap-5 md:grid-cols-2">
         <label className={field}>Tên shop<Input className={botInput} required maxLength={120} value={draft.shopName ?? (ui.shopName || bot.name)} onChange={e => set('shopName', e.target.value)} /></label>
@@ -65,8 +65,8 @@ function ShopForm({ bot, inventory, editable }: { bot: Bot; inventory: boolean; 
           <span className="text-xs font-normal text-muted-foreground">Khách có thể đổi ngôn ngữ lời chào ở menu chính. Nếu để trống, bot dùng lời chào tiếng Việt.</span></label>
         <div className={field}><label htmlFor="currency">Đơn vị hiển thị giá</label>
           <Select disabled={!editable || save.isPending} value={config.currencyLabel} onValueChange={value => set('currencyLabel', value as BotUiConfig['currencyLabel'])}>
-            <SelectTrigger size="sm" id="currency" className={botSelect}><SelectValue /></SelectTrigger>
-            <SelectContent position="popper" align="start" className={botMenu}>{['đ','VNĐ','VND'].map(value => <SelectItem className={botOption} key={value} value={value}>{value}</SelectItem>)}</SelectContent>
+            <SelectTrigger size="sm" id="currency"><SelectValue /></SelectTrigger>
+            <SelectContent>{['đ','VNĐ','VND'].map(value => <SelectItem key={value} value={value}>{value}</SelectItem>)}</SelectContent>
           </Select></div>
       </div>}
       <div className="mt-5 flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
@@ -90,10 +90,10 @@ export function BotSettingsPage() {
     <PageHeader title="Cài đặt shop và bot" subtitle={bot?.name} />
     {!bot || !me.data ? <SurfaceCard className="p-5 text-sm">
       {bots.error?.message || me.error?.message || (bots.isPending || me.isPending ? 'Đang tải cài đặt…' : 'Chọn bot để cấu hình.')}
-      {!bots.isPending && !bots.data?.length && <Button asChild variant="link"><Link to="/admin/bots">Quản lý bot</Link></Button>}
+      {!bots.isPending && !bots.data?.length && <Button asChild variant="link" size="toolbar"><Link to="/admin/bots">Quản lý bot</Link></Button>}
     </SurfaceCard> : <Tabs key={id} defaultValue="general" className="gap-4">
       <TabsList aria-label="Cài đặt shop và bot" className="grid w-full grid-cols-2 gap-1 rounded-xl bg-neutral-100 p-1 group-data-[orientation=horizontal]/tabs:h-auto sm:flex sm:w-fit sm:flex-wrap dark:bg-white/[0.06]">{tabs.map(({ key, title, icon: Icon }) =>
-        <TabsTrigger key={key} value={key} className="h-auto min-w-0 cursor-pointer justify-start whitespace-normal rounded-lg border-0 px-3 py-1.5 text-left text-xs font-semibold text-[#64706c] data-[state=active]:bg-white data-[state=active]:text-[#1c2220] sm:flex-none sm:justify-center sm:whitespace-nowrap dark:text-slate-400 dark:data-[state=active]:bg-[#1d2724] dark:data-[state=active]:text-white"><Icon className="size-3.5" />{title}</TabsTrigger>)}</TabsList>
+        <TabsTrigger key={key} value={key} className="h-auto min-h-8 min-w-0 cursor-pointer justify-start whitespace-normal rounded-lg border-0 px-3 py-1.5 text-left text-xs font-semibold text-[#64706c] data-[state=active]:bg-white data-[state=active]:text-[#1c2220] sm:flex-none sm:justify-center sm:whitespace-nowrap dark:text-slate-400 dark:data-[state=active]:bg-[#1d2724] dark:data-[state=active]:text-white"><Icon className="size-3.5" />{title}</TabsTrigger>)}</TabsList>
       {tabs.map(({ key, title }) => <TabsContent key={key} value={key} forceMount className="data-[state=inactive]:hidden">
         <section className="min-w-0 rounded-xl border border-border bg-card p-5 sm:px-6">
           {key === 'browser' ? <><h2 className="mb-5 border-b border-border pb-4 text-sm font-semibold">{title}</h2><BrowserSettings botId={id} adminId={String(me.data.id)} /></> :

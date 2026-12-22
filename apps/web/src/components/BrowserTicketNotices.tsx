@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '../lib/api';
-import { botSwitch } from './bot-control-styles';
 import { Switch } from './ui/switch';
 
 function usePreference(botId: string, adminId: string) {
@@ -39,7 +38,7 @@ export function BrowserSettings({ botId, adminId }: { botId: string; adminId: st
   return <div className="space-y-3">
     <div className="flex items-center justify-between gap-4">
       <label htmlFor="ticket-notices" className="cursor-pointer text-xs font-semibold">Yêu cầu hỗ trợ chưa đọc</label>
-      <Switch className={botSwitch} id="ticket-notices" checked={supported && Notification.permission === 'granted' && preference.enabled} disabled={!supported || !adminId} onCheckedChange={change} />
+      <Switch id="ticket-notices" checked={supported && Notification.permission === 'granted' && preference.enabled} disabled={!supported || !adminId} onCheckedChange={change} />
     </div>
     <p className="text-xs text-muted-foreground">Nhận thông báo trên thiết bị này khi đang mở trang quản trị của bot.</p>
     {!supported && <p role="status" className="text-sm">Trình duyệt cần hỗ trợ thông báo qua HTTPS hoặc localhost.</p>}

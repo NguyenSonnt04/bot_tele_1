@@ -1,3 +1,6 @@
+import { Input } from '../components/ui/input';
+import { botInput } from '../components/bot-control-styles';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -6,10 +9,8 @@ import { ProductEditor } from '../components/ProductEditor';
 import { ProductTable, type ProductItem } from '../components/ProductTable';
 import { apiFetch } from '../lib/api';
 import {
-  INPUT_CLS,
   NoticeBanner,
   PageHeader,
-  SELECT_CLS,
   SurfaceCard,
 } from '../components/ui';
 import { Button } from '../components/ui/button';
@@ -26,7 +27,7 @@ export function ProductsPage() {
   const categoryIdFilter = searchParams.get('category_id') ?? '';
   const qc = useQueryClient();
 
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(() => searchParams.get('search') ?? '');
   const [statusFilter, setStatusFilter] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -107,36 +108,34 @@ export function ProductsPage() {
       {/* Filter Bar */}
       <SurfaceCard className="p-3.5 space-y-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            value={categoryIdFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            className={SELECT_CLS}
-          >
-            <option value="">Tất cả danh mục</option>
-            {categories.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.iconEmoji ? `${c.iconEmoji} ` : ''}{c.name}
-              </option>
-            ))}
-          </select>
+          <Select value={categoryIdFilter || 'all'} onValueChange={value => setCategoryFilter(value === 'all' ? '' : value)}>
+            <SelectTrigger size="sm" aria-label="Danh mục sản phẩm" className="sm:w-48"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tất cả danh mục</SelectItem>
+              {categories.map((c) => (
+                <SelectItem key={c.id} value={String(c.id)}>
+                  {c.iconEmoji ? `${c.iconEmoji} ` : ''}{c.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className={SELECT_CLS}
-          >
-            <option value="">Mọi trạng thái</option>
-            <option value="true">Đang bật bán</option>
-            <option value="false">Đang tắt</option>
-          </select>
+          <Select value={statusFilter || 'all'} onValueChange={value => setStatusFilter(value === 'all' ? '' : value)}>
+            <SelectTrigger size="sm" aria-label="Trạng thái sản phẩm" className="sm:w-40"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Mọi trạng thái</SelectItem>
+              <SelectItem value="true">Đang bật bán</SelectItem>
+              <SelectItem value="false">Đang tắt</SelectItem>
+            </SelectContent>
+          </Select>
 
           <div className="relative flex-1 min-w-[220px]">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9aa39f]" />
-            <input
+            <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Tìm theo tên sản phẩm..."
-              className={`${INPUT_CLS} h-8.5 pl-8.5`}
+              className={`${botInput} pl-8.5`}
             />
           </div>
         </div>

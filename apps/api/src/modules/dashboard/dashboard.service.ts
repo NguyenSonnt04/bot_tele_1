@@ -119,15 +119,23 @@ export class DashboardService {
       }[]>`
         SELECT
           ${bucket(Prisma.sql`paid_at`)} AS "startsAt",
-          COALESCE(SUM(total_vnd) FILTER (WHERE source = ${OrderSource.DIRECT}::"OrderSource"), 0) AS "directVnd",
-          COALESCE(SUM(total_vnd) FILTER (WHERE source = ${OrderSource.MARKETPLACE}::"OrderSource"), 0) AS "marketplaceVnd",
+          COALESCE(SUM(total_vnd) FILTER (WHERE source = ${OrderSource.DIRECT}), 0) AS "directVnd",
+          COALESCE(SUM(total_vnd) FILTER (WHERE source = ${OrderSource.MARKETPLACE}), 0) AS "marketplaceVnd",
           COUNT(*) AS "ordersCount"
-        FROM orders
-        WHERE bot_id = ${botId}
-          AND product_snapshot_json->>'testOnly' IS DISTINCT FROM 'true'
-          AND status IN (${OrderStatus.PAID}::"OrderStatus", ${OrderStatus.DELIVERED}::"OrderStatus")
-          AND payment_method IN (${PaymentMethod.BANK_TRANSFER}::"PaymentMethod", ${PaymentMethod.MANUAL_DEV}::"PaymentMethod", ${PaymentMethod.BINANCE_USDT}::"PaymentMethod")
-          AND paid_at >= ${utcTimestamp(earliest)} AND paid_at <= ${utcTimestamp(now)}
+        FROM (
+          SELECT paid_at, total_vnd, source::text AS source
+          FROM orders
+          WHERE bot_id = ${botId}
+            AND product_snapshot_json->>'testOnly' IS DISTINCT FROM 'true'
+            AND status IN (${OrderStatus.PAID}::"OrderStatus", ${OrderStatus.DELIVERED}::"OrderStatus")
+            AND payment_method IN (${PaymentMethod.BANK_TRANSFER}::"PaymentMethod", ${PaymentMethod.MANUAL_DEV}::"PaymentMethod", ${PaymentMethod.BINANCE_USDT}::"PaymentMethod")
+          UNION ALL
+          SELECT created_at AS paid_at, total_vnd, ${OrderSource.MARKETPLACE} AS source
+          FROM partner_orders
+          WHERE partner_id IN (SELECT id FROM partner_accounts WHERE bot_id = ${botId})
+            AND status = 'COMPLETED'
+        ) sales
+        WHERE paid_at >= ${utcTimestamp(earliest)} AND paid_at <= ${utcTimestamp(now)}
         GROUP BY 1
       `,
       this.prisma.$queryRaw<{ startsAt: Date; newUsers: bigint }[]>`

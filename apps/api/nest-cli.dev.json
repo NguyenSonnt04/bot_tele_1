@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json.schemastore.org/nest-cli",
+  "sourceRoot": "src",
+  "compilerOptions": {
+    "tsConfigPath": "tsconfig.dev.json",
+    "deleteOutDir": false,
+    "assets": ["modules/telegram/assets/*.svg"]
+  }
+}

@@ -6,7 +6,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  Plus,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -17,8 +16,9 @@ import {
 import { AccountStatus, AdminOrderStatus, adminOrderStatuses, OrderStatus, formatVnd } from '@bot/shared';
 import { ApiError, apiDownloadCsv, apiFetch } from '../lib/api';
 import { NoticeBanner, PageHeader, SurfaceCard } from '../components/ui';
-import { botInput, botMenu, botOption, botSelect } from '../components/bot-control-styles';
+import { botField, botInput } from '../components/bot-control-styles';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { DateRangeFilter } from '../components/DateRangeFilter';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { Button } from '../components/ui/button';
@@ -54,7 +54,6 @@ interface OrderListItem {
 }
 
 function invoiceMethod(order: OrderListItem) {
-  if (order.productSnapshotJson?.testOnly) return 'Đơn thử giữ kho';
   const checkout = order.productSnapshotJson?.checkout;
   if (checkout?.binance) return checkout.binance.usdtAmount + ' USDT · ' + (checkout.binance.method ? checkout.binance.network : 'Binance (cũ)');
   if (checkout?.qrMethod === 'MOMO') return `MoMo (+${checkout.momoOffsetVnd}đ)`;
@@ -134,15 +133,15 @@ function SupplierReplacement({ order }: { order: OrderDetail }) {
   }
   return <form onSubmit={submit} autoComplete="off" className="space-y-2 border-t border-border pt-3">
     <p>Đối chiếu mã đơn với shop nguồn. Nếu đã hoàn tiền cho khách, ghi nhận hoàn ở phần trạng thái đơn.</p>
-    <label className="block space-y-1">
-      <span className="font-medium">Đổi toàn bộ lô · {order.quantity} tài khoản mới, mỗi dòng một tài khoản</span>
-      <Textarea required name="items" spellCheck={false} autoComplete="off" disabled={pending} />
+    <label className="block space-y-1 text-xs font-semibold">
+      <span>Đổi toàn bộ lô · {order.quantity} tài khoản mới, mỗi dòng một tài khoản</span>
+      <Textarea className={botField} required name="items" spellCheck={false} autoComplete="off" disabled={pending} />
     </label>
-    <label className="block space-y-1">
+    <label className="block space-y-1 text-xs font-semibold">
       <span>Hạn sớm nhất theo giờ máy {minMinutes > 0 ? `(còn trên ${minMinutes} phút)` : '(nếu có)'}</span>
-      <Input name="expiry" type="datetime-local" required={minMinutes > 0} disabled={pending} />
+      <Input className={botInput} name="expiry" type="datetime-local" required={minMinutes > 0} disabled={pending} />
     </label>
-    <Button size="toolbar" type="submit" disabled={pending}>{pending ? 'Đang kiểm tra…' : 'Kiểm tra và gửi hàng đổi'}</Button>
+    <Button size="toolbar" variant="toolbarPrimary" type="submit" disabled={pending}>{pending ? 'Đang kiểm tra…' : 'Kiểm tra và gửi hàng đổi'}</Button>
     <p className="text-muted-foreground">Bot chỉ gửi hàng vừa nhập và giữ nguyên giá vốn, không đặt mua thêm.</p>
     {error && <p role="alert" className="text-destructive">{error}</p>}
   </form>;
@@ -150,6 +149,7 @@ function SupplierReplacement({ order }: { order: OrderDetail }) {
 
 interface OrdersResponse {
   pagination: { page: number; total: number; totalPages: number };
+  canEditStatus: boolean;
   items: OrderListItem[];
 }
 
@@ -218,13 +218,13 @@ function UsdtReceipt({ order, invoice }: { order: OrderDetail; invoice: UsdtInvo
     {canConfirm && <>
       {expired && <p className="text-xs text-amber-700 dark:text-amber-300">Đơn đã hết hạn. Nếu khách chuyển đúng hạn, hệ thống sẽ ghi nhận tiền và chờ bạn chọn cấp hàng hoặc ghi nhận hoàn tiền.</p>}
       <p className="text-xs leading-relaxed">Hệ thống luôn kiểm tra khoản thu qua Binance API. Đối chiếu người gửi với khách trước khi giao.</p>
-      <label className="grid gap-1.5 text-xs font-medium">
+      <label className="grid gap-1.5 text-xs font-semibold">
         {uid ? 'Mã giao dịch Binance' : 'TxID trên blockchain'}
         <Input className={`${botInput} font-mono`} value={reference} maxLength={100} disabled={confirm.isPending}
           onChange={e => { setReference(e.target.value); setAmbiguous(false); setReviewedCode(''); confirm.reset(); }} autoComplete="off" />
       </label>
       {confirm.isError && <p role="alert" className="text-xs text-destructive">{confirm.error.message}</p>}
-      {ambiguous && <label className="grid gap-1.5 text-xs font-medium">
+      {ambiguous && <label className="grid gap-1.5 text-xs font-semibold">
         Mã đơn đã đối chiếu với khách
         <Input className={botInput} value={reviewedCode} autoComplete="off" maxLength={25} disabled={confirm.isPending}
           onChange={event => setReviewedCode(event.target.value)} />
@@ -266,17 +266,17 @@ function OrderStatusEditor({ order }: { order: OrderDetail }) {
   });
   return (
     <div className="space-y-1.5">
-      <label htmlFor="order-status" className="block text-xs font-medium">Cập nhật trạng thái</label>
+      <label htmlFor="order-status" className="block text-xs font-semibold">Cập nhật trạng thái</label>
       <div className="grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
         <Select value={status} disabled={save.isPending} onValueChange={value => { setSelected(value as DisplayStatus); save.reset(); }}>
-          <SelectTrigger id="order-status" size="sm" className={botSelect}><SelectValue /></SelectTrigger>
-          <SelectContent position="popper" className={botMenu}>
-            {!(current in adminOrderStatuses) && <SelectItem disabled value={current}>{ORDER_PILL[current].label}</SelectItem>}
+          <SelectTrigger id="order-status" size="sm"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {!(order.status in adminOrderStatuses) && <SelectItem value={order.status}>{ORDER_PILL[order.status].label}</SelectItem>}
             {Object.entries(adminOrderStatuses).filter(([value]) =>
               !(binance && !order.paidAt && ['PAID', 'DELIVERED'].includes(value)) &&
               (!order.productSnapshotJson?.testOnly || value === current || order.statusOptions.includes(value as OrderDetail['status']))
             ).map(([value, label]) =>
-              <SelectItem className={botOption} key={value} value={value}>{label}</SelectItem>,
+              <SelectItem key={value} value={value}>{label}</SelectItem>,
             )}
           </SelectContent>
         </Select>
@@ -336,14 +336,15 @@ function OrderBadge({ order }: { order: OrderListItem }) {
 
 type QuickAction = { order: OrderListItem; action: 'confirm' | 'cancel' };
 
-function OrderRow({ order, onDetail, onAction }: {
+function OrderRow({ order, canEditStatus, onDetail, onAction }: {
+  canEditStatus: boolean;
   order: OrderListItem;
   onDetail: () => void;
   onAction: (action: QuickAction) => void;
 }) {
   const product = order.productSnapshotJson?.name ?? order.product.name;
   const fulfillment = supplierStatus(order);
-  const pending = order.status === 'PENDING_PAYMENT';
+  const pending = canEditStatus && order.status === 'PENDING_PAYMENT';
   const manual = pending && !order.productSnapshotJson?.testOnly && !order.paymentChannelId && !order.productSnapshotJson?.checkout?.binance;
   return (
     <tr className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-4 transition-colors hover:bg-muted/50 @2xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_10.5rem] @4xl:table-row @4xl:[&>td]:px-2.5 @4xl:[&>td]:py-3.5 @4xl:[&>td:first-child]:pl-4 @4xl:[&>td:last-child]:pr-4">
@@ -386,7 +387,7 @@ function OrderRow({ order, onDetail, onAction }: {
           </Button>}
           <Button size="toolbar" variant="ghost" aria-haspopup="dialog" onClick={onDetail}
             title="Chi tiết đơn hàng" aria-label={`Chi tiết đơn ${order.orderCode}`}
-            className="group/detail min-w-8 cursor-pointer gap-1 px-2 text-[13px] font-medium text-primary-500 hover:bg-primary-50 hover:text-primary-700 focus-visible:ring-primary-500/30 @4xl:-mr-2 dark:text-primary-300 dark:hover:bg-primary-500/20 dark:hover:text-primary-200">
+            className="group/detail min-w-8 cursor-pointer gap-1 px-2 text-primary-500 hover:bg-primary-50 hover:text-primary-700 focus-visible:ring-primary-500/30 @4xl:-mr-2 dark:text-primary-300 dark:hover:bg-primary-500/20 dark:hover:text-primary-200">
             <span className="@4xl:@max-5xl:hidden">Chi tiết</span>
             <ChevronRight aria-hidden="true" className="size-4 motion-safe:transition-transform motion-safe:group-hover/detail:translate-x-0.5" />
           </Button>
@@ -407,18 +408,14 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
   const qc = useQueryClient();
 
   const [page, setPage] = useState(1);
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [dates, setDates] = useState({ from: '', to: '' });
+  const { from, to } = dates;
   const [method, setMethod] = useState('all');
   const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [search, setSearch] = useState(() => searchParams.get('search') ?? '');
   const [expandedFilters, setExpandedFilters] = useState(false);
   const [quickAction, setQuickAction] = useState<QuickAction | null>(null);
-  const [showTestModal, setShowTestModal] = useState(false);
   const [detailOrderId, setDetailOrderId] = useState<number | null>(null);
-  const [testUserId, setTestUserId] = useState('');
-  const [testProductId, setTestProductId] = useState('');
-  const [testQty, setTestQty] = useState('1');
   const [notice, setNotice] = useState<{ msg: string; tone: 'info' | 'success' | 'error' } | null>(null);
 
   const { data: orderDetail, isLoading: detailLoading, error: detailError, refetch: reloadDetail } = useQuery({
@@ -427,6 +424,7 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
     enabled: Boolean(detailOrderId),
     refetchInterval: query => {
       const order = query.state.data;
+      if (order?.status === 'PENDING_PAYMENT') return 5000;
       if (order?.status === 'DELIVERED' && order.paidAt && order.totalVnd > 0 && !order.statusOptions.includes('REFUNDED')) {
         return 3000;
       }
@@ -449,48 +447,8 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
     queryFn: () => apiFetch<OrdersResponse>(`/admin/orders?${qs}&page=${page}`),
     enabled: Boolean(botId),
     refetchInterval: query => query.state.data?.items.some(order =>
-      order.status === 'PAID' && order.supplierPurchase?.status !== 'REVIEW' && !order.deliveryFailed
+      order.status === 'PENDING_PAYMENT' || (order.status === 'PAID' && order.supplierPurchase?.status !== 'REVIEW' && !order.deliveryFailed)
     ) ? 5000 : false,
-  });
-
-  const { data: products = [], isLoading: loadingProducts, error: productsError } = useQuery({
-    queryKey: ['products-select', botId],
-    queryFn: async () => (await apiFetch<{ id: number; name: string; availableCount: number; stockMode: string }[]>(
-      `/admin/products?bot_id=${botId}`,
-    )).filter(product => product.stockMode !== 'SUPPLIER_API'),
-    enabled: Boolean(botId) && showTestModal,
-  });
-
-  const { data: usersData, isLoading: loadingUsers, error: usersError } = useQuery({
-    queryKey: ['users-select', botId],
-    queryFn: () =>
-      apiFetch<{ items: { id: number; username: string | null; firstName: string | null }[] }>(
-        `/admin/users?bot_id=${botId}`,
-      ),
-    enabled: Boolean(botId) && showTestModal,
-  });
-
-  const selectedUser = testUserId || String(usersData?.items[0]?.id ?? '');
-  const selectedProduct = testProductId || String(products[0]?.id ?? '');
-  const createTestMutation = useMutation({
-    mutationFn: () =>
-      apiFetch('/admin/orders/test-create', {
-        method: 'POST',
-        body: JSON.stringify({
-          botId: Number(botId),
-          botUserId: Number(selectedUser),
-          productId: Number(selectedProduct),
-          quantity: Number(testQty),
-        }),
-      }),
-    onSuccess: () => {
-      setShowTestModal(false);
-      setNotice({ msg: 'Đã tạo đơn thử và giữ hàng trong kho.', tone: 'success' });
-      qc.invalidateQueries({ queryKey: ['orders'] });
-      qc.invalidateQueries({ queryKey: ['products'] });
-      qc.invalidateQueries({ queryKey: ['products-select', botId] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
-    },
   });
 
   const confirmMutation = useMutation({
@@ -562,18 +520,12 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
       setNotice({ msg: err instanceof Error ? err.message : 'Lỗi huỷ đơn', tone: 'error' }),
   });
 
-  const handleTestSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    if (selectedUser && selectedProduct && !createTestMutation.isPending) createTestMutation.mutate();
-  };
-
   const filtered = Boolean(search || statusFilter || method !== 'all' || from || to);
   function resetFilters() {
     setSearch('');
     setStatusFilter('');
     setMethod('all');
-    setFrom('');
-    setTo('');
+    setDates({ from: '', to: '' });
     setPage(1);
   }
 
@@ -585,23 +537,14 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
 
   return (
     <div className="@container mx-auto max-w-7xl space-y-5 text-foreground">
-      <PageHeader title="Đơn hàng" actions={<>
+      <PageHeader title="Đơn hàng" actions={
         <Button variant="toolbarSecondary" size="toolbar" onClick={() => {
           apiDownloadCsv(`/admin/exports/orders.csv?${qs}`, `orders-bot-${botId}.csv`)
             .catch(err => setNotice({ msg: err instanceof Error ? err.message : 'Lỗi xuất CSV', tone: 'error' }));
         }}>
           <Download /> Xuất CSV
         </Button>
-        <Button variant="toolbarPrimary" size="toolbar" onClick={() => {
-          createTestMutation.reset();
-          setTestUserId('');
-          setTestProductId('');
-          setTestQty('1');
-          setShowTestModal(true);
-        }}>
-          <Plus /> Tạo đơn thử
-        </Button>
-      </>} />
+      } />
 
       {notice && <NoticeBanner message={notice.msg} tone={notice.tone} onClose={() => setNotice(null)} />}
 
@@ -617,44 +560,37 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
             {search && <Button size="icon-xs" variant="ghost" className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground"
               aria-label="Xoá tìm kiếm" onClick={() => { setSearch(''); setPage(1); }}><X /></Button>}
           </div>
-          <Button size="toolbar" variant="toolbarSecondary" className="h-8.5 @5xl:hidden" aria-expanded={expandedFilters}
+          <Button size="toolbar" variant="toolbarSecondary" className="@5xl:hidden" aria-expanded={expandedFilters}
             aria-controls="order-filters" onClick={() => setExpandedFilters(!expandedFilters)}>
             <SlidersHorizontal /> Bộ lọc
           </Button>
           <div id="order-filters" className={`${expandedFilters ? 'grid' : 'hidden'} order-last w-full grid-cols-1 items-center gap-2.5 @sm:grid-cols-2 @5xl:order-none @5xl:flex @5xl:w-auto`}>
             <Select value={statusFilter || 'all'} onValueChange={value => { setStatusFilter(value === 'all' ? '' : value); setPage(1); }}>
-              <SelectTrigger aria-label="Trạng thái đơn hàng" size="sm" className={`${botSelect} min-w-0 @5xl:w-52`}><SelectValue /></SelectTrigger>
-              <SelectContent position="popper" align="start" className={`${botMenu} min-w-52`}>
-                <SelectItem className={botOption} value="all">Tất cả trạng thái</SelectItem>
+              <SelectTrigger aria-label="Trạng thái đơn hàng" size="sm" className="@5xl:w-52"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Tất cả trạng thái</SelectItem>
                 {Object.entries({ ...adminOrderStatuses, EXCEPTION: 'Ngoại lệ', EXPIRED: 'Hết hạn' }).map(([value, label]) =>
-                  <SelectItem className={botOption} key={value} value={value}>{label}</SelectItem>)}
+                  <SelectItem key={value} value={value}>{label}</SelectItem>)}
               </SelectContent>
             </Select>
             <Select value={method} onValueChange={value => { setMethod(value); setPage(1); }}>
-              <SelectTrigger aria-label="Phương thức thanh toán" size="sm" className={`${botSelect} min-w-0 @5xl:w-44`}><SelectValue /></SelectTrigger>
-              <SelectContent position="popper" align="start" className={botMenu}>
-                <SelectItem className={botOption} value="all">Mọi phương thức</SelectItem>
-                <SelectItem className={botOption} value="BANK_TRANSFER">Ngân hàng / MoMo</SelectItem>
-                <SelectItem className={botOption} value="POINTS">Số dư</SelectItem>
-                <SelectItem className={botOption} value="BINANCE_USDT">Binance / USDT</SelectItem>
-                <SelectItem className={botOption} value="MANUAL_DEV">Thủ công / thử</SelectItem>
+              <SelectTrigger aria-label="Phương thức thanh toán" size="sm" className="@5xl:w-44"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Mọi phương thức</SelectItem>
+                <SelectItem value="BANK_TRANSFER">Ngân hàng / MoMo</SelectItem>
+                <SelectItem value="POINTS">Số dư</SelectItem>
+                <SelectItem value="BINANCE_USDT">Binance / USDT</SelectItem>
+                <SelectItem value="MANUAL_DEV">Thủ công</SelectItem>
               </SelectContent>
             </Select>
-            <label className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">Từ
-              <Input className={`${botInput} px-2 @5xl:w-34 dark:scheme-dark`} type="date" value={from} max={to || undefined}
-                onChange={e => { setFrom(e.target.value); setPage(1); }} />
-            </label>
-            <label className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">Đến
-              <Input className={`${botInput} px-2 @5xl:w-34 dark:scheme-dark`} type="date" value={to} min={from || undefined}
-                onChange={e => { setTo(e.target.value); setPage(1); }} />
-            </label>
+            <DateRangeFilter value={dates} onChange={range => { setDates(range); setPage(1); }} />
           </div>
           <Button size="icon-sm" variant="ghost" className="cursor-pointer text-muted-foreground" title="Làm mới" aria-label="Làm mới"
             disabled={isFetching} onClick={() => refetch()}><RefreshCw className={isFetching ? 'motion-safe:animate-spin' : ''} /></Button>
         </div>
         {filtered && <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-3 text-xs text-muted-foreground">
           <span aria-live="polite">{data && `${data.pagination.total.toLocaleString('vi-VN')} đơn phù hợp`}</span>
-          <Button size="toolbar" variant="ghost" className="h-7 px-2 text-primary-600 dark:text-primary-300" onClick={resetFilters}>
+          <Button size="toolbar" variant="ghost" className="px-2 text-primary-600 dark:text-primary-300" onClick={resetFilters}>
             <X /> Xoá bộ lọc
           </Button>
         </div>}
@@ -682,7 +618,7 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
               </tr>
             </thead>
             <tbody className="block divide-y divide-border @4xl:table-row-group">
-              {data.items.map(order => <OrderRow key={order.id} order={order} onDetail={() => setDetailOrderId(order.id)} onAction={setQuickAction} />)}
+              {data.items.map(order => <OrderRow key={order.id} order={order} canEditStatus={data.canEditStatus} onDetail={() => setDetailOrderId(order.id)} onAction={setQuickAction} />)}
             </tbody>
           </table>
         )}
@@ -699,7 +635,7 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
       <Dialog open={!!quickAction} onOpenChange={open => { if (!open && !busy) setQuickAction(null); }}>
         <DialogContent className="rounded-2xl border-border p-5 sm:max-w-md" showCloseButton={false}>
           <DialogHeader className="text-left">
-            <DialogTitle className="text-base">{confirming ? 'Xác nhận thu tiền' : 'Huỷ đơn hàng'}</DialogTitle>
+            <DialogTitle>{confirming ? 'Xác nhận thu tiền' : 'Huỷ đơn hàng'}</DialogTitle>
             <DialogDescription className="wrap-anywhere">
               {quickAction && <span className="mb-2 block font-medium text-foreground">
                 {quickAction.order.orderCode} · {customerName(quickAction.order)} · {formatVnd(quickAction.order.totalVnd)}
@@ -719,62 +655,10 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
         </DialogContent>
       </Dialog>
 
-      <Dialog open={showTestModal} onOpenChange={open => { if (!createTestMutation.isPending) setShowTestModal(open); }}>
-        <DialogContent className="max-h-[92dvh] overflow-y-auto rounded-2xl border-border p-5">
-          <DialogHeader className="gap-1.5 text-left">
-            <DialogTitle className="text-base">Tạo đơn thử giữ kho</DialogTitle>
-            <DialogDescription className="text-[13px] leading-5">
-              Hàng sẽ tự trả về kho khi đơn hết hạn. Bot không thu tiền, giao hàng hay ghi nhận doanh thu cho đơn thử.
-            </DialogDescription>
-          </DialogHeader>
-          <form id="test-order-modal-form" onSubmit={handleTestSubmit} className="grid min-w-0 gap-4 text-[13px] sm:grid-cols-[minmax(0,1fr)_6rem]">
-            <div className="grid min-w-0 gap-1.5 sm:col-span-2">
-              <label htmlFor="test-customer" className="font-medium">Khách hàng</label>
-              <Select value={selectedUser} onValueChange={setTestUserId} disabled={!usersData?.items.length}>
-                <SelectTrigger id="test-customer" size="sm" className={`${botSelect} min-w-0`}>
-                  <SelectValue placeholder={loadingUsers ? 'Đang tải…' : 'Chưa có khách hàng'} />
-                </SelectTrigger>
-                <SelectContent position="popper" className={botMenu}>
-                  {usersData?.items.map(user => <SelectItem className={botOption} key={user.id} value={String(user.id)}>
-                    #{user.id} · {user.username ? `@${user.username}` : user.firstName || 'Khách'}
-                  </SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid min-w-0 gap-1.5">
-              <label htmlFor="test-product" className="font-medium">Sản phẩm</label>
-              <Select value={selectedProduct} onValueChange={setTestProductId} disabled={!products.length}>
-                <SelectTrigger id="test-product" size="sm" className={`${botSelect} min-w-0 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate`}>
-                  <SelectValue placeholder={loadingProducts ? 'Đang tải…' : 'Chưa có sản phẩm phù hợp'} />
-                </SelectTrigger>
-                <SelectContent position="popper" className={botMenu}>
-                  {products.map(product => <SelectItem className={`${botOption} wrap-anywhere`} key={product.id} value={String(product.id)}>
-                    #{product.id} · {product.name} ({product.stockMode === 'INFINITE' ? '∞' : `Còn ${product.availableCount}`})
-                  </SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-            <label className="grid gap-1.5 font-medium">Số lượng
-              <Input className={botInput} type="number" min={1} required value={testQty} onChange={e => setTestQty(e.target.value)} />
-            </label>
-            {(usersError || productsError || createTestMutation.error) && <p role="alert" className="text-destructive sm:col-span-2">
-              {(usersError || productsError || createTestMutation.error)?.message}
-            </p>}
-          </form>
-          <DialogFooter className="flex-row justify-end border-t border-border pt-4">
-            <DialogClose asChild><Button variant="toolbarSecondary" size="toolbar" disabled={createTestMutation.isPending}>Huỷ</Button></DialogClose>
-            <Button variant="toolbarPrimary" size="toolbar" type="submit" form="test-order-modal-form"
-              disabled={!selectedUser || !selectedProduct || createTestMutation.isPending}>
-              {createTestMutation.isPending ? 'Đang tạo…' : 'Tạo đơn và giữ kho'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       <Dialog open={!!detailOrderId} onOpenChange={open => { if (!open) setDetailOrderId(null); }}>
         <DialogContent className="flex max-h-[92dvh] flex-col gap-0 overflow-hidden rounded-2xl border-border p-0 sm:max-w-2xl">
           <DialogHeader className="shrink-0 gap-1 border-b border-border px-4 py-4 pr-12 text-left sm:px-5 sm:pr-12">
-            <DialogTitle className="flex flex-wrap items-center gap-2 text-base leading-5 wrap-anywhere">
+            <DialogTitle className="flex flex-wrap items-center gap-2 leading-5 wrap-anywhere">
               Chi tiết đơn hàng
               {orderDetail && <span className="font-mono text-sm text-muted-foreground">{orderDetail.orderCode}</span>}
             </DialogTitle>
@@ -816,7 +700,7 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
                   {retryPayment.isError && retryPayment.variables === orderDetail.id && <p role="alert" className="text-destructive">{retryPayment.error.message}</p>}
                 </section>
               )}
-              {orderDetail.status === 'PAID' && orderDetail.canRetryDelivery && orderDetail.supplierPurchase?.status !== 'REVIEW' && (
+              {orderDetail.canEditStatus && orderDetail.status === 'PAID' && orderDetail.canRetryDelivery && orderDetail.supplierPurchase?.status !== 'REVIEW' && (
                 <section className="space-y-2 rounded-md border border-border p-3 text-sm">
                   <p>
                     Hàng đã được cấp cho đơn này nhưng chưa gửi xong qua Telegram.

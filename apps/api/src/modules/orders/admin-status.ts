@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { OrderStatus, PaymentMethod, Prisma } from '@prisma/client';
 import { adminOrderStatuses } from '@bot/shared';
+import { customerOrders } from './sales-filter';
 
 export interface OrderFilters {
   status?: string; search?: string; from?: string; to?: string; method?: string;
@@ -16,7 +17,7 @@ function vietnamMidnight(day: string) {
 }
 
 export function salesFilter({ status, search, from, to, method }: OrderFilters): Prisma.OrderWhereInput {
-  const filters: Prisma.OrderWhereInput[] = [orderStatusFilter(status)];
+  const filters: Prisma.OrderWhereInput[] = [customerOrders, orderStatusFilter(status)];
   if (from && to && from > to) throw new BadRequestException('Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.');
   if (from) filters.push({ createdAt: { gte: vietnamMidnight(from) } });
   if (to) filters.push({ createdAt: { lt: new Date(+vietnamMidnight(to) + 86400000) } });
@@ -42,6 +43,8 @@ export const visibleStatuses = [...editableStatuses, 'EXPIRED', 'EXCEPTION'];
 export function orderStatusFilter(status?: string): Prisma.OrderWhereInput {
   if (!status) return {};
   if (!visibleStatuses.includes(status)) throw new BadRequestException('Trạng thái không hợp lệ.');
+  // These are system-only filters. A display label must never hide a case needing review.
+  if (status === 'EXCEPTION' || status === 'EXPIRED') return { status };
   if (!Object.values<string>(OrderStatus).includes(status)) return { adminStatus: status };
   return { OR: [{ adminStatus: status }, { adminStatus: null, status: status as OrderStatus }] };
 }

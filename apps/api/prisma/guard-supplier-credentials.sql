@@ -6,10 +6,10 @@ BEGIN
     SELECT a.credential_hash FROM product_accounts a JOIN products p ON p.id = a.product_id
     WHERE p.stock_mode <> 'INFINITE' OR a.status <> 'AVAILABLE' OR a.sold_at IS NOT NULL
     GROUP BY a.credential_hash
-    HAVING count(*) > 1 AND bool_or(p.stock_mode = 'SUPPLIER_API')
+    HAVING count(*) > 1
   ) AS conflicts;
   IF duplicate_groups > 0 THEN
-    RAISE WARNING 'Found % historical supplier credential conflict groups. Review pending deliveries before enabling workers.', duplicate_groups;
+    RAISE WARNING 'Found % historical private credential conflict groups. Review pending deliveries before enabling workers.', duplicate_groups;
   END IF;
 END $$;
 
@@ -23,18 +23,11 @@ DECLARE mode "StockMode";
 BEGIN
   SELECT stock_mode INTO mode FROM products WHERE id = NEW.product_id;
   IF mode = 'INFINITE' AND NEW.status = 'AVAILABLE' AND NEW.sold_at IS NULL THEN RETURN NEW; END IF;
-  IF mode = 'SUPPLIER_API' THEN
-    PERFORM pg_advisory_xact_lock(713029, hashtext(NEW.credential_hash::text) & 511);
-  ELSE
-    -- Imports of different local products may run together. Supplier writes
-    -- must still wait until the corresponding local imports have committed.
-    PERFORM pg_advisory_xact_lock_shared(713029, hashtext(NEW.credential_hash::text) & 511);
-  END IF;
+  PERFORM pg_advisory_xact_lock(713029, hashtext(NEW.credential_hash::text) & 511);
   IF EXISTS (
     SELECT 1 FROM product_accounts a JOIN products p ON p.id = a.product_id
     WHERE a.credential_hash = NEW.credential_hash AND a.id <> NEW.id
       AND (p.stock_mode <> 'INFINITE' OR a.status <> 'AVAILABLE' OR a.sold_at IS NOT NULL)
-      AND (mode = 'SUPPLIER_API' OR p.stock_mode = 'SUPPLIER_API')
   ) THEN
     RAISE EXCEPTION USING ERRCODE = '23505', MESSAGE = 'Duplicate private supplier credential';
   END IF;
@@ -59,17 +52,12 @@ BEGIN
     WITH modes AS MATERIALIZED (
       SELECT id, stock_mode FROM products WHERE id IN (SELECT DISTINCT product_id FROM inserted_accounts)
     )
-    SELECT hashtext(n.credential_hash::text) & 511 AS bucket,
-           bool_or(p.stock_mode = 'SUPPLIER_API') AS exclusive_lock
+    SELECT hashtext(n.credential_hash::text) & 511 AS bucket
     FROM inserted_accounts n JOIN modes p ON p.id = n.product_id
     WHERE p.stock_mode <> 'INFINITE' OR n.status <> 'AVAILABLE' OR n.sold_at IS NOT NULL
     GROUP BY 1 ORDER BY 1
   LOOP
-    IF entry.exclusive_lock THEN
-      PERFORM pg_advisory_xact_lock(713029, entry.bucket);
-    ELSE
-      PERFORM pg_advisory_xact_lock_shared(713029, entry.bucket);
-    END IF;
+    PERFORM pg_advisory_xact_lock(713029, entry.bucket);
   END LOOP;
   IF EXISTS (
     WITH matches AS MATERIALIZED (
@@ -83,7 +71,6 @@ BEGIN
     JOIN products p ON p.id = m.existing
     WHERE (np.stock_mode <> 'INFINITE' OR m.incoming_issued)
       AND (p.stock_mode <> 'INFINITE' OR m.existing_issued)
-      AND (np.stock_mode = 'SUPPLIER_API' OR p.stock_mode = 'SUPPLIER_API')
   ) THEN
     RAISE EXCEPTION USING ERRCODE = '23505', MESSAGE = 'Duplicate private supplier credential';
   END IF;

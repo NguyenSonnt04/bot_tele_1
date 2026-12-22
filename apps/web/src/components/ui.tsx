@@ -1,6 +1,8 @@
 import { ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Info, X } from 'lucide-react';
+import { Button } from './ui/button';
+import { Switch } from './ui/switch';
 
 export function TelegramLogo({
   className = 'h-9 w-9',
@@ -119,7 +121,7 @@ export function Modal({
                 </div>
               ))}
             <div className="min-w-0">
-              <h2 className="text-[16px] font-bold tracking-[-0.015em] text-[#1c2220] dark:text-white">
+              <h2 className="text-sm font-semibold text-[#1c2220] dark:text-white">
                 {title}
               </h2>
               {subtitle && (
@@ -129,14 +131,14 @@ export function Modal({
               )}
             </div>
           </div>
-          <button
+          <Button size="icon-sm" variant="ghost"
             type="button"
             onClick={onClose}
             aria-label="Đóng hộp thoại"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#64706c] transition hover:bg-black/[0.06] hover:text-[#1c2220] dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+            className="text-muted-foreground"
           >
             <X className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
 
         {/* Modal Body */}
@@ -222,7 +224,7 @@ export function Drawer({
         {/* Drawer Header */}
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-neutral-200 px-5 py-4 dark:border-white/[0.08]">
           <div className="min-w-0">
-            <h2 className="text-base font-bold text-[#1c2220] dark:text-white">
+            <h2 className="text-sm font-semibold text-[#1c2220] dark:text-white">
               {title}
             </h2>
             {subtitle && (
@@ -231,14 +233,14 @@ export function Drawer({
               </p>
             )}
           </div>
-          <button
+          <Button size="icon-sm" variant="ghost"
             type="button"
             onClick={onClose}
             aria-label="Đóng bảng hướng dẫn"
-            className="rounded-lg p-1.5 text-[#64706c] transition hover:bg-neutral-100 hover:text-[#1c2220] dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+            className="text-muted-foreground"
           >
             <X className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
 
         {/* Drawer Body */}
@@ -268,23 +270,7 @@ export function ToggleSwitch({
   label?: string;
 }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onChange}
-      className={`relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary-500/30 cursor-pointer disabled:opacity-50 ${
-        checked ? 'bg-primary-500' : 'bg-[#d5d4ce] dark:bg-slate-700'
-      }`}
-    >
-      <span
-        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform duration-200 ${
-          checked ? 'translate-x-[20px]' : 'translate-x-[3px]'
-        }`}
-      />
-    </button>
+    <Switch aria-label={label} checked={checked} disabled={disabled} onCheckedChange={onChange} />
   );
 }
 
@@ -304,6 +290,8 @@ export function SurfaceCard({
   );
 }
 
+export const pageTitle = 'text-xl font-semibold tracking-[-0.02em] text-[#1c2220] sm:text-2xl dark:text-white';
+
 export function PageHeader({
   title,
   subtitle,
@@ -316,11 +304,11 @@ export function PageHeader({
   return (
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div>
-        <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[#1c2220] dark:text-white">
+        <h1 className={pageTitle}>
           {title}
         </h1>
         {subtitle && (
-          <p className="mt-1 text-sm text-[#64706c] dark:text-slate-400">
+          <p className="mt-1 text-xs leading-relaxed text-[#64706c] dark:text-slate-400">
             {subtitle}
           </p>
         )}
@@ -536,9 +524,3 @@ export function Toast({
     document.body,
   );
 }
-
-export const INPUT_CLS =
-  'w-full rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-[#1c2220] placeholder:text-[#96a09c] transition focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-white/[0.04] dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-400 dark:focus:bg-[#17201d]';
-
-export const SELECT_CLS =
-  'h-8.5 rounded-lg border border-neutral-200 bg-white px-3 text-xs text-[#1c2220] transition focus:border-primary-500 focus:outline-none focus:ring-3 focus:ring-primary-500/12 dark:border-white/10 dark:bg-[#17201d] dark:text-slate-100';

@@ -1,3 +1,6 @@
+import { Input } from '../components/ui/input';
+import { botInput } from '../components/bot-control-styles';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Button } from '../components/ui/button';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -5,9 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
-  INPUT_CLS,
   PageHeader,
-  SELECT_CLS,
   SurfaceCard,
 } from '../components/ui';
 
@@ -77,55 +78,54 @@ export function AuditLogsPage() {
       />
 
       <SurfaceCard className="p-3.5 flex flex-wrap items-center gap-2.5">
-        <div className="inline-flex items-center gap-0.5 rounded-lg bg-neutral-200 p-0.5 dark:bg-white/[0.06]">
+        <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-neutral-200 p-0.5 dark:bg-white/[0.06]">
           {[
             { id: 'all' as const, label: me?.isSuperAdmin ? 'Toàn hệ thống' : 'Các bot tôi sở hữu' },
             { id: 'current' as const, label: 'Chỉ Bot đang xem' },
           ].map((opt) => (
-            <button
+            <Button size="toolbar" variant="ghost"
               key={opt.id}
               type="button"
               onClick={() => {
                 setScope(opt.id);
                 setPage(1);
               }}
-              className={`h-7 rounded-md px-3 text-xs font-semibold transition cursor-pointer ${
+              className={`px-3 font-semibold cursor-pointer ${
                 scope === opt.id
                   ? 'bg-white text-[#1c2220] shadow-2xs dark:bg-[#1d2724] dark:text-white'
                   : 'text-[#64706c] hover:text-[#1c2220] dark:text-slate-400'
               }`}
             >
               {opt.label}
-            </button>
+            </Button>
           ))}
         </div>
 
-        <select
-          value={actionFilter}
-          onChange={(e) => {
-            setActionFilter(e.target.value);
-            setPage(1);
-          }}
-          className={SELECT_CLS}
-        >
-          <option value="">Tất cả hành động</option>
-          {(data?.actions ?? []).map((act) => (
-            <option key={act} value={act}>
-              {act}
-            </option>
-          ))}
-        </select>
+        <Select value={actionFilter || 'all'} onValueChange={value => {
+          setActionFilter(value === 'all' ? '' : value);
+          setPage(1);
+        }}>
+          <SelectTrigger size="sm" aria-label="Hành động" className="sm:w-72"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Tất cả hành động</SelectItem>
+            {(data?.actions ?? []).map((act) => (
+              <SelectItem key={act} value={act}>
+                {act}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
         <div className="relative flex-1 min-w-[220px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9aa39f]" />
-          <input
+          <Input
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
               setPage(1);
             }}
             placeholder="Tìm theo người thao tác, hành động, đối tượng..."
-            className={`${INPUT_CLS} h-8.5 pl-8.5`}
+            className={`${botInput} pl-8.5`}
           />
         </div>
 

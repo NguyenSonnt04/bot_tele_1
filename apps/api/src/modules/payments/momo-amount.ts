@@ -121,23 +121,7 @@ export async function reserveMomoOffset(
   return 0;
 }
 
-export async function reserveMomoDeposit(
-  tx: Prisma.TransactionClient, channel: { id: bigint; bankBin: string; accountNumber: string },
-  botUserId: bigint, subtotal: bigint,
-) {
-  const offset = await reserveMomoOffset(tx, channel.bankBin, channel.accountNumber, subtotal, botUserId);
-  const existing = await tx.walletDeposit.findFirst({
-    where: { channelId: channel.id, botUserId, transactionId: null, expiresAt: { gt: new Date() },
-      amountVnd: { gt: subtotal, lte: subtotal + BigInt(maxOffset) } },
-  });
-  if (existing) return existing;
-  if (!offset) return;
-  return tx.walletDeposit.create({ data: {
-    channelId: channel.id, botUserId, amountVnd: subtotal + BigInt(offset),
-    expiresAt: new Date(Date.now() + 10 * 60_000),
-  } });
-}
-
+// Continue matching previously issued wallet QR codes until their original deadlines.
 export async function findMomoTarget(
   tx: Prisma.TransactionClient,
   channel: { id: bigint; botId: bigint; bankBin: string; accountNumber: string },

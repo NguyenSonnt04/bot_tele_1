@@ -9,6 +9,7 @@ import { CryptoService } from '../common/crypto/crypto.service';
 import { AuditService } from '../common/audit/audit.service';
 import { OrdersService } from '../modules/orders/orders.service';
 import { TicketsService } from '../modules/tickets/tickets.service';
+import { PartnerService } from '../modules/partners/partner.service';
 import { ProductsService } from '../modules/products/products.service';
 import { AccountsService } from '../modules/accounts/accounts.service';
 import { createShopBot } from '../modules/telegram/telegram.builder';
@@ -36,6 +37,7 @@ describe('Channel onboarding and referral rewards', () => {
   let botId: bigint, productId: bigint, adminId: bigint, inviterId: bigint;
   const orders = new OrdersService(prisma, crypto, audit, new ConfigService());
   const tickets = new TicketsService(prisma, crypto);
+  const partnerService = new PartnerService(prisma, crypto, audit);
   let bots: BotsService;
   let recipients: RecipientsController;
   let bot: Bot, worker: OutboxWorker, controller: CommunityController, seq = 0;
@@ -50,7 +52,7 @@ describe('Channel onboarding and referral rewards', () => {
     productId = (await prisma.product.create({ data: { botId, priceVnd: 1000, name: 'Muse test', warrantyHours: 24 } })).id;
     await prisma.bot.update({ where: { id: botId }, data: { enableReferrals: true, inviterProductId: productId, newcomerProductId: productId } });
     inviterId = (await prisma.botUser.create({ data: { botId, telegramUserId: 1234154 } })).id;
-    bot = createShopBot(botId, '123:fake', { prisma, crypto, ordersService: orders, ticketsService: tickets });
+    bot = createShopBot(botId, '123:fake', { prisma, crypto, ordersService: orders, ticketsService: tickets, partnerService });
     bot.botInfo = { id: 123, username: 'test_bot', first_name: 'Test', is_bot: true } as Bot['botInfo'];
     bot.api.config.use(async (_prev, method, payload) => {
       if (method === 'getChatMember') return { ok: true, result: { status: members.has(Number((payload as { user_id: number }).user_id)) ? 'member' : 'left' } as never };
@@ -68,7 +70,7 @@ describe('Channel onboarding and referral rewards', () => {
       if (method === 'sendMessage') return { ok: true, result: { message_id: 35, chat: { id: -10012345 } } as never };
       return { ok: true, result: true as never };
     });
-    const manager = new TelegramManagerService(prisma, crypto, orders, tickets);
+    const manager = new TelegramManagerService(prisma, crypto, orders, tickets, partnerService);
     bots = new BotsService(prisma, crypto, audit, manager);
     manager.getOrCreateBot = async () => bot;
     worker = new OutboxWorker(prisma, crypto, manager);
@@ -289,7 +291,6 @@ describe('Channel onboarding and referral rewards', () => {
           () => bots.update(botId, { name: 'Unauthorized' }, clerk.id),
           () => orders.getById(order.id, clerk.id),
           () => orders.confirmManualPayment(order.id, clerk.id),
-          () => orders.createAndReserve({ botId, botUserId: inviterId, productId, quantity: 1 }, clerk.id),
           () => tickets.getById(ticket.id, clerk.id),
           () => tickets.swapWarrantyAccount(ticket.id, account.id, 'Test', clerk.id),
         ]) await expect(operation()).rejects.toMatchObject({ status: 403 });

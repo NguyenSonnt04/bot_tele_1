@@ -102,26 +102,25 @@ function SortableCategoryRow({
       </td>
       <td className="px-4 py-3 text-right whitespace-nowrap">
         <div className="inline-flex items-center gap-1.5">
-          <Link
-            to={`/admin/products?bot_id=${botId}&category_id=${cat.id}`}
-            className="inline-flex h-7 items-center gap-1 rounded-md bg-primary-50 px-2.5 text-[11.5px] font-semibold text-primary-700 transition hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300"
-          >
-            <Package className="h-3 w-3" />
-            Sản phẩm ({cat._count?.products ?? 0})
-          </Link>
+          <Button asChild size="toolbar" variant="secondary" className="bg-primary-50 px-2.5 text-primary-700 hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300">
+            <Link to={`/admin/products?bot_id=${botId}&category_id=${cat.id}`}>
+              <Package />
+              Sản phẩm ({cat._count?.products ?? 0})
+            </Link>
+          </Button>
           <Button size="toolbar" variant="toolbarSecondary"
             onClick={() => onEdit(cat)}
           >
             <Pencil className="h-3 w-3" />
             Sửa
           </Button>
-          <button
+          <Button size="icon-sm" variant="ghost"
             onClick={() => onDelete(cat)}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#8b9490] transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400 cursor-pointer"
+            className="text-[#8b9490] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400 cursor-pointer"
             title="Xoá danh mục"
           >
             <Trash2 className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         </div>
       </td>
     </tr>

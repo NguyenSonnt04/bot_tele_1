@@ -8,6 +8,8 @@ import {
   Search,
   Settings2,
 } from 'lucide-react';
+import { botMenu, botOption, botSelect } from './bot-control-styles';
+import { cn } from '../lib/utils';
 import { TelegramLogo } from './ui';
 
 export interface BotSwitcherItem {
@@ -161,11 +163,7 @@ export function BotSwitcher({
         aria-expanded={open}
         aria-label={activeBot ? `Chọn bot, đang xem ${activeBot.name}, ${isOnline ? 'hoạt động' : 'đang tắt'}` : 'Chọn bot đang xem'}
         onClick={() => setOpen((prev) => !prev)}
-        className={`group flex h-10 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border px-0 sm:justify-start sm:pl-2 sm:pr-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
-          open
-            ? 'border-sky-300 bg-sky-50 dark:border-sky-700 dark:bg-sky-950/50'
-            : 'border-sky-100 bg-sky-50/50 hover:border-sky-200 hover:bg-sky-50 dark:border-white/10 dark:bg-[#151c19] dark:shadow-none dark:hover:border-white/20 dark:hover:bg-[#19221f]'
-        }`}
+        className={cn(botSelect, 'flex h-10 items-center justify-center gap-2.5 px-0 sm:justify-start sm:pl-2 sm:pr-3')}
       >
         {/* Bot Avatar + Live Dot */}
         <div className="relative shrink-0">
@@ -190,7 +188,7 @@ export function BotSwitcher({
 
         {/* Bot Name & Meta */}
         <div className="hidden min-w-0 flex-1 sm:block">
-          <div className="truncate text-[13px] font-semibold leading-tight text-[#1c2220] dark:text-white">
+          <div className="truncate text-xs leading-tight">
             {activeBot ? activeBot.name : 'Chưa có Bot'}
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight text-[#64706c] dark:text-slate-400">
@@ -215,13 +213,13 @@ export function BotSwitcher({
         {/* Switcher Indicator Icon */}
         <ChevronDown
           aria-hidden="true"
-          className={`hidden size-4 shrink-0 text-slate-500 motion-safe:transition-transform sm:block dark:text-slate-400 ${open ? 'rotate-180' : ''}`}
+          className="hidden size-4 shrink-0 text-muted-foreground opacity-50 sm:block"
         />
       </button>
 
       {/* Custom Dropdown Popover */}
       {open && (
-        <div className="animate-dropdown-in absolute -right-20 sm:right-0 top-full z-40 mt-2 w-64 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-[0_18px_44px_-12px_rgba(18,34,28,0.22),0_2px_8px_rgba(18,34,28,0.06)] dark:border-white/12 dark:bg-[#141b18] dark:shadow-[0_22px_50px_-12px_rgba(0,0,0,0.7)]">
+        <div className={cn(botMenu, 'animate-dropdown-in absolute -right-20 top-full z-40 mt-1 w-64 max-w-[calc(100vw-2rem)] overflow-hidden sm:right-0 sm:w-full')}>
           {/* Popover Header */}
           <div className="flex items-center justify-between border-b border-neutral-100 bg-neutral-50 px-3 py-2 dark:border-white/[0.07] dark:bg-[#17201d]">
             <span className="text-[11px] font-semibold text-[#525e5a] dark:text-slate-300">
@@ -253,7 +251,7 @@ export function BotSwitcher({
           <div
             role="listbox"
             aria-label="Danh sách Bot"
-            className="thin-scroll max-h-60 space-y-0.5 overflow-y-auto p-1.5"
+            className="thin-scroll max-h-60 overflow-y-auto p-1"
           >
             {bots.length === 0 ? (
               <div className="px-3 py-5 text-center text-xs text-[#7c8783] dark:text-slate-400">
@@ -278,16 +276,12 @@ export function BotSwitcher({
                     aria-selected={isSelected}
                     onMouseEnter={() => setHighlightedIndex(idx)}
                     onClick={() => handleSelect(bot.id)}
-                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-primary-500/10 text-primary-800 dark:bg-primary-500/18 dark:text-primary-200'
-                        : isHighlighted
-                          ? 'bg-neutral-100 text-[#1c2220] dark:bg-white/[0.06] dark:text-white'
-                          : 'text-[#1c2220] hover:bg-neutral-100 dark:text-slate-200 dark:hover:bg-white/[0.06]'
-                    }`}
+                    data-state={isSelected ? 'checked' : 'unchecked'}
+                    data-highlighted={isHighlighted ? '' : undefined}
+                    className={cn(botOption, 'flex w-full items-center gap-2 px-2 py-1.5 text-left')}
                   >
                     <div className="relative shrink-0">
-                      <TelegramLogo className="h-7 w-7" />
+                      <TelegramLogo className="size-5" />
                       <span
                         aria-hidden="true"
                         className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ${
@@ -303,7 +297,7 @@ export function BotSwitcher({
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[12.5px] font-semibold leading-tight">
+                      <div className="truncate leading-tight">
                         {bot.name}
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight text-[#64706c] dark:text-slate-400">
@@ -321,11 +315,7 @@ export function BotSwitcher({
                       </div>
                     </div>
 
-                    {isSelected && (
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary-500 text-white shadow-xs">
-                        <Check className="h-3 w-3 stroke-[2.5]" />
-                      </span>
-                    )}
+                    {isSelected && <Check aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
                   </button>
                 );
               })
@@ -340,7 +330,7 @@ export function BotSwitcher({
                 setOpen(false);
                 onNavigate?.();
               }}
-              className="flex items-center justify-between rounded-xl px-2.5 py-1.5 text-[12px] font-medium text-[#525e5a] transition hover:bg-black/[0.04] hover:text-primary-700 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-primary-300"
+              className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-[12px] font-medium text-[#525e5a] transition hover:bg-black/[0.04] hover:text-primary-700 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-primary-300"
             >
               <span className="flex items-center gap-2">
                 <Settings2 className="h-3.5 w-3.5 text-[#8b9490]" />

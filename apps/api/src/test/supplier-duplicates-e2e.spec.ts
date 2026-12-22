@@ -137,6 +137,17 @@ describe('Supplier credentials are exclusive even across products', () => {
     } })).rejects.toMatchObject({ code: 'P2002' });
   });
 
+  it('rejects a private login across local pools even with optional filtering off', async () => {
+    const other = await db.product.create({ data: { botId, name: 'Other pool', priceVnd: 5000 } });
+    const login = randomUUID();
+    const results = await Promise.allSettled([poolId, other.id].map(id =>
+      accounts.addSingle(id, { credential: login, checkDuplicate: false }, adminId)));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    const bulk = await accounts.addBulk(poolId, { rawText: login + '\n' + login, checkDuplicate: false }, adminId);
+    expect(bulk).toMatchObject({ added: 0, skippedDuplicates: 2 });
+    expect(await db.productAccount.count({ where: { credentialHash: crypto.hashCredential(login) } })).toBe(1);
+  });
+
   it('guards both directions of multiline local imports and edits with duplicate checks off', async () => {
     const login = randomUUID();
     const local = await accounts.addSingle(poolId, { credential: login + '\nlocal note', checkDuplicate: false }, adminId);

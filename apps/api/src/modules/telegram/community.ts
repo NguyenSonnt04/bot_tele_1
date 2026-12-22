@@ -41,7 +41,7 @@ export async function getShortInviteCode(prisma: PrismaService, user: { id: bigi
 export async function rememberStart(prisma: PrismaService, botId: bigint, ctx: Context, target: string, settings: Settings) {
   const from = ctx.from!;
   const telegramUserId = BigInt(from.id);
-  const destination = /^(product_[1-9]\d{0,17}|invite)$/.test(target) ? target : undefined;
+  const destination = /^(product_[1-9]\d{0,17}|invite|api)$/.test(target) ? target : undefined;
   return prisma.$transaction(async tx => {
     // Only the transaction that inserts this bot's customer can attribute a referral.
     const inserted = await tx.botUser.createMany({ skipDuplicates: true, data: {
