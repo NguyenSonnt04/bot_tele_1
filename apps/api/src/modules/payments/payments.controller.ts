@@ -122,6 +122,14 @@ class OrderAnswerDto {
   answer: string;
 }
 
+class ConfirmDepositDto {
+  @Matches(/^[1-9]\d{0,15}$/)
+  telegramUserId: string;
+
+  @IsString() @MinLength(4) @MaxLength(100)
+  reference: string;
+}
+
 class BinanceCredentialsDto {
   @ValidateIf((_, value) => value !== undefined)
   @Matches(/^[A-Za-z0-9_-]{16,256}$/)
@@ -194,6 +202,19 @@ class PaymentSettingsDto implements Partial<PaymentSettings> {
 @UseGuards(JwtAuthGuard)
 export class PaymentsController {
   constructor(private readonly payments: PaymentsService) {}
+
+  @Get('binance/deposits')
+  @Header('Cache-Control', 'no-store')
+  deposits(@Query('bot_id') botId: string, @CurrentAdmin() admin: { id: bigint }, @Query('before') before?: string) {
+    return this.payments.pendingBinanceDeposits(parseId(botId), admin.id, before ? parseId(before) : undefined);
+  }
+
+  @Post('binance/deposits/:id/confirm')
+  @HttpCode(200)
+  confirmDeposit(@Query('bot_id') botId: string, @Param('id') id: string, @Body() body: ConfirmDepositDto,
+    @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.confirmBinanceDeposit(parseId(botId), admin.id, parseId(id), body.telegramUserId, body.reference);
+  }
 
   @Post('binance/credentials')
   @Header('Cache-Control', 'no-store')

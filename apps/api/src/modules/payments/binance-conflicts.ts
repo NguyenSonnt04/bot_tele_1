@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { Order, Prisma } from '@prisma/client';
 import { binanceInvoice } from './binance-history';
+import type { BinanceCheckoutSnapshot } from './payment-settings';
 
 // A receipt proves that money arrived, but a personal transfer has no shop order ID.
 // Include other bots sharing the destination without disclosing their customers.
@@ -20,23 +21,32 @@ export async function checkAmbiguousBinanceReceiver(
     select: { id: true, createdAt: true, reservedUntil: true, productSnapshotJson: true },
     orderBy: { id: 'desc' },
   });
-  const other = candidates.find(candidate => {
+  const sameReceiver = (quote: BinanceCheckoutSnapshot) => {
+    if (quote.method !== invoice.method || quote.usdtAmount !== invoice.usdtAmount) return false;
+    if (invoice.method === 'UID') return quote.payId === invoice.payId;
+    if (invoice.method === 'TRX') return quote.walletAddress === invoice.walletAddress;
+    return quote.walletAddress.toLowerCase() === invoice.walletAddress.toLowerCase();
+  };
+  const other = candidates.some(candidate => {
     const candidateInvoice = binanceInvoice(candidate);
-    if (!candidateInvoice || candidateInvoice.method !== invoice.method || candidateInvoice.usdtAmount !== invoice.usdtAmount) return false;
+    if (!candidateInvoice || !sameReceiver(candidateInvoice)) return false;
     const expiresAtMs = Number((candidateInvoice as { expiresAtMs?: number }).expiresAtMs);
     const deadline = candidate.reservedUntil ?? (
       Number.isSafeInteger(expiresAtMs) && expiresAtMs > 0 ? new Date(expiresAtMs)
         : new Date(candidate.createdAt.getTime() + 60 * 60_000)
     );
-    if (occurredAt > deadline) return false;
-    if (invoice.method === 'UID') return candidateInvoice.payId === invoice.payId;
-    if (invoice.method === 'TRX') return candidateInvoice.walletAddress === invoice.walletAddress;
-    return candidateInvoice.walletAddress.toLowerCase() === invoice.walletAddress.toLowerCase();
+    return occurredAt <= deadline;
   });
-  if (other && !reviewedOrderCode) {
+  const deposits = other || reviewedOrderCode ? [] : await tx.walletDeposit.findMany({
+    where: { channelId: null, createdAt: { lte: occurredAt }, expiresAt: { gte: occurredAt },
+      binanceJson: { path: ['usdtAmount'], equals: invoice.usdtAmount } },
+    select: { binanceJson: true },
+  });
+  const walletMatch = deposits.some(row => sameReceiver(row.binanceJson as BinanceCheckoutSnapshot));
+  if ((other || walletMatch) && !reviewedOrderCode) {
     throw new ConflictException({
       code: 'BINANCE_AMBIGUOUS_RECEIPT',
-      message: 'Nhiều đơn cùng khớp khoản nhận này. Hãy đối chiếu người chuyển với khách và nhập lại mã đơn từ biên nhận hoặc yêu cầu hỗ trợ.',
+      message: 'Khoản nhận này khớp nhiều đơn hoặc yêu cầu nạp ví. Hãy đối chiếu người chuyển với khách và nhập lại mã đơn từ biên nhận hoặc yêu cầu hỗ trợ.',
     });
   }
 }

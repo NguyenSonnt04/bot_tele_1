@@ -35,13 +35,19 @@ ZaloPay chưa được bật. Cần xác minh sao kê thực tế trước khi q
 
 Phương thức không hợp lệ trả HTTP 400. Khi MoMo không khả dụng, đã hết mức hoặc phiên đã tạo QR khác, API trả HTTP 409. Kiểm tra đơn hiện tại trước khi thử lại. Khi chưa có đơn, khách có thể chọn ngân hàng ngay trong phiên đó. Không tự đổi phương thức.
 
+## Nạp tiền vào ví Telegram
+
+Khách mở **Nạp tiền** hoặc gửi `/deposit` trong chat riêng. Bot hiển thị số dư và các phương thức đang hoạt động.
+
+- **Thanh toán QR (VietQR)** yêu cầu khách nhập số tiền VND trong chat, ví dụ `75000` hoặc `75.000`. Bot tạo QR chứa đúng số tiền và nội dung `NAP <Telegram ID>`. Cơ chế đối soát phụ thuộc kênh ngân hàng đang dùng. ThueAPIBank hỗ trợ tự cộng ví theo nội dung.
+- **Binance / USDT** cho phép khách chọn Binance ID, BEP20 hoặc TRC20 rồi nhập số tiền VND. Xem [cách cấu hình và đối soát nạp USDT](06-danh-gia-binance-pay.md#nạp-ví-trên-telegram).
+
 ## MoMo qua ThueAPIBank ACB
 
 Đồng bộ schema và tạo lại Prisma Client khi cập nhật máy chủ. Đặt `THUEAPIBANK_CHANNEL_ID`, `THUEAPIBANK_ACB_API_TOKEN` và `THUEAPIBANK_MOMO_AMOUNTS=true` cho đúng tài khoản ACB. API phải chạy để đồng bộ lịch sử.
 
-- Bật MoMo chỉ thêm lựa chọn thanh toán riêng. Tắt tính năng sẽ ngừng cấp QR MoMo mới. QR đã phát hành vẫn được đối soát theo thông tin đã lưu khi kênh tiếp tục nhận giao dịch.
-- Khi nạp qua MoMo, vào **Nạp tiền**, chọn mức nạp và quét QR một lần trong 10 phút. Ví nhận đủ số tiền thực chuyển. Khi dùng ứng dụng ngân hàng giữ được nội dung, có thể chuyển với nội dung `NAP <Telegram ID>` do bot hiển thị.
-- Nếu MoMo làm mất nội dung, bot chỉ tự ghép khi nhận diện được mẫu giao dịch MoMo và đúng một yêu cầu còn hạn có số tiền định danh tương ứng. Đơn và ví cùng tài khoản ngân hàng dùng chung các mức cộng từ 1–99đ. Bot chọn mức nhỏ nhất còn trống, bỏ qua tổng tròn trăm.
+- MoMo chỉ dùng để thanh toán sản phẩm. Nạp ví hỗ trợ VietQR và Binance. QR MoMo đã phát hành cho ví vẫn được đối soát theo thời hạn ban đầu.
+- Nếu MoMo làm mất nội dung, bot chỉ tự ghép khi nhận diện được mẫu giao dịch MoMo và đúng một yêu cầu còn hạn có số tiền định danh tương ứng. Bot chọn mức cộng nhỏ nhất còn trống từ 1–99đ, bỏ qua tổng tròn trăm và các mức đã giữ cho QR cũ.
 - Chỉ thanh toán một lần và không quét lại QR đã thanh toán. Giao dịch ngân hàng mới phát sinh từ QR đã trả tiền có thể trùng số tiền của người khác sau khi cấp lại. Nếu MoMo bỏ nội dung, ngân hàng không cung cấp đủ thông tin để phân biệt hai trường hợp này.
 
 ### Khi có hơn 99 giao dịch cùng giá trong ngày
@@ -54,7 +60,7 @@ Từ 18/12/2026, bot có thể cấp lại số tiền đã dùng ngay trong ng�
 | Khoản đã ghi nhận chỉ có ngày, thiếu giờ hoặc không xác minh được thời gian | Chờ sang ngày kế tiếp theo giờ Việt Nam và đủ 10 phút sau khi ghi nhận. |
 | QR chưa trả, trả thiếu, đã hủy hoặc hết hạn mà chưa tất toán | Tiếp tục giữ mức cũ để tránh ghép nhầm khi khách chuyển muộn. |
 
-Mỗi khách được giữ tối đa 5 mức MoMo chưa trả trong dải 99đ đang xét. Đơn ngân hàng không tính vào giới hạn này. Bot tránh cấp tổng MoMo trùng số tiền của QR ngân hàng có thể gây nhầm lẫn, kể cả QR thanh toán bổ sung. Khi hết mức, hệ thống dừng tạo QR MoMo và để khách chọn chuyển khoản ngân hàng. Khi nạp ví, chọn mức khác hoặc chuyển với nội dung `NAP <Telegram ID>`.
+Mỗi khách được giữ tối đa 5 mức MoMo chưa trả trong dải 99đ đang xét. Đơn ngân hàng không tính vào giới hạn này. Bot tránh cấp tổng MoMo trùng số tiền của QR ngân hàng có thể gây nhầm lẫn, kể cả QR thanh toán bổ sung. Khi hết mức, hệ thống dừng tạo QR MoMo và để khách chọn chuyển khoản ngân hàng.
 
 ### Đối soát khi MoMo bỏ nội dung
 

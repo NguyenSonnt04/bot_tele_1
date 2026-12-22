@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { BinanceMethod, BinanceRoute, readRoutes } from './binance-routes';
+import { binanceLabels, BinanceMethod, BinanceRoute, readRoutes } from './binance-routes';
 
 export const domesticProviders = ['SEPAY', 'BANK', 'PAY2S', 'THUEAPIBANK'] as const;
 export type DomesticProvider = typeof domesticProviders[number];
@@ -22,6 +22,18 @@ export function thueApiBankAcbPolling() {
 }
 
 export type QrMethod = 'BANKING' | 'MOMO';
+
+export function validDepositAmount(amount: number) {
+  // VietQR has room for 13 digits.
+  return Number.isSafeInteger(amount) && amount >= 1_000 && amount <= 9_999_999_999_999;
+}
+
+export function parseDepositAmount(text: string) {
+  const value = text.trim();
+  if (!/^\d+$/.test(value) && !/^[1-9]\d{0,2}([., ])\d{3}(?:\1\d{3})*$/.test(value)) return;
+  const amount = Number(value.replace(/[., ]/g, ''));
+  return validDepositAmount(amount) ? amount : undefined;
+}
 
 export function momoAmountsEnabled(channel: { id: bigint; provider: string; bankBin: string }) {
   return channel.provider === 'THUEAPIBANK' && channel.bankBin === acbBankBin
@@ -93,6 +105,17 @@ export function formatUsdtAmount(totalVnd: bigint, usdtRateVnd: number): string 
   const rate = BigInt(usdtRateVnd);
   const cents = (totalVnd * 100n + rate - 1n) / rate;
   return `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
+}
+
+export function binanceQuote(route: BinanceRoute, totalVnd: bigint, rate: number, name: string, expiresAt: Date) {
+  return {
+    method: route.method, verify: true, expiresAtMs: expiresAt.getTime(),
+    usdtAmount: formatUsdtAmount(totalVnd, rate), usdtRateVnd: rate,
+    payId: route.method === 'UID' ? route.destination : '',
+    accountName: route.method === 'UID' ? name : '',
+    walletAddress: route.method === 'UID' ? '' : route.destination,
+    network: binanceLabels[route.method],
+  } satisfies BinanceCheckoutSnapshot;
 }
 
 export function invoiceDefault(value?: string) {

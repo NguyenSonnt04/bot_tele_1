@@ -5,10 +5,10 @@ import { orderListPage } from './order-list';
 import { quickMenu } from './quick-menu';
 import { Bot, Context, GrammyError, InlineKeyboard, InputFile, InputMediaBuilder } from 'grammy';
 import QRCode from 'qrcode';
-import { reserveMomoDeposit } from '../payments/momo-amount';
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { createBinanceDeposit, depositOptions, submitDepositReference } from '../payments/binance-deposits';
 import { BinanceMethod, binanceLabels } from '../payments/binance-routes';
 import { binanceCredentials, binanceInvoice } from '../payments/binance-history';
-import { acbBankBin } from '../payments/payment-settings';
 
 import { renderVietQrCard } from './vietqr-card';
 import { localBannerPath } from '../categories/category-banner';
@@ -27,10 +27,16 @@ import { CryptoService } from '../../common/crypto/crypto.service';
 import { OrdersService } from '../orders/orders.service';
 import { TicketsService } from '../tickets/tickets.service';
 import { linkShopCheckout, telegramCheckoutCode } from '../payments/shop-checkout';
-import { domesticChannelWhere, formatUsdtAmount, isBinanceReady, momoAmountsEnabled, paymentSettings, vietQrPaymentDetails } from '../payments/payment-settings';
+import { domesticChannelWhere, formatUsdtAmount, isBinanceReady, momoAmountsEnabled, parseDepositAmount, paymentSettings, vietQrPaymentDetails } from '../payments/payment-settings';
 import { withIcon } from './payment-message';
 
-const depositAmounts = [10000, 20000, 50000, 100000, 200000, 500000];
+async function vietQrPhoto(payload: string, bankCode: string) {
+  try {
+    return new InputFile(renderVietQrCard(payload, bankCode), 'vietqr.png');
+  } catch {
+    return new InputFile(await QRCode.toBuffer(payload, { width: 480, margin: 4 }), 'vietqr.png');
+  }
+}
 
 export interface TelegramBotDeps {
   prisma: PrismaService;
@@ -180,12 +186,19 @@ export function createShopBot(
 ): Bot {
   const bot = new Bot(token, { client: { timeoutSeconds: 90 } });
   const searchUntil = new Map<number, number>();
+  type DepositInput =
+    | { method: 'amount' }
+    | { method: 'qr'; channelId: bigint }
+    | { method: BinanceMethod; rate: number }
+    | { method: 'reference'; id: bigint };
+  const pendingDeposit = new Map<string, DepositInput>();
   function clearInput(ctx: Context) {
     if (!ctx.from) return;
     searchUntil.delete(ctx.from.id);
     const key = `${botId}:${ctx.from.id}`;
     pendingQtyProductByUser.delete(key);
     pendingTicketOrderByUser.delete(key);
+    pendingDeposit.delete(key);
   }
 
   const upsertUser = async (ctx: Context) => {
@@ -507,63 +520,79 @@ export function createShopBot(
   };
 
   const renderDeposit = async (ctx: Context) => {
-    const user = await upsertUser(ctx);
-    if (!user || !ctx.from) return;
-    if (user.adminBlocked) return ctx.reply('Tài khoản hiện không thể nạp tiền. Vui lòng liên hệ hỗ trợ.');
-    const [ui, channel, english] = await Promise.all([
-      getBotConfig(),
-      deps.prisma.paymentChannel.findFirst({
-        where: { botId, ...domesticChannelWhere(), isActive: true },
-        orderBy: { id: 'desc' },
-        select: { id: true, provider: true, bankBin: true, bankCode: true, accountNumber: true, accountHolder: true },
-      }),
+    if (ctx.chat?.type !== 'private' || !ctx.from || ctx.chat.id !== ctx.from.id) {
+      if (ctx.callbackQuery) await acknowledgeCallback(ctx, { text: 'Mở chat riêng với bot để nạp tiền.', show_alert: true });
+      return;
+    }
+    clearInput(ctx);
+    const [user, ui, english] = await Promise.all([
+      upsertUser(ctx), getBotConfig(),
       usesEnglish(ctx),
     ]);
-
+    const tr = (vi: string, en: string) => english ? en : vi;
+    if (!user || user.adminBlocked || !ui.showDepositBtn) {
+      const text = tr('Hiện không thể nạp tiền. Vui lòng liên hệ hỗ trợ.', 'Deposits unavailable. Please contact support.');
+      return ctx.callbackQuery ? acknowledgeCallback(ctx, { text, show_alert: true }) : ctx.reply(text);
+    }
     const balance = escapeHtml(formatBalance(user.pointsBalance, ui.currencyLabel));
-    const memo = `NAP ${ctx.from.id}`;
-
     const lines = [
-      english ? '💳 <b>Deposit Balance</b>' : '💳 <b>Nạp tiền vào tài khoản</b>',
-      '',
-      english ? `💲 Current balance: <b>${balance}</b>` : `💲 Số dư hiện tại: <b>${balance}</b>`,
+      tr('💳 <b>Nạp tiền vào tài khoản</b>', '💳 <b>Deposit to account</b>'),
+      tr('💰 Số dư hiện tại', '💰 Current balance') + ': <b>' + balance + '</b>', '',
+      tr('Tối thiểu: <b>1.000 VND</b>', 'Minimum: <b>1,000 VND</b>'),
+      tr('» Chọn mức nạp bên dưới hoặc nhập số tiền khác vào ô chat (VND).',
+        '» Choose an amount below or enter another amount in chat (VND).'),
     ];
-
-    if (channel) {
-      lines.push(
-        '',
-        english ? '🏦 <b>Bank Transfer:</b>' : '🏦 <b>Chuyển khoản ngân hàng:</b>',
-        `${english ? 'Bank' : 'Ngân hàng'}: <b>${escapeHtml(channel.bankCode)}</b>`,
-        `${english ? 'Account' : 'Số tài khoản'}: <code>${escapeHtml(channel.accountNumber)}</code>`,
-        `${english ? 'Holder' : 'Chủ tài khoản'}: ${escapeHtml(channel.accountHolder)}`,
-        `${english ? 'Memo' : 'Nội dung CK'}: <code>${escapeHtml(memo)}</code>`,
-      );
-    }
-
-    // Wallet deposits have no USDT invoice or reliable buyer reference.
-    if (!channel) {
-      lines.push('', escapeHtml(ui.supportContact));
-    } else {
-      lines.push(
-        '',
-        english
-          ? 'ℹ️ After transferring, please contact Support if your balance is not updated automatically.'
-          : 'ℹ️ Sau khi chuyển khoản, vui lòng liên hệ Hỗ trợ nếu số dư chưa tự động cập nhật.',
-      );
-    }
-
     const kb = new InlineKeyboard();
-    if (channel && momoAmountsEnabled(channel)) {
-      lines.push('', english
-        ? 'MoMo may remove the memo. Choose an amount below and pay the exact QR total. The extra 1–99đ is credited too.'
-        : 'MoMo có thể mất nội dung chuyển khoản. Chọn mức nạp bên dưới và chuyển đúng số tiền trên QR. Ví nhận cả 1–99đ định danh.');
-      depositAmounts.forEach((amount, index) => {
-        kb.text('MoMo ' + formatVnd(amount), 'deposit:momo:' + amount);
-        if (index % 2) kb.row();
-      });
+    pendingDeposit.set(`${botId}:${ctx.from.id}`, { method: 'amount' });
+    for (const [index, amount] of [10000, 50000, 100000, 500000].entries()) {
+      kb.text(formatVnd(amount, 'VND'), `deposit:amount:${amount}`);
+      if (index % 2) kb.row();
     }
-    kb.text(english ? '💁 Support' : ui.supportBtnLabel, 'menu:support')
-      .text(withIcon('🏠', ui.homeBtnLabel), 'menu:home');
+    kb.text(tr('❌ Huỷ', '❌ Cancel'), 'deposit:cancel');
+    await safeEditOrReply(ctx, lines.join('\n'), kb);
+  };
+
+  const renderDepositMethods = async (ctx: Context, amount: number) => {
+    if (!ctx.from || ctx.chat?.type !== 'private') return;
+    const [ui, botRow, channel, english] = await Promise.all([
+      getBotConfig(),
+      deps.prisma.bot.findUnique({ where: { id: botId }, select: { paymentSettingsJson: true } }),
+      deps.prisma.paymentChannel.findFirst({ where: { botId, ...domesticChannelWhere(), isActive: true }, orderBy: { id: 'desc' }, select: { id: true } }),
+      usesEnglish(ctx),
+    ]);
+    const settings = paymentSettings(botRow?.paymentSettingsJson ?? null, 10);
+    const routes = depositOptions(botId, botRow?.paymentSettingsJson ?? null, deps.crypto).routes;
+    const tr = (vi: string, en: string) => english ? en : vi;
+    const kb = new InlineKeyboard();
+    const lines = [tr('💸 <b>Chọn phương thức nạp tiền cho ' + formatVnd(amount, 'VND') + '</b>',
+      '💸 <b>Choose a payment method for ' + formatVnd(amount, 'VND') + '</b>')];
+    pendingDeposit.set(`${botId}:${ctx.from.id}`, { method: 'amount' });
+    if (settings.vietQrEnabled && channel) kb.text(tr('🏦 Chuyển khoản VND', '🏦 VND bank transfer'), `deposit:pay:qr:${amount}`).row();
+    if (routes.length) kb.text('🟡 Thanh toán USDT', `deposit:pay:binance:${amount}`).row();
+    kb.text(tr('❌ Huỷ', '❌ Cancel'), 'deposit:cancel');
+    await safeEditOrReply(ctx, lines.join('\n'), kb);
+  };
+
+  const renderUsdtMethods = async (ctx: Context, amount: number) => {
+    if (!ctx.from || ctx.chat?.type !== 'private') return;
+    const [botRow, english] = await Promise.all([
+      deps.prisma.bot.findUnique({ where: { id: botId }, select: { paymentSettingsJson: true } }), usesEnglish(ctx),
+    ]);
+    const settings = paymentSettings(botRow?.paymentSettingsJson ?? null, 10);
+    const routes = depositOptions(botId, botRow?.paymentSettingsJson ?? null, deps.crypto).routes;
+    const tr = (vi: string, en: string) => english ? en : vi;
+    const kb = new InlineKeyboard();
+    const lines = [tr('💳 <b>Nạp tiền USDT</b>', '💳 <b>USDT deposit</b>'),
+      tr('Nạp tiền vào số dư', 'Deposit to balance'),
+      tr('Giá trị VND', 'VND amount') + ': <b>' + formatVnd(amount, 'VND') + '</b>',
+      '🤞 ' + tr('Tỷ giá tạm tính', 'Estimated rate') + ': 1 USDT ≈ <b>' + formatVnd(settings.usdtRateVnd ?? 0, 'VND') + '</b>', '',
+      tr('Chọn 1 cách thanh toán bên dưới. Bot sẽ hướng dẫn cách thanh toán.', 'Choose one payment method below.')];
+    pendingDeposit.set(`${botId}:${ctx.from.id}`, { method: 'amount' });
+    for (const route of routes) {
+      const label = route.method === 'UID' ? '🟡 Binance (ID)' : route.method === 'BSC' ? '₮ Ví BEP20' : route.method === 'TRX' ? '₮ Ví TRC20' : '₮ Ví ERC20';
+      kb.text(label, `deposit:usdt:${route.method}:${amount}:${settings.usdtRateVnd ?? 0}`).row();
+    }
+    kb.text(tr('❌ Huỷ', '❌ Cancel'), 'deposit:cancel');
     await safeEditOrReply(ctx, lines.join('\n'), kb);
   };
 
@@ -1044,47 +1073,123 @@ export function createShopBot(
     await renderShopMenu(ctx, true);
   });
 
-  bot.callbackQuery('menu:deposit', async (ctx) => {
-    clearPendingQty(ctx);
-    if (ctx.chat?.type !== 'private') {
-      return acknowledgeCallback(ctx, { text: 'Mở chat riêng với bot để nạp tiền.', show_alert: true });
+  bot.callbackQuery('menu:deposit', ctx => renderDeposit(ctx));
+  bot.callbackQuery('deposit:cancel', ctx => renderMainMenu(ctx));
+  bot.callbackQuery(/^deposit:amount:(\d+)$/, async ctx => {
+    const amount = Number(ctx.match[1]);
+    if (!parseDepositAmount(String(amount))) return acknowledgeCallback(ctx);
+    await acknowledgeCallback(ctx);
+    return renderDepositMethods(ctx, amount);
+  });
+  bot.callbackQuery(/^deposit:pay:qr:(\d+)$/, async ctx => {
+    const amount = parseDepositAmount(ctx.match[1]);
+    if (!amount) return acknowledgeCallback(ctx);
+    const channel = await deps.prisma.paymentChannel.findFirst({
+      where: { botId, ...domesticChannelWhere(), isActive: true }, orderBy: { id: 'desc' }, select: { id: true },
+    });
+    if (!channel || !ctx.from) return acknowledgeCallback(ctx, { text: 'VietQR đang tạm dừng.', show_alert: true });
+    await acknowledgeCallback(ctx);
+    return sendBankDeposit(ctx, channel.id, amount, await usesEnglish(ctx));
+  });
+  bot.callbackQuery(/^deposit:pay:binance:(\d+)$/, async ctx => {
+    const amount = parseDepositAmount(ctx.match[1]);
+    if (!amount) return acknowledgeCallback(ctx);
+    await acknowledgeCallback(ctx);
+    return renderUsdtMethods(ctx, amount);
+  });
+  bot.callbackQuery(/^deposit:usdt:(UID|BSC|TRX|ETH):(\d+):(\d+)$/, async ctx => {
+    const amount = parseDepositAmount(ctx.match[2]);
+    const user = await upsertUser(ctx);
+    if (!amount || !user) return acknowledgeCallback(ctx);
+    await acknowledgeCallback(ctx);
+    return sendBinanceDeposit(ctx, user.id, ctx.match[1] as BinanceMethod, amount, Number(ctx.match[3]), await usesEnglish(ctx));
+  });
+  // Old keyboards are kept safe and simply return to the new amount screen.
+  bot.callbackQuery(/^deposit:(qr|momo|binance|UID|BSC|TRX)(?::\d+(?::\d+)?)?$/, ctx => renderDeposit(ctx));
+
+  async function sendBinanceDeposit(ctx: Context, userId: bigint, method: BinanceMethod, amount: number, rate: number, english: boolean) {
+    const tr = (vi: string, en: string) => english ? en : vi;
+    const kb = new InlineKeyboard();
+    let deposit;
+    try {
+      deposit = await createBinanceDeposit(deps.prisma, deps.crypto, botId, userId, method, amount, rate);
+    } catch (error) {
+      return ctx.reply(!english && error instanceof ConflictException ? error.message :
+        tr('Chưa xác minh được nơi nhận USDT. Vui lòng thử lại sau.', 'Could not verify the deposit details. Please try again later.'),
+      { reply_markup: kb.text(tr('⬅️ Chọn lại', '⬅️ Choose again'), 'menu:deposit') });
     }
-    await renderDeposit(ctx);
+    const { id, quote, expiresAt } = deposit;
+    const deadline = expiresAt.toLocaleString(english ? 'en-GB' : 'vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+    const uid = method === 'UID';
+    const lines = [
+      '🟡 <b>' + tr('Nạp ví', 'Wallet deposit') + ' #' + id + '</b> · ' + formatVnd(amount),
+      tr('Số tiền cần nhận', 'Amount to receive') + ': <code>' + quote.usdtAmount + '</code> USDT',
+      '1 USDT = ' + formatVnd(quote.usdtRateVnd),
+      tr('Chuyển trước', 'Send before') + ' ' + deadline + ' (GMT+7)', '',
+      ...(uid ? ['🆔 Binance ID: <code>' + quote.payId + '</code>', ...(quote.accountName ? [escapeHtml(quote.accountName)] : [])]
+        : ['<b>' + quote.network + '</b>', '<code>' + quote.walletAddress + '</code>',
+          tr('QR chỉ chứa địa chỉ ví. Kiểm tra mạng và số USDT thực nhận sau phí.',
+            'QR contains only the address. Check the network and the net amount after fees.')]),
+      '', tr('Sau khi chuyển, gửi mã giao dịch bên dưới để shop đối soát và cộng ví.',
+        'After payment, submit the transaction reference below for the shop to verify and credit your wallet.'),
+    ];
+    kb.text(uid ? tr('📝 Gửi mã giao dịch Binance', '📝 Submit Binance transaction ID') : tr('📝 Gửi TxID', '📝 Submit TxID'),
+      'deposit:ref:' + id).row().text(tr('⬅️ Nạp tiền', '⬅️ Deposit'), 'menu:deposit').text(tr('💁 Hỗ trợ', '💁 Support'), 'menu:support');
+    const options = { parse_mode: 'HTML' as const, reply_markup: kb };
+    const text = lines.join('\n');
+    if (uid) return ctx.reply(text, options);
+    const qr = await QRCode.toBuffer(quote.walletAddress, { width: 480, margin: 4 });
+    await ctx.replyWithPhoto(new InputFile(qr, 'usdt.png'), { caption: text, ...options });
+  }
+
+  bot.callbackQuery(/^deposit:ref:([1-9]\d{0,17})$/, async ctx => {
+    if (ctx.chat?.type !== 'private' || ctx.chat.id !== ctx.from.id) return acknowledgeCallback(ctx);
+    clearInput(ctx);
+    const id = BigInt(ctx.match[1]);
+    const english = await usesEnglish(ctx);
+    const row = await deps.prisma.walletDeposit.findFirst({
+      where: { id, user: { botId, telegramUserId: BigInt(ctx.from.id), adminBlocked: false }, channelId: null, transactionId: null },
+      select: { binanceJson: true },
+    });
+    if (!row?.binanceJson) return acknowledgeCallback(ctx, {
+      text: english ? 'Deposit unavailable or already credited.' : 'Yêu cầu không khả dụng hoặc đã được cộng ví.', show_alert: true,
+    });
+    await acknowledgeCallback(ctx);
+    pendingDeposit.set(`${botId}:${ctx.from.id}`, { method: 'reference', id });
+    const uid = (row.binanceJson as { method: string }).method === 'UID';
+    await ctx.reply(english ? `Deposit #${id} · Send the ${uid ? 'Binance transaction ID' : 'TxID'} only. Never share a password or private key.`
+      : `Nạp ví #${id} · Chỉ gửi ${uid ? 'mã giao dịch Binance' : 'TxID'}. Không gửi mật khẩu hoặc khóa ví.`,
+    { reply_markup: new InlineKeyboard().text(english ? 'Cancel' : 'Huỷ', 'menu:deposit') });
   });
 
-  bot.callbackQuery(/^deposit:momo:(\d+)$/, async ctx => {
-    const amount = Number(ctx.match[1]);
-    if (ctx.chat?.type !== 'private' || !depositAmounts.includes(amount)) return acknowledgeCallback(ctx);
-    await acknowledgeCallback(ctx);
-    const user = await upsertUser(ctx);
-    if (!user) return;
-    if (user.adminBlocked) return ctx.reply('Tài khoản hiện không thể nạp tiền. Vui lòng liên hệ hỗ trợ.');
-    const english = await usesEnglish(ctx);
-    const invoice = await deps.prisma.$transaction(async tx => {
-      const channel = await tx.paymentChannel.findFirst({
-        where: { botId, isActive: true, provider: 'THUEAPIBANK', bankBin: acbBankBin },
-        select: { id: true, provider: true, bankBin: true, accountNumber: true, bankCode: true },
-      });
-      if (!channel || !momoAmountsEnabled(channel)) return;
-      const deposit = await reserveMomoDeposit(tx, channel, user.id, BigInt(amount));
-      if (deposit?.expiresAt) return { channel, deposit, deadline: deposit.expiresAt };
+  async function sendBankDeposit(ctx: Context, channelId: bigint, amount: number, english: boolean) {
+    const tr = (vi: string, en: string) => english ? en : vi;
+    const channel = await deps.prisma.paymentChannel.findFirst({
+      where: { id: channelId, botId, isActive: true, ...domesticChannelWhere() },
+      select: { bankBin: true, accountNumber: true, bankCode: true, accountHolder: true,
+        bot: { select: { paymentSettingsJson: true } } },
     });
-    if (!invoice) return ctx.reply(english ? 'MoMo unavailable. Choose another amount or contact support.'
-      : 'Chưa tạo được QR MoMo. Vui lòng chọn mức khác hoặc liên hệ hỗ trợ.');
-    const { channel, deposit, deadline } = invoice;
-    const memo = 'NAP ' + ctx.from.id;
-    const payload = buildVietQrPayload({ ...channel, amountVnd: deposit.amountVnd, memo });
-    const png = await QRCode.toBuffer(payload, { width: 480, margin: 4 });
-    const time = deadline.toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
-    const total = formatVnd(deposit.amountVnd);
+    if (!channel || !paymentSettings(channel.bot.paymentSettingsJson, 10).vietQrEnabled) {
+      return ctx.reply(tr('VietQR đang tạm dừng. Vui lòng chọn lại phương thức nạp tiền.',
+        'VietQR is unavailable. Please choose another deposit method.'),
+      { reply_markup: new InlineKeyboard().text(tr('⬅️ Chọn lại', '⬅️ Choose again'), 'menu:deposit') });
+    }
+    const memo = 'NAP ' + ctx.from!.id;
+    const payload = buildVietQrPayload({ ...channel, amountVnd: amount, memo });
     const caption = [
-      english ? 'MoMo wallet top-up' : 'Nạp ví qua MoMo',
-      channel.bankCode + ' • ' + channel.accountNumber, memo,
-      english ? `Send exactly ${total} once before ${time} (GMT+7). Your wallet receives the full amount.`
-        : `Chuyển đúng ${total} một lần trước ${time} (giờ Việt Nam). Ví sẽ được cộng đủ ${total}.`,
+      '🏦 <b>VietQR · ' + escapeHtml(channel.bankCode) + '</b>',
+      tr('Số tài khoản', 'Account') + ': <code>' + escapeHtml(channel.accountNumber) + '</code>',
+      tr('Chủ tài khoản', 'Holder') + ': ' + escapeHtml(channel.accountHolder),
+      tr('Nội dung CK', 'Memo') + ': <code>' + memo + '</code>',
+      tr('Số tiền nạp', 'Deposit amount') + ': <b>' + formatVnd(amount) + '</b>', '',
+      tr('Dùng ứng dụng ngân hàng và giữ nguyên nội dung chuyển khoản. Liên hệ hỗ trợ nếu ví chưa được cộng tiền.',
+        'Use your banking app and keep the memo unchanged. Contact support if your balance is not updated.'),
     ].join('\n');
-    await ctx.replyWithPhoto(new InputFile(png, 'momo.png'), { caption });
-  });
+    const photo = await vietQrPhoto(payload, channel.bankCode);
+    return ctx.replyWithPhoto(photo, { caption, parse_mode: 'HTML', reply_markup: new InlineKeyboard()
+      .text(tr('⬅️ Đổi số tiền', '⬅️ Change amount'), 'deposit:qr')
+      .text(tr('💁 Hỗ trợ', '💁 Support'), 'menu:support') });
+  }
 
   bot.callbackQuery('menu:language', async (ctx) => {
     clearPendingQty(ctx);
@@ -1931,6 +2036,39 @@ export function createShopBot(
         case 'deposit': return renderDeposit(ctx);
         case 'warranty': return renderWarranty(ctx);
       }
+    }
+    const depositInput = pendingDeposit.get(mapKey);
+    if (depositInput && depositInput.method !== 'reference') {
+      if (user.adminBlocked || !ui.showDepositBtn || ctx.chat.id !== ctx.from.id) {
+        pendingDeposit.delete(mapKey);
+        return ctx.reply(await usesEnglish(ctx) ? 'Deposits unavailable.' : 'Hiện không thể nạp tiền. Vui lòng liên hệ hỗ trợ.');
+      }
+      const amount = parseDepositAmount(text);
+      if (!amount) {
+        return ctx.reply(await usesEnglish(ctx) ? 'Enter a positive whole amount in VND, e.g. 75000.'
+          : 'Vui lòng nhập số tiền hợp lệ bằng VND, ví dụ 75000 hoặc 75.000.');
+      }
+      pendingDeposit.delete(mapKey);
+      const english = await usesEnglish(ctx);
+      if (depositInput.method === 'amount') return renderDepositMethods(ctx, amount);
+      return 'channelId' in depositInput
+        ? sendBankDeposit(ctx, depositInput.channelId, amount, english)
+        : sendBinanceDeposit(ctx, user.id, depositInput.method, amount, depositInput.rate, english);
+    }
+    if (depositInput) {
+      const depositId = depositInput.id;
+      const english = await usesEnglish(ctx);
+      let saved;
+      try {
+        saved = await submitDepositReference(deps.prisma, botId, user.id, depositId, text);
+      } catch (error) {
+        if (!(error instanceof BadRequestException)) throw error;
+        return ctx.reply(english ? 'Invalid transaction reference. Please try again.' : error.message + ' Vui lòng nhập lại.');
+      }
+      pendingDeposit.delete(mapKey);
+      if (!saved) return ctx.reply(english ? 'Deposit unavailable or already credited.' : 'Yêu cầu không khả dụng hoặc đã được cộng ví.');
+      return ctx.reply(english ? `Reference received for deposit #${depositId}. The shop will verify it. Do not transfer again.`
+        : `Đã nhận mã giao dịch nạp ví #${depositId}. Shop sẽ đối soát và thông báo khi cộng ví. Không chuyển lại.`);
     }
     const expires = searchUntil.get(ctx.from.id);
     if (expires) {

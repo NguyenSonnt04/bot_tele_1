@@ -39,6 +39,24 @@ export function binanceInvoice(order: Pick<Order, 'productSnapshotJson'>) {
   return (order.productSnapshotJson as { checkout?: { binance?: BinanceCheckoutSnapshot } } | null)?.checkout?.binance;
 }
 
+// A Binance transfer can settle either a purchase or a wallet deposit, exactly once.
+export async function claimBinanceReceipt(
+  tx: Prisma.TransactionClient, botId: bigint, amountVnd: bigint, transferContent: string,
+  invoice: BinanceCheckoutSnapshot, reference: string, proof: { occurredAt: Date; depositId: string | null },
+) {
+  const [receipt] = await tx.paymentTransaction.createManyAndReturn({
+    skipDuplicates: true,
+    data: [{
+      botId, provider: 'BINANCE', providerTxId: invoice.method + ':' + reference, direction: 'IN',
+      amountVnd, transferContent, matchStatus: 'MATCHED', occurredAt: proof.occurredAt,
+      rawPayloadJson: { method: invoice.method, usdtAmount: invoice.usdtAmount, verified: true, depositId: proof.depositId },
+    }],
+    select: { id: true, providerTxId: true },
+  });
+  if (!receipt) throw new ConflictException('Mã giao dịch Binance đã được sử dụng.');
+  return receipt;
+}
+
 type InvoiceOrder = Pick<Order, 'createdAt' | 'reservedUntil' | 'botId' | 'productSnapshotJson'>;
 type Entry = {
   orderType?: string; transactionId?: string; transactionTime?: number; currency?: string;

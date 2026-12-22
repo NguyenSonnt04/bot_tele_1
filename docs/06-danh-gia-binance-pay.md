@@ -24,6 +24,16 @@
 
 [Binance ngừng hỗ trợ Pay ID từ 01/01/2025](https://www.binance.com/en/support/announcement/detail/30b04a8d8c7b4d51a974c6ba094f2f92). [Binance ID vẫn dùng được để nhận tiền](https://www.binance.com/en/support/faq/detail/c92c2a2daf5a457cb1adc08c4ad8315c). Không tự gán giá trị cũ của `binancePayId` thành UID khi chưa xác nhận. Theo [hướng dẫn nạp của Binance](https://www.binance.com/en/support/faq/detail/115003764971), mạng gửi và mạng nhận phải trùng nhau. BEP20 và ERC20 có thể cùng dùng địa chỉ dạng `0x…`, vì vậy không suy ra mạng từ địa chỉ.
 
+## Nạp ví trên Telegram
+
+Với cơ sở dữ liệu đã có bảng `wallet_deposits`, chạy `node scripts/with-env.mjs npx prisma db execute --schema apps/api/prisma/schema.prisma --file apps/api/prisma/add-binance-wallet-deposits.sql`, tạo lại Prisma Client bằng `npm run db:generate` rồi build và khởi động lại API. Cài mới dùng schema Prisma hiện tại.
+
+1. Trong chat riêng, khách mở **Nạp tiền → Binance / USDT**. Bot chỉ hiện các cách nhận đang bật trong ba lựa chọn Binance ID, BEP20, TRC20. ERC20 chỉ dành cho đơn hàng.
+2. Khách nhập số tiền muốn nạp bằng VND trong chat. Bot kiểm tra nơi nhận qua Binance API, chốt tỷ giá và hạn chuyển tiền rồi gửi số USDT cùng UID hoặc QR địa chỉ ví. Khách phải chọn đúng mạng và kiểm tra số USDT thực nhận sau phí.
+3. Khách bấm **Gửi mã giao dịch Binance** hoặc **Gửi TxID** trên tin nhắn nạp ví và gửi đúng mã. Có thể bấm lại để sửa mã trước khi shop xác nhận. Shop chưa cộng ví ở bước này.
+4. Chủ bot hoặc kế toán vào **Thanh toán quốc tế → Nạp ví USDT chờ đối soát**. Chọn **Đối soát**, xác minh người chuyển với khách, nhập lại ID Telegram rồi bấm **Kiểm tra Binance và cộng ví**. TxID công khai không chứng minh ai đã chuyển tiền.
+5. Hệ thống kiểm tra giao dịch theo thông tin đã chốt. Thời điểm chuyển phải nằm trong hạn, shop có thể đối soát sau đó. Khi khớp, hệ thống ghi nhận thanh toán, cộng số dư VND và gửi thông báo cho khách. Mã đã dùng cho đơn hàng hoặc yêu cầu nạp khác không thể dùng lại.
+
 ## Đối soát một đơn
 
 1. Khách chọn **Binance / USDT** rồi chọn một cách chuyển. Bot chỉ giữ hàng sau khi khách chọn phương thức cụ thể. Số USDT được làm tròn lên đến 0,01 USDT. Ví dụ 27.501 VND với tỷ giá 25.000 thành 1,11 USDT. Đơn lưu nơi nhận, tỷ giá, số tiền, cách xác minh và thời hạn. Đổi cấu hình không thay đổi đơn đã tạo.

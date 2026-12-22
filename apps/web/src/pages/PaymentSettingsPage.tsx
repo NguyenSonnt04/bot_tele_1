@@ -5,6 +5,7 @@ import { ArrowRight, CircleCheck, Info, KeyRound, ReceiptText, Save, ShieldCheck
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { QrTemplatePicker, type Template } from './QrTemplatePicker';
+import { BinanceDepositReview } from './BinanceDepositReview';
 import { Switch } from '../components/ui/switch';
 import { PageHeader, SurfaceCard } from '../components/ui';
 import { apiFetch } from '../lib/api';
@@ -244,6 +245,7 @@ function InternationalSettings({ botId, data, draft, change, pending, submit }: 
         </fieldset>
       </form>
       <BinanceConnection botId={botId} data={data} />
+      <BinanceDepositReview botId={botId} />
     </div>
     <fieldset disabled={pending} className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2">

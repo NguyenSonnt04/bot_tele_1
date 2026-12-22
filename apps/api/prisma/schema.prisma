@@ -581,13 +581,15 @@ model PaymentTransaction {
 model WalletDeposit {
   id            BigInt   @id @default(autoincrement())
   botUserId     BigInt   @map("bot_user_id")
-  channelId     BigInt   @map("channel_id")
+  channelId     BigInt?  @map("channel_id")
+  binanceJson   Json?    @map("binance_json")
+  reference     String?
   amountVnd     BigInt   @map("amount_vnd")
   createdAt     DateTime @default(now()) @map("created_at")
   expiresAt     DateTime? @map("expires_at")
   transactionId BigInt?  @unique @map("transaction_id")
   user          BotUser @relation(fields: [botUserId], references: [id], onDelete: Cascade)
-  channel       PaymentChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  channel       PaymentChannel? @relation(fields: [channelId], references: [id], onDelete: Cascade)
   transaction   PaymentTransaction? @relation(fields: [transactionId], references: [id], onDelete: Cascade)
 
   @@index([channelId, amountVnd, createdAt])

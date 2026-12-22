@@ -20,8 +20,8 @@ import {
 } from './bank-reconciliation';
 import { findMomoTarget } from './momo-amount';
 import { validateRoutes } from './binance-routes';
-import { binanceCredentials, checkBinancePermissions, BinanceCredentials } from './binance-history';
-import { acbBankBin, domesticChannelWhere, domesticProviders, DomesticProvider, invoiceDefault, paymentSettings, PaymentSettings, thueApiBankAcbPolling, thueApiBankEnvSecret } from './payment-settings';
+import { binanceCredentials, binanceReference, checkBinancePermissions, BinanceCredentials, claimBinanceReceipt, verifyBinanceReference } from './binance-history';
+import { acbBankBin, BinanceCheckoutSnapshot, domesticChannelWhere, domesticProviders, DomesticProvider, invoiceDefault, paymentSettings, PaymentSettings, thueApiBankAcbPolling, thueApiBankEnvSecret } from './payment-settings';
 
 const channelSelect = {
   provider: true,
@@ -159,6 +159,49 @@ export class PaymentsService {
       binanceApiReady: Boolean(binanceCredentials(botId, bot.paymentSettingsJson, this.crypto)),
       binanceCanConfigure: await hasBotAccess(this.prisma, actorId, botId, ['OWNER']),
     };
+  }
+
+  async pendingBinanceDeposits(botId: bigint, actorId: bigint, before?: bigint) {
+    await assertBotAccess(this.prisma, actorId, botId, accountingRoles);
+    const rows = await this.prisma.walletDeposit.findMany({
+      where: { user: { botId }, channelId: null, reference: { not: null }, transactionId: null,
+        ...(before ? { id: { lt: before } } : {}) },
+      select: { id: true, amountVnd: true, createdAt: true, expiresAt: true, reference: true, binanceJson: true,
+        user: { select: { telegramUserId: true, username: true } } },
+      orderBy: { id: 'desc' }, take: 11,
+    });
+    return { items: rows.slice(0, 10), hasMore: rows.length > 10 };
+  }
+
+  async confirmBinanceDeposit(botId: bigint, actorId: bigint, id: bigint, telegramUserId: string, input: string) {
+    await assertBotAccess(this.prisma, actorId, botId, accountingRoles);
+    const where = { id, channelId: null, transactionId: null, user: { botId, telegramUserId: BigInt(telegramUserId) } };
+    const row = await this.prisma.walletDeposit.findFirst({ where });
+    const invoice = row?.binanceJson as BinanceCheckoutSnapshot | undefined;
+    if (!row?.expiresAt || !invoice?.method || !row.reference || row.reference !== input) {
+      throw new ConflictException('Kiểm tra lại ID Telegram, mã giao dịch và trạng thái nạp ví.');
+    }
+    const reference = binanceReference(invoice.method, input);
+    const bot = await this.prisma.bot.findUniqueOrThrow({ where: { id: botId }, select: { paymentSettingsJson: true } });
+    const proof = await verifyBinanceReference({
+      botId, createdAt: row.createdAt, reservedUntil: row.expiresAt, productSnapshotJson: { checkout: { binance: invoice } },
+    }, reference, binanceCredentials(botId, bot.paymentSettingsJson, this.crypto));
+    return this.prisma.$transaction(async tx => {
+      await assertBotAccess(tx, actorId, botId, accountingRoles);
+      const receipt = await claimBinanceReceipt(tx, botId, row.amountVnd, 'NAP #' + id, invoice, reference, proof);
+      const claimed = await tx.walletDeposit.updateMany({
+        where: { ...where, botUserId: row.botUserId, amountVnd: row.amountVnd, createdAt: row.createdAt,
+          expiresAt: row.expiresAt, binanceJson: { equals: invoice }, reference },
+        data: { transactionId: receipt.id },
+      });
+      if (!claimed.count) throw new ConflictException('Yêu cầu đã thay đổi hoặc đã được cộng ví. Vui lòng tải lại.');
+      await this.creditWallet(tx, botId, row.botUserId, row.amountVnd);
+      await tx.auditLog.create({ data: {
+        actorId, botId, action: 'BINANCE_DEPOSIT_CONFIRM', targetType: 'wallet_deposits', targetId: String(id),
+        metadataRedacted: { providerTxId: receipt.providerTxId, telegramUserId, amountVnd: String(row.amountVnd) },
+      } });
+      return { id, amountVnd: row.amountVnd };
+    });
   }
 
   async configureBinance(botId: bigint, actorId: bigint, input: Partial<BinanceCredentials>) {
@@ -1091,4 +1134,17 @@ export class PaymentsService {
       },
     });
   }
+  private async creditWallet(tx: Prisma.TransactionClient, botId: bigint, botUserId: bigint, amountVnd: bigint) {
+    const updated = await tx.botUser.update({
+      where: { id: botUserId, botId }, data: { pointsBalance: { increment: amountVnd } },
+      select: { pointsBalance: true, menuLanguage: true },
+    });
+    const amount = formatVnd(amountVnd);
+    const balance = formatVnd(updated.pointsBalance);
+    await this.notifyBuyer(tx, { botId, botUserId }, updated.menuLanguage === 'en'
+      ? `Deposit received: ${amount}. Balance: ${balance}.`
+      : `Đã nạp ${amount} vào ví. Số dư hiện tại là ${balance}.`);
+  }
+
+
 }
