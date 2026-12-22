@@ -44,28 +44,41 @@ export function useRestockOptions(productId: string, mode: 'manual' | 'import') 
   });
   const notifyRestock = current.bot ?? (mode === 'manual');
   const notifyChannel = Boolean(data?.channelChat && (current.channel ?? (mode === 'import' && data.postRestocks)));
+  const importing = mode === 'import';
   const controls = data ? (
-    <div className="grid gap-3 text-sm">
+    <div className={importing
+      ? 'grid divide-y divide-border text-sm [&>label]:py-3 md:grid-cols-2 md:divide-x md:divide-y-0 md:[&>label:first-child]:pr-5 md:[&>label:last-child]:pl-5'
+      : 'grid gap-3 text-sm'}>
       <label className="flex cursor-pointer items-center justify-between gap-4">
-        <span>
-          <span className="block font-medium">Nhắn riêng qua bot</span>
-          <span className="text-xs text-muted-foreground">Tất cả {data.customerCount.toLocaleString('vi-VN')} khách có thể nhận tin</span>
+        <span className="min-w-0">
+          <span className={importing ? 'block font-semibold' : 'block text-xs font-semibold'}>
+            {importing ? 'Báo hàng về cho khách qua bot' : 'Nhắn riêng qua bot'}
+          </span>
+          <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+            {importing
+              ? `Nhắn riêng cho ${data.customerCount.toLocaleString('vi-VN')} khách sau khi nhập kho.`
+              : `Tất cả ${data.customerCount.toLocaleString('vi-VN')} khách có thể nhận tin`}
+          </span>
         </span>
         <Switch checked={notifyRestock} onCheckedChange={bot => setSelection({ ...current, bot })} />
       </label>
-      <label className="flex items-center justify-between gap-4">
-        <span>
-          <span className="block font-medium">Đăng lên kênh Telegram</span>
-          <span className="break-all text-xs text-muted-foreground">{data.channelChat || 'Chưa kết nối kênh. Hãy thiết lập ở mục Kênh thông báo.'}</span>
+      <label className="flex items-center justify-between gap-4 has-enabled:cursor-pointer">
+        <span className="min-w-0">
+          <span className={importing ? 'block font-semibold' : 'block text-xs font-semibold'}>Đăng lên kênh Telegram</span>
+          <span className="mt-1 block wrap-anywhere text-xs leading-relaxed text-muted-foreground">
+            {importing
+              ? data.channelChat ? `Đăng tin hàng về lên ${data.channelChat}.` : 'Kết nối kênh trong mục Kênh thông báo.'
+              : data.channelChat || 'Chưa kết nối kênh. Hãy thiết lập ở mục Kênh thông báo.'}
+          </span>
         </span>
         <Switch checked={notifyChannel} disabled={!data.channelChat} onCheckedChange={channel => setSelection({ ...current, channel })} />
       </label>
     </div>
   ) : (
-    <div className="text-xs text-muted-foreground" role="status">
+    <div className={`text-xs text-muted-foreground ${importing ? 'py-4' : ''}`} role="status">
       {isError ? <>
         Không tải được tùy chọn báo hàng về. {mode === 'import' && 'Bạn vẫn có thể nhập kho mà không gửi cho khách hoặc kênh.'}
-        {' '}<Button type="button" size="xs" variant="outline" onClick={() => refetch()}>Thử lại</Button>
+        {' '}<Button type="button" size="toolbar" variant="toolbarSecondary" onClick={() => refetch()}>Thử lại</Button>
       </> : 'Đang tải tùy chọn báo hàng về…'}
     </div>
   );

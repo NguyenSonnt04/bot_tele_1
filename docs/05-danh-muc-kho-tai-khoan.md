@@ -85,7 +85,16 @@ $$\text{Tổng cộng} = \text{Còn lại} + \text{Đang giữ} + \text{Đã bá
   - Ở ô **Thêm 1 tài khoản**: toàn bộ nội dung sau khi cắt khoảng trắng thừa hai đầu (`trim`) được lưu thành **1 đơn vị tài khoản** (cho phép cả tài khoản nhiều dòng như cookie/token hoặc `user:pass`).
   - Ở ô **Thêm tài khoản hàng loạt**: tách theo ký tự xuống dòng (`\r?\n`), tự động loại bỏ các dòng rỗng hoặc chỉ chứa khoảng trắng; mỗi dòng hợp lệ là **1 đơn vị tài khoản** (ví dụ `mail@domain.com:matkhau123` hoặc `user|pass|secret2fa`).
 - **Tùy chọn 1 — «Kiểm tra tài khoản trùng trước khi thêm»**:
-  - Khi bật: Hệ thống loại bỏ trước các dòng trùng lặp ngay bên trong chính lô vừa dán, sau đó đối chiếu mã băm `credential_hash` với các tài khoản đã tồn tại trong kho sản phẩm (kể cả tài khoản `Đã bán` hoặc `Đang giữ` để tránh nạp nhầm lại tài khoản cũ đã bán cho khách trước!).
+  - Trong **Cấu hình nhập kho**, các lựa chọn dùng chung cho nhập lẻ và hàng loạt trong lần mở trang hiện tại. Mặc định hệ thống bỏ khoảng trắng hai đầu, so sánh toàn bộ nội dung có phân biệt chữ hoa, chữ thường và đối chiếu mọi trạng thái của cùng sản phẩm.
+  - Ngoài **Toàn bộ nội dung tài khoản**, có bốn cách chọn phần cần so sánh. Nội dung giao cho khách vẫn được giữ nguyên sau khi cắt khoảng trắng hai đầu.
+    - **Email trong tài khoản** lấy địa chỉ email đầu tiên tìm thấy.
+    - **Một trường theo dấu phân cách** đếm từ 1, kể cả trường rỗng. Ví dụ, với `abc|123|xyz`, chọn dấu `|` và trường 2 để so sánh `123`. Nhập `\t` nếu phân cách bằng tab.
+    - **Key trong JSON** nhận key trực tiếp hoặc đường dẫn như `user.email`. Key trùng nguyên tên được ưu tiên hơn đường dẫn lồng nhau. Giá trị có thể là chuỗi khác rỗng, số hoặc boolean.
+    - **Biểu thức chính quy (nâng cao)** dùng RE2, không kèm dấu `/` ở hai đầu. Ví dụ, `id=([0-9]+)` lấy `123` từ `id=123`. Hệ thống lấy nhóm bắt thứ nhất hoặc toàn bộ phần khớp đầu tiên nếu mẫu không có nhóm bắt.
+  - Nếu không lấy được giá trị cần so sánh từ một tài khoản mới, hệ thống dừng lần nhập và báo số dòng khi nhập hàng loạt. Những tài khoản cũ khác định dạng, không lấy được giá trị, được bỏ qua khi đối chiếu theo tiêu chí đó.
+  - **Kho chưa bán và lịch sử đã bán** xét mọi trạng thái của sản phẩm. **Chỉ kho chưa bán** gồm tài khoản còn lại và đang giữ. **Chỉ lịch sử đã bán** gồm tài khoản đã bán, đã đổi bảo hành và tài khoản lỗi từng bán. Cần quyền xem tài khoản đã bán khi chỉ xét lịch sử hoặc khi xét cả hai kho bằng tiêu chí khác mặc định hay bỏ phân biệt hoa thường.
+  - Hệ thống cũng kiểm tra các dòng trong cùng lô. Mặc định, hệ thống giữ dòng hợp lệ đầu tiên và bỏ qua dòng trùng. Chọn **Không thêm gì nếu có ít nhất một dòng trùng** để hủy toàn bộ lần nhập nếu có dòng trùng. Lô bị hủy không tạo thông báo hàng về.
+  - Kho bán riêng luôn chặn tài khoản có dòng đầu trùng với hàng bán riêng khác, kể cả khi tắt tùy chọn hoặc thu hẹp phạm vi đối chiếu.
   - Kết quả trả về thông báo rõ: *«Đã thêm thành công X tài khoản, bỏ qua Y dòng trùng và Z dòng rỗng»*.
 - **Nhắn riêng qua bot** áp dụng cho cả nhập một tài khoản và nhập hàng loạt. Bật tùy chọn này để gửi tới mọi khách của bot, gồm cả người chưa đăng ký chờ. Hệ thống bỏ qua khách đã chặn bot hoặc bị quản trị viên chặn.
 - **Đăng lên kênh Telegram** lấy mặc định từ **Kênh thông báo → Tự đăng khi nhập hàng**. Có thể bật hoặc tắt riêng khi nhập kho. Mỗi lô chỉ tạo một bài đăng, dù có bao nhiêu khách nhận tin riêng.

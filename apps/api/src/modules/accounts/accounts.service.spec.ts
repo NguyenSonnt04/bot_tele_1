@@ -65,4 +65,13 @@ describe('inventory privacy and integrity', () => {
       expect(tx.$queryRaw.mock.invocationCallOrder[i]).toBeLessThan(tx.productAccount.findFirst.mock.invocationCallOrder[i]);
     }
   });
+
+  it('prevents staff without history access from probing sold logins through expanded comparisons', async () => {
+    const { tx, service } = fixture('SOLD', 'INVENTORY');
+    await expect(service.addSingle(3n, { credential: 'fixture', duplicateCriterion: 'LOGIN' }, 1n))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(service.addBulk(3n, { rawText: 'fixture', duplicateCaseSensitive: false }, 1n))
+      .rejects.toMatchObject({ status: 403 });
+    expect(tx.productAccount.findMany).not.toHaveBeenCalled();
+  });
 });

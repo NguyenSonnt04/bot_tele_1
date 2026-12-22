@@ -2,6 +2,45 @@ export type AdminRole = 'OWNER' | 'INVENTORY' | 'SUPPORT' | 'ACCOUNTANT';
 
 export type StockMode = 'ACCOUNT_POOL' | 'INFINITE' | 'SUPPLIER_API';
 
+// LOGIN and BATCH are kept for clients using the original import API.
+export const duplicateCriteria = ['FULL', 'EMAIL', 'FIELD', 'JSON', 'REGEX', 'LOGIN'] as const;
+export const duplicateScopes = ['ALL', 'UNSOLD', 'SOLD', 'BATCH'] as const;
+export const duplicateActions = ['SKIP', 'ABORT'] as const;
+
+export interface DuplicateOptions {
+  duplicateCriterion: (typeof duplicateCriteria)[number];
+  duplicateScope: (typeof duplicateScopes)[number];
+  duplicateCaseSensitive: boolean;
+  duplicateAction: (typeof duplicateActions)[number];
+  duplicateDelimiter?: string;
+  duplicateFieldIndex?: number;
+  duplicateJsonKey?: string;
+  duplicatePattern?: string;
+}
+
+export const defaultDuplicateOptions: DuplicateOptions = {
+  duplicateCriterion: 'FULL',
+  duplicateScope: 'ALL',
+  duplicateCaseSensitive: true,
+  duplicateAction: 'SKIP',
+};
+
+export function duplicateConfigError(options: DuplicateOptions): string | undefined {
+  switch (options.duplicateCriterion) {
+    case 'FIELD':
+      if (!options.duplicateDelimiter || options.duplicateDelimiter.length > 32) return 'Nhập dấu phân cách từ 1 đến 32 ký tự.';
+      if (!Number.isInteger(options.duplicateFieldIndex) || !options.duplicateFieldIndex ||
+        options.duplicateFieldIndex < 1 || options.duplicateFieldIndex > 1000) return 'Số thứ tự trường phải là số nguyên từ 1 đến 1000.';
+      break;
+    case 'JSON':
+      if (!options.duplicateJsonKey?.trim() || options.duplicateJsonKey.length > 128) return 'Nhập key JSON từ 1 đến 128 ký tự.';
+      break;
+    case 'REGEX':
+      if (!options.duplicatePattern?.trim() || options.duplicatePattern.length > 256) return 'Nhập biểu thức chính quy từ 1 đến 256 ký tự.';
+      break;
+  }
+}
+
 export type AccountStatus =
   | 'AVAILABLE'
   | 'RESERVED'

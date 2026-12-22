@@ -11,7 +11,9 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { IsBoolean, IsOptional, IsString, MinLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsBoolean, IsIn, IsInt, IsString, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { duplicateActions, duplicateCriteria, duplicateScopes, type DuplicateOptions } from '@bot/shared';
 import { AccountStatus } from '@prisma/client';
 import { Request } from 'express';
 import { AccountsService } from './accounts.service';
@@ -19,24 +21,65 @@ import { RestockOptionsDto } from '../products/restock-options.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 
-class AddSingleAccountDto extends RestockOptionsDto {
+export class AccountImportDto extends RestockOptionsDto implements Partial<DuplicateOptions> {
+  @Type(() => Object)
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  checkDuplicate?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(duplicateCriteria)
+  duplicateCriterion?: DuplicateOptions['duplicateCriterion'];
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(duplicateScopes)
+  duplicateScope?: DuplicateOptions['duplicateScope'];
+
+  @Type(() => Object)
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  duplicateCaseSensitive?: boolean;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(duplicateActions)
+  duplicateAction?: DuplicateOptions['duplicateAction'];
+
+  @Type(() => Object)
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString()
+  @MaxLength(32)
+  duplicateDelimiter?: string;
+
+  @Type(() => Object)
+  @ValidateIf((_, value) => value !== undefined)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  duplicateFieldIndex?: number;
+
+  @Type(() => Object)
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString()
+  @MaxLength(128)
+  duplicateJsonKey?: string;
+
+  @Type(() => Object)
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString()
+  @MaxLength(256)
+  duplicatePattern?: string;
+}
+
+class AddSingleAccountDto extends AccountImportDto {
   @IsString()
   @MinLength(1)
   credential: string;
-
-  @IsOptional()
-  @IsBoolean()
-  checkDuplicate?: boolean;
 }
 
-class BulkImportAccountsDto extends RestockOptionsDto {
+class BulkImportAccountsDto extends AccountImportDto {
   @IsString()
   @MinLength(1)
   rawText: string;
-
-  @IsOptional()
-  @IsBoolean()
-  checkDuplicate?: boolean;
 }
 
 class UpdateAccountDto {

@@ -118,6 +118,108 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
     await prisma.$disconnect();
   }, 30_000);
 
+  it('applies import criteria to history, current stock and the batch without changing the delivered value', async () => {
+    const product = await prisma.product.create({ data: { botId: testBotId, name: 'Import rules', priceVnd: 10000 } });
+    const id = product.id;
+    const login = { duplicateCriterion: 'LOGIN', duplicateCaseSensitive: false } as const;
+    const first = await accountsService.addSingle(id, { credential: 'Example@demo.test:old' }, adminId);
+    await prisma.productAccount.update({
+      where: { id: first.account.id }, data: { status: 'SOLD', soldAt: new Date() },
+    });
+    const credential = 'example@demo.test|New';
+    await expect(accountsService.addSingle(id, { ...login, credential }, adminId)).rejects.toThrow('trùng');
+    const shared = await accountsService.addBulk(id, {
+      ...login, duplicateScope: 'UNSOLD', rawText: '  ' + credential + '  \nEXAMPLE@demo.test;other\n\n',
+    }, adminId);
+    expect(shared).toMatchObject({ added: 1, skippedDuplicates: 1, skippedEmpty: 2 });
+    const stored = await prisma.productAccount.findFirstOrThrow({ where: { productId: id, status: 'AVAILABLE' } });
+    expect(crypto.decrypt(stored.credentialEncrypted)).toBe(credential);
+    expect(stored.credentialHash).toBe(crypto.hashCredential(credential));
+    await expect(accountsService.addBulk(id, {
+      ...login, duplicateScope: 'UNSOLD', rawText: 'Example@demo.test:third',
+    }, adminId)).resolves.toMatchObject({ added: 0, skippedDuplicates: 1 });
+    await expect(accountsService.addBulk(id, {
+      ...login, duplicateScope: 'BATCH', rawText: 'Example@demo.test:third\nexample@demo.test:fourth',
+    }, adminId)).resolves.toMatchObject({ added: 1, skippedDuplicates: 1 });
+    await expect(accountsService.addSingle(id, {
+      duplicateScope: 'BATCH', credential: 'Example@demo.test:old',
+    }, adminId)).rejects.toThrow('trùng');
+    await expect(accountsService.addSingle(id, {
+      ...login, duplicateCaseSensitive: true, credential: 'EXAMPLE@demo.test:Case',
+    }, adminId)).resolves.toMatchObject({ added: 1 });
+  });
+
+  it.each([
+    { options: { duplicateCriterion: 'EMAIL' }, first: 'mail=A@demo.test|1', same: 'a@demo.test:2', other: 'b@demo.test:3', repeat: 'B@demo.test:4', bad: 'no-address' },
+    { options: { duplicateCriterion: 'FIELD', duplicateDelimiter: '||', duplicateFieldIndex: 2 },
+      first: 'one||ALPHA||1', same: 'two||alpha||2', other: 'three||beta||3', repeat: 'four||BETA||4', bad: 'one' },
+    { options: { duplicateCriterion: 'JSON', duplicateJsonKey: 'user.id' },
+      first: '{"user":{"id":"ALPHA"}}', same: '{"user":{"id":"alpha"},"v":2}', other: '{"user":{"id":"beta"}}', repeat: '{"user":{"id":"BETA"}}', bad: '{"user":{}}' },
+    { options: { duplicateCriterion: 'REGEX', duplicatePattern: 'ref=([a-z]+)' },
+      first: 'REF=ALPHA 1', same: 'ref=alpha 2', other: 'ref=beta 3', repeat: 'ref=BETA 4', bad: 'ref=123' },
+  ] as const)('compares $options.duplicateCriterion against real inventory without exposing or replacing content', async ({ options, first, same, other, repeat, bad }) => {
+    const product = await prisma.product.create({ data: { botId: testBotId, name: options.duplicateCriterion, priceVnd: 10000 } });
+    const id = product.id;
+    const rules = { ...options, duplicateCaseSensitive: false };
+    await accountsService.addSingle(id, { credential: 'legacy-' + id }, adminId);
+    await accountsService.addSingle(id, { ...rules, credential: first }, adminId);
+    await expect(accountsService.addSingle(id, { ...rules, credential: same }, adminId)).rejects.toThrow('trùng');
+    await expect(accountsService.addBulk(id, { ...rules, rawText: other + '\n\n' + bad }, adminId)).rejects.toThrow('Dòng 3');
+    await expect(accountsService.addBulk(id, {
+      ...rules, rawText: other + '\n' + same, duplicateAction: 'ABORT',
+    }, adminId)).rejects.toThrow('dừng cả lô');
+    expect(await prisma.productAccount.count({ where: { productId: id } })).toBe(2);
+    const result = await accountsService.addBulk(id, { ...rules, rawText: [same, other, repeat].join('\n') }, adminId);
+    expect(result).toMatchObject({ added: 1, skippedDuplicates: 2 });
+    const stored = await prisma.productAccount.findFirstOrThrow({ where: { productId: id }, orderBy: { id: 'desc' } });
+    expect(crypto.decrypt(stored.credentialEncrypted)).toBe(other);
+  });
+
+  it('compares sold history separately from available and reserved records, including warranty deliveries', async () => {
+    const product = await prisma.product.create({ data: { botId: testBotId, name: 'History', priceVnd: 10000 } });
+    const statuses = ['AVAILABLE', 'RESERVED', 'SOLD', 'WARRANTY_REPLACED', 'DEFECTIVE'] as const;
+    for (const status of statuses) {
+      const { account } = await accountsService.addSingle(product.id, { credential: status + '@scope.test:old' }, adminId);
+      await prisma.productAccount.update({ where: { id: account.id }, data: {
+        status, soldAt: status === 'AVAILABLE' || status === 'RESERVED' ? null : new Date(),
+      } });
+    }
+    const result = await accountsService.addBulk(product.id, {
+      rawText: statuses.map(status => status + '@scope.test:new').join('\n'),
+      duplicateCriterion: 'EMAIL', duplicateScope: 'SOLD',
+    }, adminId);
+    expect(result).toMatchObject({ added: 2, skippedDuplicates: 3 });
+    const inserted = await prisma.productAccount.findMany({ where: { productId: product.id }, orderBy: { id: 'desc' }, take: 2 });
+    expect(inserted.map(row => crypto.decrypt(row.credentialEncrypted))).toEqual(['RESERVED@scope.test:new', 'AVAILABLE@scope.test:new']);
+  });
+
+  it('aborts mixed batches before writes or notifications for both existing and intra-batch matches', async () => {
+    const product = await prisma.product.create({ data: { botId: testBotId, name: 'Abort imports', priceVnd: 10000 } });
+    await accountsService.addSingle(product.id, { credential: 'Existing:old' }, adminId);
+    const jobs = () => prisma.jobOutbox.count({ where: { botId: testBotId } });
+    const before = await jobs();
+    for (const rawText of ['valid:one\nexisting:other', 'valid:one\nVALID|two', 'valid:one\nvalid:one']) {
+      await expect(accountsService.addBulk(product.id, {
+        rawText, duplicateCriterion: 'LOGIN', duplicateCaseSensitive: false, duplicateAction: 'ABORT', notifyRestock: true,
+      }, adminId)).rejects.toThrow('dừng cả lô');
+    }
+    expect(await prisma.productAccount.count({ where: { productId: product.id } })).toBe(1);
+    expect(await jobs()).toBe(before);
+  });
+
+  it('keeps multi-line shared content distinct and supports case-insensitive full matches', async () => {
+    const product = await prisma.product.create({ data: {
+      botId: testBotId, name: 'Shared import rules', priceVnd: 10000, stockMode: 'INFINITE',
+    } });
+    const add = (credential: string, duplicateCaseSensitive = true) =>
+      accountsService.addSingle(product.id, { credential, duplicateCaseSensitive }, adminId);
+    await add('note\nLine A');
+    await add('note\nLine B');
+    await expect(add('  note\nLine B  ')).rejects.toThrow('trùng');
+    await expect(add('NOTE\nline b', false)).rejects.toThrow('trùng');
+    await expect(add('NOTE\nline b')).resolves.toMatchObject({ added: 1 });
+  });
+
   it('keeps admin test reservations out of fulfillment and releases all held items on cancel', async () => {
     const p = await prisma.product.create({ data: { botId: testBotId, name: 'Hold only', priceVnd: 10000 } });
     await accountsService.addBulk(p.id, { rawText: 'hold-only@example.com:key', checkDuplicate: true }, adminId);

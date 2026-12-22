@@ -4,6 +4,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'crypt
 
 export interface ParsedBulkResult {
   uniqueLines: string[];
+  lineNumbers: number[];
   emptyCount: number;
   intraBatchDuplicateCount: number;
 }
@@ -132,8 +133,9 @@ export class CryptoService {
     let intraBatchDuplicateCount = 0;
     const seen = new Set<string>();
     const uniqueLines: string[] = [];
+    const lineNumbers: number[] = [];
 
-    for (const line of rawLines) {
+    for (const [index, line] of rawLines.entries()) {
       const normalized = this.normalizeCredential(line);
       if (!normalized) {
         emptyCount++;
@@ -147,10 +149,12 @@ export class CryptoService {
         seen.add(normalized);
       }
       uniqueLines.push(normalized);
+      lineNumbers.push(index + 1);
     }
 
     return {
       uniqueLines,
+      lineNumbers,
       emptyCount,
       intraBatchDuplicateCount,
     };
