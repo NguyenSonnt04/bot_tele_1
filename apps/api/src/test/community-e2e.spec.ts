@@ -1,4 +1,5 @@
 import { config } from 'dotenv';
+import { defaultProductSettings, readProductSettings } from '@bot/shared';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Bot } from 'grammy';
@@ -625,6 +626,58 @@ describe('Channel onboarding and referral rewards', () => {
       await worker['processOne'](job);
     }
     expect(calls.slice(start).filter(call => call.text?.includes(product.name))).toHaveLength(jobs.length);
+  });
+
+  it('accepts paid order forms in sequence, resumes on Telegram and leaves delivery to the shop', async () => {
+    const settingsJson = { ...defaultProductSettings, orderForm: { fields: ['Họ tên', 'Địa chỉ'], perItem: true, remaining: 2 } };
+    const product = await products.create({
+      botId: Number(botId), name: 'Đặt hàng', stockMode: 'INFINITE', settingsJson, priceVnd: 2500, maxQuantityPerOrder: 2,
+    }, adminId);
+    const input = { botId, botUserId: inviterId, productId: product.id, quantity: 2 };
+    const order = await orders.createAndReserve(input);
+    const answer = (value: string, step: number) => orders.submitDeliveryAnswer(botId, inviterId, order.orderCode, value, step);
+    expect(await answer('Trước thanh toán', 0)).toBe(false);
+    const competing = await orders.createAndReserve(input);
+    await orders.confirmManualPayment(order.id, adminId);
+    await expect(orders.confirmManualPayment(competing.id, adminId)).rejects.toMatchObject({ status: 409 });
+    await expect(orders.createAndReserve(input)).rejects.toMatchObject({ status: 409 });
+    const detail = await products.getById(product.id, adminId);
+    expect(readProductSettings(detail.settingsJson).orderForm?.remaining).toBe(0);
+    await expect(products.update(product.id, { settingsJson, previousFormRemaining: 2 }, adminId)).rejects.toMatchObject({ status: 400 });
+    members.add(1234154);
+    await runJobs('DELIVERY_FORM');
+    const first = calls.find(c => c.text?.startsWith('Thông tin nhận hàng ' + order.orderCode + ' · #1'));
+    expect(first?.text).toContain('Sản phẩm 1/2 · Bước 1/2 — Họ tên');
+    const chat = { type: 'private' as const, id: 1234154, first_name: 'Buyer' };
+    await bot.handleUpdate({ update_id: ++seq, message: {
+      chat, from: { id: chat.id, first_name: 'Buyer', is_bot: false }, message_id: seq, date: 1, text: 'An',
+      reply_to_message: { chat, from: bot.botInfo, date: 1, message_id: seq - 1, text: first?.text, reply_to_message: undefined },
+    } } as Update);
+    expect(calls.at(-1)?.text).toContain('Bước 2/2 — Địa chỉ');
+    expect(await answer('Lặp lại', 0)).toBe(false);
+    expect(await answer('Hà Nội', 1)).toMatchObject({ step: 2 });
+    await send(1234154, 'form:' + order.id);
+    expect(calls.at(-1)?.text).toContain('Sản phẩm 2/2 · Bước 1/2 — Họ tên');
+    expect(await answer('Bình', 2)).toMatchObject({ step: 3 });
+    expect(await answer('Đà Nẵng', 3)).toBe(true);
+    expect(await answer('Lặp lại', 3)).toBe(false);
+    const done = await orders.getById(order.id, adminId);
+    expect(done.deliveryAnswer).toBe('Sản phẩm 1\nHọ tên: An\nĐịa chỉ: Hà Nội\nSản phẩm 2\nHọ tên: Bình\nĐịa chỉ: Đà Nẵng');
+    expect(done.productSnapshotJson).not.toHaveProperty('formProgress');
+    expect(done.canRetryDelivery).toBe(false);
+    expect(done.statusOptions).toContain('DELIVERED');
+  });
+
+  it('asks once for the whole order when capacity is unlimited', async () => {
+    const settingsJson = { ...defaultProductSettings, orderForm: { fields: ['Email'], perItem: false, remaining: null } };
+    const product = await products.create({
+      botId: Number(botId), name: 'Liên hệ', stockMode: 'INFINITE', settingsJson, priceVnd: 2500, maxQuantityPerOrder: 10000,
+    }, adminId);
+    const order = await orders.createAndReserve({ botId, botUserId: inviterId, productId: product.id, quantity: 3 });
+    await orders.confirmManualPayment(order.id, adminId);
+    expect(await orders.submitDeliveryAnswer(botId, inviterId, order.orderCode, 'buyer@example.com', 0)).toBe(true);
+    expect((await orders.getById(order.id, adminId)).deliveryAnswer).toBe('Email: buyer@example.com');
+    expect(readProductSettings((await products.getById(product.id, adminId)).settingsJson).orderForm?.remaining).toBeNull();
   });
 
   afterAll(async () => {

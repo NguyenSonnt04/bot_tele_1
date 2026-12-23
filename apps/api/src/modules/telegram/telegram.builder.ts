@@ -25,6 +25,7 @@ import { BotUiConfig, buildVietQrPayload, categoryHeaderParts, formatVnd, matchD
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { OrdersService } from '../orders/orders.service';
+import { deliveryQuestion, deliveryStep, type DeliverySnapshot } from '../orders/order-form';
 import { TicketsService } from '../tickets/tickets.service';
 import { partnerLinks } from '../partners/partner-links';
 import { PartnerService } from '../partners/partner.service';
@@ -149,8 +150,13 @@ async function safeEditOrReply(
   }
 }
 
-function requestDeliveryAnswer(ctx: Context, code: string, prompt: string) {
-  return ctx.reply('Thông tin nhận hàng ' + code + '\n' + prompt, { reply_markup: { force_reply: true } });
+function requestDeliveryAnswer(ctx: Context, code: string, prompt: string, step?: number) {
+  return ctx.reply(deliveryQuestion(code, prompt, step), { reply_markup: { force_reply: true } });
+}
+
+function formSoldOut(value: unknown) {
+  const { orderForm, minQuantity } = readProductSettings(value);
+  return orderForm?.remaining != null && orderForm.remaining < minQuantity;
 }
 
 function escapeHtml(text: string): string {
@@ -299,10 +305,13 @@ export function createShopBot(
       priceVnd: number | bigint;
       stockMode: StockMode;
       availableCount: number;
+      settingsJson?: unknown;
     },
     prefix = '',
   ) => {
-    const stock = formatStockTag(ui, prod.stockMode, prod.availableCount);
+    const remaining = readProductSettings(prod.settingsJson).orderForm?.remaining;
+    const stock = remaining == null ? formatStockTag(ui, prod.stockMode, prod.availableCount)
+      : formatStockTag(ui, StockMode.ACCOUNT_POOL, remaining);
     const rendered = ui.productButtonTemplate
       .replace(/\{\{name\}\}/g, prod.name)
       .replace(/\{\{price\}\}/g, formatVnd(prod.priceVnd, ui.currencyLabel))
@@ -485,6 +494,7 @@ export function createShopBot(
 
     const visibleFeatured = featured.filter((prod) => {
       if (prod.categoryId !== null && !ui.showFeaturedOnMain) return false;
+      if (ui.hideOutOfStock && formSoldOut(prod.settingsJson)) return false;
       if (ui.hideOutOfStock && prod.stockMode === StockMode.ACCOUNT_POOL && prod.availableCount <= 0 && !readProductSettings(prod.settingsJson).preorder) return false;
       return true;
     });
@@ -658,7 +668,7 @@ export function createShopBot(
 
     const products = ui.hideOutOfStock
       ? rawProducts.filter(
-          (p) => p.stockMode !== StockMode.ACCOUNT_POOL || p.availableCount > 0 || readProductSettings(p.settingsJson).preorder,
+          (p) => !formSoldOut(p.settingsJson) && (p.stockMode !== StockMode.ACCOUNT_POOL || p.availableCount > 0 || readProductSettings(p.settingsJson).preorder),
         )
       : rawProducts;
 
@@ -765,16 +775,18 @@ export function createShopBot(
       return renderMainMenu(ctx, true);
     }
 
+    const settings = readProductSettings(prod.settingsJson);
+    const unlimited = prod.stockMode === StockMode.INFINITE && settings.orderForm?.remaining == null;
     const isSupplier = prod.stockMode === StockMode.SUPPLIER_API;
     const available = isSupplier
       ? await deps.ordersService.availableFromSupplier(prod, prod.maxQuantityPerOrder).catch(() => 0)
-      : prod.availableCount;
+      : settings.orderForm?.remaining ?? prod.availableCount;
     const terms = saleTerms(prod, buyer?.groupId);
     const price = salePrice(terms);
-    const isOutOfStock = prod.stockMode !== StockMode.INFINITE && available < terms.minQuantity;
+    const isOutOfStock = !unlimited && available < terms.minQuantity;
     const stockText =
-      prod.stockMode === StockMode.INFINITE
-        ? 'Còn ∞ (giao ngay)'
+      unlimited
+        ? settings.orderForm ? 'Nhận đơn không giới hạn' : 'Còn ∞ (giao ngay)'
         : isOutOfStock
           ? isSupplier ? 'Tạm chưa đặt được' : available ? 'Chưa đủ số lượng tối thiểu' : 'Hết hàng (0)'
           : isSupplier ? `Có thể đặt tối đa ${available}` : `Còn ${available}`;
@@ -794,14 +806,13 @@ export function createShopBot(
     const kb = new InlineKeyboard();
     const checkoutNotice = !hasAnyPayment
       ? 'Thanh toán hiện đang tạm dừng.'
-      : prod.priceVnd <= 0n || (prod.stockMode === StockMode.INFINITE && !prod.infiniteContentEncrypted)
+      : prod.priceVnd <= 0n || (prod.stockMode === StockMode.INFINITE && !settings.orderForm && !prod.infiniteContentEncrypted)
         ? 'Sản phẩm hiện chưa mở bán.' : '';
     const canBuy = !isOutOfStock && !checkoutNotice;
     if (canBuy && chooseQuantity && ctx.chat?.type !== 'private') {
       kb.url('Mở chat riêng để đặt hàng', `https://t.me/${ctx.me.username}?start=product_${prod.id}`);
       return safeEditOrReply(ctx, `<b>${escapeHtml(prod.name)}</b>`, kb);
     }
-    const settings = readProductSettings(prod.settingsJson);
     let sold = settings.displaySold ?? prod.soldCount;
     if (settings.displaySold === null && prod.stockMode === StockMode.INFINITE && (chooseQuantity || ui.productDetailTemplate.includes('{{sold}}'))) {
       const delivered = await deps.prisma.order.aggregate({
@@ -812,12 +823,12 @@ export function createShopBot(
 
     if (canBuy && chooseQuantity) {
       const maxQty =
-        prod.stockMode === StockMode.INFINITE
+        unlimited
           ? prod.maxQuantityPerOrder
           : Math.min(available, prod.maxQuantityPerOrder);
       if (ctx.from) pendingQtyProductByUser.set(`${botId}:${ctx.from.id}`, { productId: prod.id, minQty: terms.minQuantity, maxQty });
       kb.text('❌ Huỷ', `prod:${prod.id}`);
-      const remaining = prod.stockMode === StockMode.INFINITE ? '∞' : `${available.toLocaleString('vi-VN')} sản phẩm`;
+      const remaining = unlimited ? '∞' : `${available.toLocaleString('vi-VN')} sản phẩm`;
       const lines = [
         `<b>${escapeHtml(prod.name)}</b>`,
         '',
@@ -836,7 +847,7 @@ export function createShopBot(
     const parts = productDetailParts(ui.productDetailTemplate, {
       emoji: settings.emoji || '🛍️', name: prod.name, description: prod.description ?? '',
       price: formatVnd(price, ui.currencyLabel), stock: stockText, warranty: warrantyText,
-      remaining: prod.stockMode === StockMode.INFINITE ? '∞' : `${available.toLocaleString('vi-VN')} sản phẩm`,
+      remaining: unlimited ? '∞' : `${available.toLocaleString('vi-VN')} sản phẩm`,
       sold: sold.toLocaleString('vi-VN'),
     });
     const html = parts.map(part => {
@@ -854,7 +865,7 @@ export function createShopBot(
         kb.text(waiting ? 'Đổi số lượng đặt trước' : 'Đặt trước', 'pre:' + prod.id).row();
         if (waiting) kb.text('Huỷ đặt trước × ' + waiting.preorderQuantity, 'unpre:' + prod.id).row();
       }
-    } else if (isOutOfStock && isSupplier) kb.text('🔄 Kiểm tra lại', `prod:${prod.id}`).row();
+    } else if (isOutOfStock && (isSupplier || settings.orderForm)) kb.text('🔄 Kiểm tra lại', `prod:${prod.id}`).row();
     else if (isOutOfStock) kb.text(withIcon('🔔', ui.restockButtonLabel), `restock:${prod.id}`).row();
     else if (canBuy) kb.text(buyLabel, `qty:${prod.id}`).row();
     if (prod.categoryId !== null) kb.text(withIcon('⬅️', ui.backCategoryLabel), `cat:${prod.categoryId}`);
@@ -1057,6 +1068,7 @@ export function createShopBot(
     let count = 0;
     for (const p of matches) {
       const terms = saleTerms(p, user?.groupId);
+      if (ui.hideOutOfStock && formSoldOut(p.settingsJson)) continue;
       if (ui.hideOutOfStock && p.stockMode === StockMode.ACCOUNT_POOL && p.availableCount < terms.minQuantity &&
           !readProductSettings(p.settingsJson).preorder) continue;
       kb.text(formatProductBtn(ui, { ...p, priceVnd: salePrice(terms) }), 'prod:' + p.id).row();
@@ -1393,8 +1405,9 @@ export function createShopBot(
       deps.prisma.bot.findUnique({ where: { id: botId }, select: { paymentSettingsJson: true } }),
       getCheckoutChannel(),
     ]);
+    const form = readProductSettings(prod?.settingsJson).orderForm;
     if (!prod || prod.category?.isActive === false || prod.priceVnd <= 0n
-      || (prod.stockMode === StockMode.INFINITE && !prod.infiniteContentEncrypted)) {
+      || (prod.stockMode === StockMode.INFINITE && !form && !prod.infiniteContentEncrypted)) {
       if (ctx.callbackQuery) return acknowledgeCallback(ctx, { text: 'Sản phẩm không còn tồn tại.', show_alert: true });
       return ctx.reply('Sản phẩm hiện tạm ngưng giao dịch hoặc không tồn tại.');
     }
@@ -1403,7 +1416,7 @@ export function createShopBot(
       ? await deps.ordersService.availableFromSupplier(prod, prod.maxQuantityPerOrder).catch(() => 0)
       : prod.availableCount;
     const maxQty = prod.stockMode === StockMode.INFINITE
-      ? prod.maxQuantityPerOrder
+      ? Math.min(form?.remaining ?? Infinity, prod.maxQuantityPerOrder)
       : Math.min(available, prod.maxQuantityPerOrder);
     const terms = saleTerms(prod, user.groupId);
     if (!Number.isSafeInteger(quantity) || quantity < terms.minQuantity || quantity > maxQty) {
@@ -1546,8 +1559,8 @@ export function createShopBot(
       });
 
       await renderOrder(ctx, user.id, order.id);
-      const { deliveryPrompt } = order.productSnapshotJson as { deliveryPrompt?: string };
-      if (deliveryPrompt && !order.deliveryAnswer && awaitingPayment(order)) await requestDeliveryAnswer(ctx, order.orderCode, deliveryPrompt);
+      const question = deliveryStep(order);
+      if (question && awaitingPayment(order)) await requestDeliveryAnswer(ctx, order.orderCode, question.prompt);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể tạo đơn';
       await acknowledgeCallback(ctx, { text: msg.slice(0, 190), show_alert: true });
@@ -1731,7 +1744,7 @@ export function createShopBot(
       return;
     }
 
-    const snap = order.productSnapshotJson as { name?: string; deliveryPrompt?: string; stockMode?: StockMode };
+    const snap = order.productSnapshotJson as DeliverySnapshot & { name?: string; stockMode?: StockMode };
     const purchase = order.supplierPurchase;
     const pending = order.status === OrderStatus.PENDING_PAYMENT;
     const expired = pending && !!order.reservedUntil && order.reservedUntil <= new Date();
@@ -1828,7 +1841,9 @@ export function createShopBot(
 
     if (order.status === OrderStatus.DELIVERED) {
       if (purchase?.expiresAt) lines.push('Hạn sớm nhất: ' + purchase.expiresAt.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }));
-      if ((snap.stockMode ?? order.product.stockMode) === StockMode.INFINITE) {
+      if (snap.orderForm) {
+        lines.push('', 'Shop đã xác nhận hoàn tất đơn hàng.');
+      } else if ((snap.stockMode ?? order.product.stockMode) === StockMode.INFINITE) {
         const encrypted = order.deliveryContent?.encrypted ?? order.product.infiniteContentEncrypted;
         const content = encrypted ? deps.crypto.decrypt(encrypted) : '(Trống)';
         lines.push('', `» <b>Nội dung:</b>\n<pre><code class="language-chép">${escapeHtml(content)}</code></pre>`);
@@ -1865,7 +1880,7 @@ export function createShopBot(
       kb.text('💬 Liên hệ hỗ trợ', `ord:help:${order.id}`).row();
     }
 
-    if (!closed && !unavailable && snap.deliveryPrompt && !order.deliveryAnswer && ['PENDING_PAYMENT', 'PAID', 'DELIVERED'].includes(order.status)) {
+    if (!closed && !unavailable && deliveryStep(order) && ['PENDING_PAYMENT', 'PAID', 'DELIVERED'].includes(order.status)) {
       kb.text('Gửi thông tin nhận hàng', 'form:' + order.id).row();
     }
     navigationRow(kb, ui, page);
@@ -1970,12 +1985,12 @@ export function createShopBot(
       botId, id: BigInt(ctx.match[1]), botUser: { telegramUserId: BigInt(ctx.from.id) },
       status: { in: ['PENDING_PAYMENT', 'PAID', 'DELIVERED'] }, deliveryAnswer: null,
     } });
-    const prompt = order && (order.productSnapshotJson as { deliveryPrompt?: string }).deliveryPrompt;
-    if (!order || !prompt || (order.status === 'PENDING_PAYMENT' && !awaitingPayment(order))) {
+    const question = order && deliveryStep(order);
+    if (!order || !question || (order.status === 'PENDING_PAYMENT' && !awaitingPayment(order))) {
       return acknowledgeCallback(ctx, { text: 'Đơn này không còn nhận thông tin.' });
     }
     await acknowledgeCallback(ctx);
-    await requestDeliveryAnswer(ctx, order.orderCode, prompt);
+    await requestDeliveryAnswer(ctx, order.orderCode, question.prompt, question.step);
   });
 
   bot.callbackQuery(/^ord:txt:(\d+)$/, async (ctx) => {
@@ -2107,9 +2122,13 @@ export function createShopBot(
       return replyToTicket(BigInt(replyTicket[1]));
     }
 
-    const form = replied?.from?.id === ctx.me.id && replied.text?.match(/^Thông tin nhận hàng ([A-Z0-9]{3,25})\n/);
+    const form = replied?.from?.id === ctx.me.id && replied.text?.match(/^Thông tin nhận hàng ([A-Z0-9]{3,25})(?: · #(\d+))?\n/);
     if (form) {
-      const saved = await deps.ordersService.submitDeliveryAnswer(botId, user.id, form[1], text);
+      const saved = await deps.ordersService.submitDeliveryAnswer(botId, user.id, form[1], text, form[2] ? Number(form[2]) - 1 : undefined);
+      if (typeof saved === 'object') {
+        await requestDeliveryAnswer(ctx, form[1], saved.prompt, saved.step);
+        return;
+      }
       await ctx.reply(saved ? 'Đã gửi thông tin nhận hàng cho shop.' : 'Đơn này đã nhận thông tin hoặc không còn nhận phản hồi.');
       return;
     }

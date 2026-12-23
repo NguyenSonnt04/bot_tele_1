@@ -125,6 +125,9 @@ class ShopOrderDto {
 }
 
 class OrderAnswerDto {
+  @IsOptional() @IsInt() @Min(0)
+  step?: number;
+
   @Matches(/^[A-Z0-9]{3,25}$/)
   orderCode: string;
 
@@ -376,6 +379,6 @@ export class ShopController {
   @Post('checkout/delivery-answer')
   @Header('Cache-Control', 'no-store')
   deliveryAnswer(@Param('botId') botId: string, @Headers('authorization') authorization: string | undefined, @Body() body: OrderAnswerDto) {
-    return this.shop.deliveryAnswer(parseId(botId), authorization, body.orderCode, body.answer.trim());
+    return this.shop.deliveryAnswer(parseId(botId), authorization, body.orderCode, body.answer.trim(), body.step);
   }
 }

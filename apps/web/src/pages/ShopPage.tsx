@@ -19,6 +19,7 @@ type Order = {
   qrMethod?: QrMethod;
   payment: { bankCode: string; accountNumber: string; accountHolder: string } | null;
   deliveryPrompt?: string | null;
+  deliveryStep?: number;
 };
 type Checkout = { buyer: { name: string } | null; order: Order | null };
 
@@ -244,7 +245,7 @@ function Shop({ botId }: { botId: string }) {
     onSettled: () => qc.invalidateQueries({ queryKey: ['shop-catalog', botId] }),
   });
   const answer = useMutation({
-    mutationFn: (body: { orderCode: string; answer: string }) =>
+    mutationFn: (body: { orderCode: string; answer: string; step?: number }) =>
       request(botId + '/checkout/delivery-answer', 'POST', session?.token, body),
     onSuccess: () => qc.invalidateQueries({ queryKey: checkoutKey }),
   });
@@ -335,11 +336,10 @@ function Shop({ botId }: { botId: string }) {
             {!statusUnavailable && <OrderPayment key={order.orderCode} order={order} onNew={newOrder} cancel={() => cancel.mutate(order.orderCode)} cancelling={cancel.isPending} />}
             {cancel.isError && <p className="mt-2 text-sm text-destructive" role="alert">{cancel.error.message}</p>}
             {order.deliveryPrompt && ['PENDING_PAYMENT', 'PAID', 'DELIVERED'].includes(order.status) &&
-              !(answer.isSuccess && answer.variables.orderCode === order.orderCode) &&
-              <form key={'delivery-' + order.orderCode} className="mt-6 space-y-3 border-t border-border pt-4" onSubmit={event => {
+              <form key={'delivery-' + order.orderCode + '-' + order.deliveryStep} className="mt-6 space-y-3 border-t border-border pt-4" onSubmit={event => {
                 event.preventDefault();
                 answer.mutate({
-                  orderCode: order.orderCode,
+                  orderCode: order.orderCode, step: order.deliveryStep,
                   answer: String(new FormData(event.currentTarget).get('answer') ?? '').trim(),
                 });
               }}>
@@ -347,11 +347,11 @@ function Shop({ botId }: { botId: string }) {
                   <span>{order.deliveryPrompt}</span>
                   <Textarea name="answer" required maxLength={1000} />
                 </label>
-                {answer.isError && answer.variables.orderCode === order.orderCode &&
+                {answer.isError && answer.variables.orderCode === order.orderCode && answer.variables.step === order.deliveryStep &&
                   <p className="text-sm text-destructive" role="alert">{answer.error.message}</p>}
                 <Button variant="outline" disabled={answer.isPending}>Gửi thông tin nhận hàng</Button>
               </form>}
-            {answer.isSuccess && answer.variables.orderCode === order.orderCode &&
+            {!order.deliveryPrompt && answer.isSuccess && answer.variables.orderCode === order.orderCode &&
               <p className="mt-4 text-sm text-muted-foreground" role="status">Đã gửi thông tin nhận hàng.</p>}
           </> : !statusUnavailable && <form onSubmit={submit} className="space-y-5">
             <div className="flex items-center gap-2">

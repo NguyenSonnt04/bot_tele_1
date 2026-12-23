@@ -1,4 +1,17 @@
 export type ProductPrice = { vnd: number; usd: number | null };
+export type OrderForm = { fields: string[]; perItem: boolean; remaining: number | null };
+export const orderFormLimit = 10_000;
+export const maxOrderFields = 20;
+
+export function orderFieldError(label: string) {
+  if (!label.trim() || label.length > 120 || /[\r\n]/.test(label)) return 'Nhập tên trường từ 1 đến 120 ký tự.';
+  const plain = label.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  if (/\b(mat khau|password|passcode|otp|2fa|ma xac (minh|thuc)|recovery code|seed phrase)\b/.test(plain)) {
+    return 'Không yêu cầu khách cung cấp mật khẩu hoặc mã bảo mật.';
+  }
+  return '';
+}
+
 export type ProductSettings = {
   nameEn: string;
   descriptionEn: string;
@@ -13,6 +26,7 @@ export type ProductSettings = {
   marketplace: boolean;
   partnerApi: boolean;
   deliveryPrompt: string;
+  orderForm?: OrderForm | null;
   imageUrl: string;
   emoji: string;
   displaySold: number | null;
@@ -34,6 +48,20 @@ export function validateProductSettings(s: ProductSettings, maxQuantity: number)
   const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
   const usd = (n: number | null) => typeof n === 'number' && Number.isFinite(n) && n > 0;
   const price = (p: ProductPrice) => p && positive(p.vnd) && (!s.customUsd || usd(p.usd));
+  if (s.orderForm != null) {
+    const { fields, perItem, remaining } = s.orderForm;
+    if (!Array.isArray(fields) || !fields.length || fields.length > maxOrderFields || typeof perItem !== 'boolean') {
+      return 'Thêm từ 1 đến ' + maxOrderFields + ' trường thông tin nhận hàng.';
+    }
+    for (const label of fields) {
+      if (typeof label !== 'string') return 'Tên trường không hợp lệ.';
+      const error = orderFieldError(label);
+      if (error) return error;
+    }
+    if (!positive(maxQuantity) || maxQuantity > orderFormLimit) return 'Mỗi đơn nhận tối đa 10.000 sản phẩm.';
+    if (remaining !== null && (!Number.isSafeInteger(remaining) || remaining < 0)) return 'Số lượng có thể nhận phải là số nguyên từ 0 trở lên.';
+    if (s.deliveryPrompt || s.preorder) return 'Không thể dùng đồng thời hai cách nhập thông tin hoặc đặt trước.';
+  }
   if (!positive(s.minQuantity) || s.minQuantity > maxQuantity) return 'Số lượng tối thiểu phải từ 1 đến ' + maxQuantity + '.';
   if (s.customUsd && !usd(s.baseUsd)) return 'Hãy nhập giá gốc bằng USD.';
   if (!Array.isArray(s.groupPrices) || s.groupPrices.some(g => !g || !positive(g.groupId) || !price(g.price))) return 'Kiểm tra lại giá theo nhóm khách hàng.';

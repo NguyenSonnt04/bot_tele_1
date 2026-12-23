@@ -104,6 +104,9 @@ class CreateProductDto extends SupplierMappingDto {
 }
 
 class UpdateProductDto extends SupplierMappingDto {
+  @IsOptional() @IsInt() @Min(0)
+  previousFormRemaining?: number | null;
+
   @IsOptional()
   @IsInt()
   categoryId?: number | null;

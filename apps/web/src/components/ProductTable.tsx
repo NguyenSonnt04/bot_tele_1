@@ -20,6 +20,7 @@ export interface ProductItem {
   description: string | null;
   priceVnd: number;
   stockMode: StockMode;
+  formRemaining?: number | null;
   warrantyCode: string | null;
   warrantyHours: number;
   isFeatured: boolean;
@@ -93,8 +94,8 @@ function ProductRow({ product: p, botId, sorting, selected, busy, onSelect, onEd
       <td className="whitespace-nowrap px-2 font-semibold tabular-nums">{formatVnd(p.priceVnd)}</td>
       <td className="px-2">
         <div className="flex items-center gap-1">
-          <span title={p.stockMode === 'SUPPLIER_API' ? 'Nguồn hàng API' : 'Còn lại'} className={`${stockBadge} ${p.stockMode !== 'ACCOUNT_POOL' || p.availableCount > 0 ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'}`}>
-            {p.stockMode === 'SUPPLIER_API' ? 'API' : <><span className="sr-only">Còn lại </span>{p.stockMode === 'INFINITE' ? '∞' : p.availableCount}</>}
+          <span title={p.formRemaining !== undefined ? 'Đặt hàng / nhập thông tin' : p.stockMode === 'SUPPLIER_API' ? 'Nguồn hàng API' : 'Còn lại'} className={`${stockBadge} ${p.formRemaining !== 0 && (p.stockMode !== 'ACCOUNT_POOL' || p.availableCount > 0) ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'}`}>
+            {p.formRemaining !== undefined ? 'Đặt hàng · ' + (p.formRemaining ?? '∞') : p.stockMode === 'SUPPLIER_API' ? 'API' : <><span className="sr-only">Còn lại </span>{p.stockMode === 'INFINITE' ? '∞' : p.availableCount}</>}
           </span>
           <span title="Đã bán" className={`${stockBadge} bg-muted text-muted-foreground`}><span className="sr-only">Đã bán </span>{p.soldCount}</span>
         </div>

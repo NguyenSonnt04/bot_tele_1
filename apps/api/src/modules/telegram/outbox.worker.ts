@@ -17,6 +17,7 @@ import { allocateRewards, AwaitingStock, markRewardSent, productChannelJobs, pro
 import { dueProductNoticeIds } from './product-notice-queue';
 import { queueShopNotice } from './shop-notices';
 import { ORDER_PAYMENT_UI, withIcon } from './payment-message';
+import { deliveryQuestion, deliveryStep, type DeliverySnapshot } from '../orders/order-form';
 import { supplierHasEnoughTime } from '../suppliers/supplier-api';
 import { conflictsWithInventory, DUPLICATE_SUPPLIER_ITEMS } from '../suppliers/supplier-credentials';
 import { DELIVER_SUPPLIER_ORDER, SUPPLIER_PURCHASE } from '../suppliers/supplier-fulfillment';
@@ -240,7 +241,12 @@ export class OutboxWorker {
         const order = await this.prisma.order.findFirst({ where: {
           id: BigInt(String(payload.orderId)), botId: job.botId, botUserId, status: 'PAID', deliveryAnswer: null,
         } });
-        if (order) await bot.api.sendMessage(chatId,
+        const question = order && deliveryStep(order);
+        if (order && question && question.step !== undefined) {
+          await bot.api.sendMessage(chatId, deliveryQuestion(order.orderCode, question.prompt, question.step), {
+            reply_markup: { force_reply: true },
+          });
+        } else if (order) await bot.api.sendMessage(chatId,
           'Đã nhận tiền đơn ' + order.orderCode + '. Vui lòng gửi thông tin để shop giao hàng.',
           { reply_markup: new InlineKeyboard().text('Gửi thông tin nhận hàng', 'form:' + order.id) });
       } else if (job.jobType === 'TICKET_ADMIN_REPLY') {
@@ -446,7 +452,7 @@ export class OutboxWorker {
       warrantyHours?: number;
       stockMode?: StockMode;
     };
-    if (snap.testOnly || (snap.requireDeliveryAnswer && !order.deliveryAnswer)) return;
+    if (snap.testOnly || (snap as DeliverySnapshot).orderForm || (snap.requireDeliveryAnswer && !order.deliveryAnswer)) return;
     const warrantyHours = Number(snap.warrantyHours ?? 0);
     const warrantyInfo = warrantyHours > 0
       ? `${snap.warrantyCode ?? 'BH'} · ${warrantyHours} giờ kể từ khi giao`

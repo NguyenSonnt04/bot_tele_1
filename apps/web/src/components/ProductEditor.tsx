@@ -2,7 +2,8 @@ import { botField, botInput } from './bot-control-styles';
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ChevronDown, ImagePlus, PackagePlus, Plus, Trash2 } from 'lucide-react';
-import { defaultProductSettings, formatVnd, readProductSettings, validateProductSettings, type ProductSettings, type StockMode } from '@bot/shared';
+import { defaultProductSettings, formatVnd, orderFormLimit, readProductSettings, validateProductSettings, type ProductSettings, type StockMode } from '@bot/shared';
+import { OrderFormEditor } from './OrderFormEditor';
 import { apiFetch } from '../lib/api';
 import { Modal } from './ui';
 import { Button } from './ui/button';
@@ -69,7 +70,8 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
   const [flash, setFlash] = useState(Boolean(s.flash));
   const [tiers, setTiers] = useState(s.wholesale.map((item, id) => ({ ...item, id })));
   const nextTier = useRef(tiers.length);
-  const [stock, setStock] = useState<StockMode>(product?.stockMode ?? 'ACCOUNT_POOL');
+  const [stock, setStock] = useState<StockMode | 'ORDER_FORM'>(s.orderForm ? 'ORDER_FORM' : product?.stockMode ?? 'ACCOUNT_POOL');
+  const isForm = stock === 'ORDER_FORM';
   const [supplierId, setSupplierId] = useState(String(product?.supplierId ?? ''));
   const [supplierSku, setSupplierSku] = useState(product?.supplierSku ?? '');
   const [sourceProductId, setSourceProductId] = useState(product?.supplierSku?.split(':')[0] ?? '');
@@ -131,7 +133,7 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
       const num = (name: string) => Number(text(name));
       const optional = (name: string) => text(name) ? num(name) : null;
       const price = (key: string) => ({ vnd: num(key), usd: usd ? optional(key + '-usd') : null });
-      const maxQuantity = num('max');
+      const maxQuantity = isForm ? num('formLimit') || orderFormLimit : num('max');
       const settingsJson: ProductSettings = {
         ...defaultProductSettings, nameEn: text('nameEn'), descriptionEn: text('descriptionEn'),
         emoji: emojiMode === 'custom' ? '{{' + text('emojiId') + '}}' : text('emoji'),
@@ -141,7 +143,11 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
         flash: flash ? { start: new Date(text('start')).toISOString(), end: new Date(text('end')).toISOString(), price: price('sale') } : null,
         wholesale: tiers.map(t => ({ quantity: num('qty-' + t.id), price: price('tier-' + t.id) })),
         allowPoints: flags.points, preorder: stock === 'ACCOUNT_POOL' && flags.preorder, marketplace: flags.market, partnerApi: flags.partner,
-        deliveryPrompt: needsInfo ? text('prompt') : '',
+        deliveryPrompt: !isForm && needsInfo ? text('prompt') : '',
+        orderForm: isForm ? {
+          fields: data.getAll('orderField').map(value => String(value).trim()),
+          perItem: text('collection') === 'item', remaining: optional('formRemaining'),
+        } : null,
       };
       const issue = validateProductSettings(settingsJson, maxQuantity);
       if (issue) throw new Error(issue);
@@ -150,7 +156,8 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
         settingsJson.imageUrl = (await apiFetch<{ url: string }>('/admin/categories/banner', { method: 'POST', body: upload })).url;
       }
       const payload = { botId: Number(botId), categoryId: category ? Number(category) : null, name: text('name'), description: text('description') || null,
-        priceVnd: Number(base), stockMode: stock, infiniteContent: stock === 'INFINITE' ? text('content') : null,
+        priceVnd: Number(base), stockMode: isForm ? 'INFINITE' : stock, infiniteContent: stock === 'INFINITE' ? text('content') : null,
+        ...(s.orderForm ? { previousFormRemaining: s.orderForm.remaining } : {}),
         warrantyCode: text('warranty') || null, warrantyHours: num('hours'), maxQuantityPerOrder: maxQuantity,
         isActive: flags.active, isFeatured: flags.featured, settingsJson,
         ...(stock === 'SUPPLIER_API' ? {
@@ -273,18 +280,21 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 <span className={hint}>Gửi kèm khi giao hàng.</span></label>
             </Section>
             <Section title="Giao hàng" expanded>
-              <div className={grid}><div className="grid min-w-0 gap-1.5 text-xs font-semibold">
+              <div className={isForm ? 'sm:w-2/3' : grid}><div className="grid min-w-0 gap-1.5 text-xs font-semibold">
                 <label htmlFor="product-stock-mode">Loại giao hàng</label>
-                <Select value={stock} onValueChange={value => setStock(value as StockMode)} disabled={save.isPending}>
+                <Select value={stock} onValueChange={value => setStock(value as typeof stock)} disabled={save.isPending}>
                   <SelectTrigger id="product-stock-mode" size="sm"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="ACCOUNT_POOL">Kho tài khoản</SelectItem>
                     <SelectItem value="INFINITE">Kho vô hạn</SelectItem>
                     <SelectItem value="SUPPLIER_API">Nguồn hàng API</SelectItem>
+                    <SelectItem value="ORDER_FORM">Đặt hàng / nhập thông tin</SelectItem>
                   </SelectContent>
                 </Select>
+                {isForm && <p className={hint}>Khách thanh toán trước, sau đó nhập thông tin theo từng bước để shop xử lý đơn.</p>}
               </div>
-                <Field label="Số lượng tối đa mỗi đơn" name="max" type="number" required min="1" defaultValue={product?.maxQuantityPerOrder ?? 20} /></div>
+                {!isForm && <Field label="Số lượng tối đa mỗi đơn" name="max" type="number" required min="1" defaultValue={s.orderForm ? 20 : product?.maxQuantityPerOrder ?? 20} />}</div>
+              <OrderFormEditor initial={s.orderForm} limit={product?.maxQuantityPerOrder} active={isForm} />
               {stock === 'INFINITE' && <label className="grid gap-1.5 text-xs font-semibold">Nội dung giao cho khách<Textarea className={`${botField} min-w-0`} name="content" defaultValue={product?.infiniteContent ?? ''} /></label>}
               {stock === 'SUPPLIER_API' && <>
                 <div className={grid}>
@@ -354,8 +364,8 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
                 {suppliers.isError && <Button type="button" size="toolbar" variant="toolbarSecondary" onClick={() => suppliers.refetch()}>Tải lại shop nguồn</Button>}
                 {suppliers.data?.length === 0 && <p className={hint}>Thêm kết nối trong Bán hàng → Nguồn hàng API trước khi lưu.</p>}
               </>}
-              <Toggle label="Yêu cầu khách nhập thông tin" note="Khách gửi một câu trả lời cho các mục bên dưới. Bot chờ đủ tiền và câu trả lời trước khi giao." checked={needsInfo} onChange={setNeedsInfo} />
-              {needsInfo && <Textarea className={`${botField} min-w-0`} name="prompt" aria-label="Các bước nhập thông tin" required maxLength={2000} placeholder="Ví dụ: Nhập email nhận hàng" defaultValue={s.deliveryPrompt} />}
+              {!isForm && s.deliveryPrompt && <Toggle label="Yêu cầu khách nhập thông tin" note="Bot chờ đủ tiền và một câu trả lời trước khi giao." checked={needsInfo} onChange={setNeedsInfo} />}
+              {!isForm && needsInfo && <Textarea className={`${botField} min-w-0`} name="prompt" aria-label="Các bước nhập thông tin" required maxLength={2000} placeholder="Ví dụ: Nhập email nhận hàng" defaultValue={s.deliveryPrompt} />}
               {stock === 'ACCOUNT_POOL' && <Toggle label="Đặt hàng trước" note="Lưu số lượng khách muốn mua. Khi đủ hàng, bot mời khách xác nhận giá và thanh toán." checked={flags.preorder} onChange={flag('preorder')} />}
               <div className={grid}><Field label="Mã bảo hành" name="warranty" defaultValue={product ? product.warrantyCode ?? '' : 'BH2D'} />
                 <Field label="Thời hạn bảo hành (giờ)" type="number" min="0" name="hours" defaultValue={product?.warrantyHours ?? 48} /></div>

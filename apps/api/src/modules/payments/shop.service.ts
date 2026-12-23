@@ -5,6 +5,7 @@ import { readProductSettings, saleTerms, salePrice } from '@bot/shared';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
+import { deliveryStep } from '../orders/order-form';
 import { checkoutHash } from './shop-checkout';
 import { domesticChannelWhere, momoAmountsEnabled, paymentSettings, QrMethod, qrMethodOf, vietQrPaymentDetails } from './payment-settings';
 
@@ -53,12 +54,14 @@ export class ShopService {
     return { name: shop.name, vietQrEnabled: shop.vietQrEnabled, momoAmounts: shop.vietQrEnabled && momoAmountsEnabled(shop.channel), products: products.map(product => {
       const terms = saleTerms(product, buyer?.groupId);
       const pool = product.stockMode === StockMode.ACCOUNT_POOL;
-      const short = pool && product.availableCount < terms.minQuantity;
-      const preorder = short && readProductSettings(product.settingsJson).preorder;
+      const settings = readProductSettings(product.settingsJson);
+      const available = pool ? product.availableCount : settings.orderForm?.remaining ?? Infinity;
+      const short = available < terms.minQuantity;
+      const preorder = pool && short && settings.preorder;
       return {
         id: product.id, name: product.name, description: product.description, category: product.category?.name,
         priceVnd: salePrice(terms), terms, preorder, preorderQuantity: requests.get(product.id) ?? null,
-        maxQuantity: !pool || preorder ? product.maxQuantityPerOrder : short ? 0 : Math.min(product.maxQuantityPerOrder, product.availableCount),
+        maxQuantity: preorder ? product.maxQuantityPerOrder : short ? 0 : Math.min(product.maxQuantityPerOrder, available),
       };
     }) };
   }
@@ -125,7 +128,8 @@ export class ShopService {
       if (code) order = await this.prisma.order.findFirst({ where: { ...owner, orderCode: code }, select });
     }
     if (!order || !order.paymentChannel) return null;
-    const { name, deliveryPrompt } = order.productSnapshotJson as { name?: string; deliveryPrompt?: string };
+    const { name } = order.productSnapshotJson as { name?: string };
+    const question = deliveryStep(order);
     const { paidVnd, dueVnd, payable, transferContent, qrTemplate, momoOffsetVnd } = vietQrPaymentDetails(order);
     const payment = payable ? order.paymentChannel : null;
     const params = payment && new URLSearchParams({
@@ -137,7 +141,7 @@ export class ShopService {
       totalVnd: order.totalVnd, paidVnd, dueVnd, momoOffsetVnd, qrMethod: qrMethodOf(order.productSnapshotJson),
       reservedUntil: order.reservedUntil,
       payment, transferContent, qrUrl: params ? `https://vietqr.app/img?${params}` : null,
-      deliveryPrompt: order.deliveryAnswer ? null : deliveryPrompt,
+      deliveryPrompt: question?.prompt ?? null, deliveryStep: question?.step,
     };
   }
 
@@ -192,11 +196,11 @@ export class ShopService {
     return this.orders.preorder(botId, session.botUser.id, productId, quantity);
   }
 
-  async deliveryAnswer(botId: bigint, authorization: string | undefined, orderCode: string, answer: string) {
+  async deliveryAnswer(botId: bigint, authorization: string | undefined, orderCode: string, answer: string, step?: number) {
     const session = await this.checkout(botId, authorization);
     if (!session.botUser) throw new ConflictException('Vui lòng xác nhận tài khoản Telegram.');
     const order = await this.order(botId, session.botUser.id, session.tokenHash, { code: session.fallbackOrderCode });
-    if (!order || order.orderCode !== orderCode || !await this.orders.submitDeliveryAnswer(botId, session.botUser.id, orderCode, answer)) {
+    if (!order || order.orderCode !== orderCode || !await this.orders.submitDeliveryAnswer(botId, session.botUser.id, orderCode, answer, step)) {
       throw new ConflictException('Đơn hàng hiện không nhận thêm thông tin giao hàng.');
     }
     return { success: true };

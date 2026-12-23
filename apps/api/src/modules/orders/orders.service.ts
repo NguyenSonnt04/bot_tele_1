@@ -22,6 +22,7 @@ import {
 import { randomBytes } from 'crypto';
 import { AdminOrderStatus, readProductSettings, salePrice, saleTerms } from '@bot/shared';
 import { customerOrders } from './sales-filter';
+import { appendAnswer, consumeFormCapacity, deliverySettings, deliveryStep, type DeliverySnapshot } from './order-form';
 import { OrderFilters, salesFilter } from './admin-status';
 import { queueShopNotice } from '../telegram/shop-notices';
 import { queuePaymentMessageCleanup } from '../telegram/payment-message';
@@ -46,7 +47,7 @@ function checkoutKeys(key: string) {
     `tg:${picker[1]}:${method}:msg:${picker[2]}`)] : [key];
 }
 
-type SaleSnapshot = { testOnly?: boolean; requireDeliveryAnswer?: boolean; deliveryPrompt?: string };
+type SaleSnapshot = DeliverySnapshot & { testOnly?: boolean };
 function waitingForAnswer(order: Pick<Order, 'productSnapshotJson' | 'deliveryAnswer'>) {
   return !!(order.productSnapshotJson as SaleSnapshot).requireDeliveryAnswer && !order.deliveryAnswer;
 }
@@ -86,7 +87,7 @@ export class OrdersService {
     );
   }
 
-  async submitDeliveryAnswer(botId: bigint, botUserId: bigint, orderCode: string, answer: string) {
+  async submitDeliveryAnswer(botId: bigint, botUserId: bigint, orderCode: string, answer: string, step?: number) {
     answer = answer.trim();
     if (!answer || answer.length > 1000) return false;
     return this.prisma.$transaction(async tx => {
@@ -95,12 +96,26 @@ export class OrdersService {
       `;
       if (!locked) return false;
       const order = await tx.order.findUnique({ where: { id: locked.id }, include: { supplierPurchase: true } });
-      if (!order || !(order.productSnapshotJson as { deliveryPrompt?: string }).deliveryPrompt) return false;
+      if (!order) return false;
+      const current = deliveryStep(order);
+      if (!current || current.step !== step) return false;
+      const snapshot = order.productSnapshotJson as Prisma.JsonObject & DeliverySnapshot;
+      const { orderForm, formProgress, ...rest } = snapshot;
+      if (orderForm && step !== undefined) {
+        const draft = formProgress ? this.crypto.decrypt(formProgress.encrypted) : '';
+        answer = appendAnswer(orderForm, step, answer, draft);
+        if (step + 1 < orderForm.fields.length * (orderForm.perItem ? order.quantity : 1)) {
+          const updated = await tx.order.update({ where: { id: order.id }, data: {
+            productSnapshotJson: { ...snapshot, formProgress: { step: step + 1, encrypted: this.crypto.encrypt(answer) } },
+          } });
+          return deliveryStep(updated)!;
+        }
+      }
       const result = await tx.order.updateMany({ where: {
         id: order.id, deliveryAnswer: null, status: { in: ['PENDING_PAYMENT', 'PAID', 'DELIVERED'] },
-      }, data: { deliveryAnswer: answer } });
+      }, data: { deliveryAnswer: answer, ...(orderForm ? { productSnapshotJson: { ...rest, orderForm } } : {}) } });
       if (!result.count) return false;
-      if (order.status === 'PAID' && waitingForAnswer(order)) {
+      if (!orderForm && order.status === 'PAID' && waitingForAnswer(order)) {
         await this.queueFulfillment(tx, { ...order, deliveryAnswer: answer }, !!order.supplierPurchase);
       }
       await queueShopNotice(tx, botId, 'forms', 'Khách đã gửi thông tin nhận hàng cho đơn ' + orderCode + '. Xem nội dung trong chi tiết đơn hàng.');
@@ -387,7 +402,7 @@ export class OrdersService {
           purchase.issue !== DUPLICATE_SUPPLIER_ITEMS && await safeSupplierDelivery(this.prisma, order.id, order.quantity))
       : stockMode === StockMode.ACCOUNT_POOL
         ? soldCount === order.quantity
-        : stockMode === StockMode.INFINITE && Boolean(order.deliveryContent || order.product.infiniteContentEncrypted);
+        : stockMode === StockMode.INFINITE && !(order.productSnapshotJson as SaleSnapshot).orderForm && Boolean(order.deliveryContent || order.product.infiniteContentEncrypted);
     const hasActiveDelivery = latestDeliveryJob?.status === OutboxStatus.PENDING
       || latestDeliveryJob?.status === OutboxStatus.PROCESSING;
     const partialVnd = await this.partialRefundAmount(this.prisma, order);
@@ -657,8 +672,11 @@ export class OrdersService {
       if (verified && verified.price !== unitPriceVnd) throw new ConflictException('Giá đã thay đổi. Hãy mở lại sản phẩm.');
       const settings = readProductSettings(product.settingsJson);
       const subtotal = unitPriceVnd * BigInt(quantity);
+      if (settings.orderForm?.remaining != null && quantity > settings.orderForm.remaining) {
+        throw new ConflictException('Số lượng muốn mua vượt quá số lượng shop có thể nhận.');
+      }
       if (onlineCheckout && (subtotal <= 0n ||
-        (product.stockMode === StockMode.INFINITE && !product.infiniteContentEncrypted))) {
+        (product.stockMode === StockMode.INFINITE && !settings.orderForm && !product.infiniteContentEncrypted))) {
         throw new ConflictException('Sản phẩm này chưa thể thanh toán trực tuyến.');
       }
       const qrMethod = params.qrMethod ?? 'BANKING';
@@ -706,8 +724,7 @@ export class OrdersService {
             ? { create: { encrypted: product.infiniteContentEncrypted } } : undefined,
           productSnapshotJson: {
             name: product.name,
-            deliveryPrompt: settings.deliveryPrompt.trim(),
-            requireDeliveryAnswer: !!settings.deliveryPrompt.trim(),
+            ...deliverySettings(settings),
             customerNote: settings.customerNote.trim(),
             basePriceVnd: Number(product.priceVnd),
             priceVnd: Number(unitPriceVnd),
@@ -851,7 +868,10 @@ export class OrdersService {
       if (buyer.pointsBalance < totalVnd) {
         throw new ConflictException('Số dư tài khoản không đủ để thanh toán đơn hàng này.');
       }
-      if (product.stockMode === StockMode.INFINITE && !product.infiniteContentEncrypted) {
+      if (settings.orderForm && !await consumeFormCapacity(tx, product.id, quantity)) {
+        throw new ConflictException('Số lượng muốn mua vượt quá số lượng shop có thể nhận.');
+      }
+      if (product.stockMode === StockMode.INFINITE && !settings.orderForm && !product.infiniteContentEncrypted) {
         throw new ConflictException('Sản phẩm này chưa có nội dung giao hàng.');
       }
 
@@ -867,8 +887,7 @@ export class OrdersService {
             ? { create: { encrypted: product.infiniteContentEncrypted } } : undefined,
           productSnapshotJson: {
             name: product.name,
-            deliveryPrompt: settings.deliveryPrompt.trim(),
-            requireDeliveryAnswer: !!settings.deliveryPrompt.trim(),
+            ...deliverySettings(settings),
             customerNote: settings.customerNote.trim(),
             basePriceVnd: Number(product.priceVnd),
             priceVnd: Number(unitPriceVnd),
@@ -1069,6 +1088,8 @@ export class OrdersService {
       `;
       if (sold.length !== order.quantity) return null;
       deliveredCount = sold.length;
+    } else if ((order.productSnapshotJson as SaleSnapshot).orderForm) {
+      if (!await consumeFormCapacity(tx, order.productId, order.quantity)) return null;
     } else if (!order.supplierPurchase) {
       if (stockMode !== StockMode.INFINITE || (!order.deliveryContent && !order.product.infiniteContentEncrypted)) return null;
       deliveredCount = 1;
@@ -1142,6 +1163,7 @@ export class OrdersService {
         throw new ConflictException('Chỉ có thể gửi lại hàng cho đơn đã thanh toán nhưng chưa giao xong.');
       }
       if (waitingForAnswer(order)) throw new ConflictException('Đang chờ khách gửi thông tin nhận hàng.');
+      if ((order.productSnapshotJson as SaleSnapshot).orderForm) throw new ConflictException('Shop xử lý và xác nhận giao đơn này thủ công.');
       const deliveryTypes = [DELIVER_SUPPLIER_ORDER, 'DELIVER_ORDER'];
       const activeJob = await tx.jobOutbox.findFirst({
         where: {

@@ -51,7 +51,7 @@ export class ProductsService {
         : {}),
     };
 
-    return this.prisma.product.findMany({
+    const products = await this.prisma.product.findMany({
       where,
       orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       select: {
@@ -62,6 +62,7 @@ export class ProductsService {
         description: true,
         priceVnd: true,
         stockMode: true,
+        settingsJson: true,
         warrantyCode: true,
         warrantyHours: true,
         maxQuantityPerOrder: true,
@@ -83,6 +84,10 @@ export class ProductsService {
           },
         },
       },
+    });
+    return products.map(({ settingsJson, ...product }) => {
+      const form = readProductSettings(settingsJson).orderForm;
+      return form ? { ...product, formRemaining: form.remaining } : product;
     });
   }
 
@@ -192,6 +197,9 @@ export class ProductsService {
     }
 
     const stockMode = dto.stockMode ?? StockMode.ACCOUNT_POOL;
+    if (dto.settingsJson?.orderForm && (stockMode !== StockMode.INFINITE || dto.infiniteContent?.trim())) {
+      throw new BadRequestException('Đơn nhập thông tin do shop xử lý, không dùng kho giao tự động.');
+    }
     const mapping = await this.supplierMapping(stockMode, botId, BigInt(dto.priceVnd), dto.maxQuantityPerOrder ?? 20, {
       id: dto.supplierId ? BigInt(dto.supplierId) : null,
       sku: dto.supplierSku?.trim() || null,
@@ -243,6 +251,7 @@ export class ProductsService {
   async update(
     id: bigint,
     dto: SupplierMapping & {
+      previousFormRemaining?: number | null;
       categoryId?: number | null;
       name?: string;
       description?: string | null;
@@ -279,6 +288,10 @@ export class ProductsService {
     }
 
     const stockMode = dto.stockMode ?? existing.stockMode;
+    const form = readProductSettings(dto.settingsJson ?? existing.settingsJson).orderForm;
+    if (form && (stockMode !== StockMode.INFINITE || dto.infiniteContent?.trim())) {
+      throw new BadRequestException('Đơn nhập thông tin do shop xử lý, không dùng kho giao tự động.');
+    }
     const changesApiMode = stockMode !== existing.stockMode
       && (stockMode === StockMode.SUPPLIER_API || existing.stockMode === StockMode.SUPPLIER_API);
     const mapping = await this.supplierMapping(stockMode, existing.botId,
@@ -304,7 +317,7 @@ export class ProductsService {
           : {}),
         ...(dto.stockMode !== undefined ? { stockMode: dto.stockMode } : {}),
         ...mapping,
-        ...(dto.infiniteContent !== undefined
+        ...(form ? { infiniteContentEncrypted: null } : dto.infiniteContent !== undefined
           ? {
               infiniteContentEncrypted: dto.infiniteContent?.trim()
                 ? this.crypto.encrypt(dto.infiniteContent.trim())
@@ -328,6 +341,14 @@ export class ProductsService {
       const [current] = await tx.$queryRaw<{ stockMode: StockMode }[]>`SELECT stock_mode AS "stockMode" FROM products WHERE id = ${id} FOR UPDATE`;
       if (!current) throw new NotFoundException('Không tìm thấy sản phẩm');
       if (current.stockMode !== existing.stockMode) throw new BadRequestException('Loại kho đã thay đổi. Tải lại sản phẩm.');
+      if (dto.settingsJson) {
+        const latest = await tx.product.findUniqueOrThrow({ where: { id }, select: { settingsJson: true } });
+        const expected = dto.previousFormRemaining === undefined
+          ? readProductSettings(existing.settingsJson).orderForm?.remaining : dto.previousFormRemaining;
+        if (readProductSettings(latest.settingsJson).orderForm?.remaining !== expected) {
+          throw new BadRequestException('Số lượng có thể nhận vừa thay đổi. Hãy mở lại sản phẩm trước khi lưu.');
+        }
+      }
       if (changesApiMode) {
         const [order, account] = await Promise.all([
           tx.order.findFirst({ where: { productId: id }, select: { id: true } }),
