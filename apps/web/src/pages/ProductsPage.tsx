@@ -1,10 +1,10 @@
 import { Input } from '../components/ui/input';
 import { botInput } from '../components/bot-control-styles';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Search, X } from 'lucide-react';
+import { Check, Plus, Search, X } from 'lucide-react';
 import { ProductEditor } from '../components/ProductEditor';
 import { ProductTable, type ProductItem } from '../components/ProductTable';
 import { apiFetch } from '../lib/api';
@@ -14,6 +14,9 @@ import {
   SurfaceCard,
 } from '../components/ui';
 import { Button } from '../components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
+
+const savedDuration = 2500;
 
 interface CategoryOption {
   id: number;
@@ -31,7 +34,15 @@ export function ProductsPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [saved, setSaved] = useState({ open: false, name: '' });
+  const editorTrigger = useRef<HTMLElement | null>(null);
   const [notice, setNotice] = useState<{ msg: string; tone: 'info' | 'success' | 'error' } | null>(null);
+
+  useEffect(() => {
+    if (!saved.open) return;
+    const timer = window.setTimeout(() => setSaved({ ...saved, open: false }), savedDuration);
+    return () => window.clearTimeout(timer);
+  }, [saved]);
 
   const { data: categories = [] } = useQuery({
     queryKey: ['categories', botId],
@@ -63,8 +74,9 @@ export function ProductsPage() {
     setSearchParams(next);
   };
 
-  const openEdit = (p: ProductItem) => {
-    setEditingId(p.id);
+  const openEditor = (id: number | null) => {
+    editorTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setEditingId(id);
     setShowForm(true);
   };
 
@@ -84,10 +96,7 @@ export function ProductsPage() {
         actions={
           <Button
             type="button"
-            onClick={() => {
-              setEditingId(null);
-              setShowForm(true);
-            }}
+            onClick={() => openEditor(null)}
             size="toolbar"
             variant="toolbarPrimary"
           >
@@ -157,12 +166,38 @@ export function ProductsPage() {
 
       {showForm && <ProductEditor key={botId + ':' + (editingId ?? 'new')} botId={botId}
         productId={editingId} initialCategory={categoryIdFilter} categories={categories}
-        onClose={() => setShowForm(false)} onSaved={() => {
+        onClose={() => setShowForm(false)} onSaved={name => {
           qc.invalidateQueries({ queryKey: ['products', botId] });
           qc.invalidateQueries({ queryKey: ['categories', botId] });
           setShowForm(false);
-          setNotice({ msg: 'Đã lưu sản phẩm.', tone: 'success' });
+          setNotice(null);
+          setSaved({ open: true, name });
         }} />}
+
+      <Dialog open={saved.open} onOpenChange={open => setSaved({ ...saved, open })}>
+        <DialogContent
+          className="max-w-[min(22rem,calc(100%-2rem))] justify-items-center gap-1.5 overflow-hidden rounded-2xl border-border px-7 py-7 text-center shadow-xl motion-reduce:animate-none sm:max-w-[22rem]"
+          overlayClassName="bg-black/25 backdrop-blur-[2px] motion-reduce:animate-none"
+          onOpenAutoFocus={event => {
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus();
+          }}
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            editorTrigger.current?.focus({ preventScroll: true });
+          }}
+        >
+          <span aria-hidden="true" className="mb-2 grid size-12 place-items-center rounded-full bg-primary-50 motion-safe:animate-in motion-safe:zoom-in-75 dark:bg-primary-500/20">
+            <Check className="size-7 text-primary-500 dark:text-primary-300" strokeWidth={2.5} />
+          </span>
+          <DialogTitle className="text-base">Đã lưu sản phẩm</DialogTitle>
+          <DialogDescription className="min-w-0 max-w-full text-[13px] leading-5 wrap-anywhere">
+            {saved.name}
+          </DialogDescription>
+          <span aria-hidden="true" className="animate-toast-progress absolute inset-x-0 bottom-0 h-0.5 bg-primary-500 motion-reduce:hidden"
+            style={{ animationDuration: savedDuration + 'ms' }} />
+        </DialogContent>
+      </Dialog>
 
       <ProductTable
         key={JSON.stringify([botId, categoryIdFilter, statusFilter, search])}
@@ -172,7 +207,7 @@ export function ProductsPage() {
         error={isError}
         retry={() => void refetch()}
         filtered={Boolean(categoryIdFilter || statusFilter || search.trim())}
-        onEdit={openEdit}
+        onEdit={product => openEditor(product.id)}
         onNotice={setNotice}
       />
     </div>

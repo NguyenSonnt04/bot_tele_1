@@ -18,7 +18,7 @@ type Detail = ProductItem & {
   settingsJson?: ProductSettings; infiniteContent: string | null; maxQuantityPerOrder: number;
   supplierId: number | null; supplierSku: string | null; supplierMinMinutes: number; supplierMaxCostVnd: number | null;
 };
-type Props = { botId: string; productId: number | null; categories: Option[]; initialCategory: string; onClose: () => void; onSaved: () => void };
+type Props = { botId: string; productId: number | null; categories: Option[]; initialCategory: string; onClose: () => void; onSaved: (name: string) => void };
 const grid = 'grid min-w-0 gap-3 sm:grid-cols-2';
 const hint = 'text-xs font-normal leading-relaxed text-muted-foreground';
 
@@ -165,9 +165,9 @@ function EditorForm({ botId, product, categories, initialCategory, onClose, onSa
           supplierMinMinutes: num('supplierMinMinutes'), supplierMaxCostVnd: num('supplierMaxCost'),
         } : {}),
       };
-      return apiFetch(product ? '/admin/products/' + product.id : '/admin/products', { method: product ? 'PATCH' : 'POST', body: JSON.stringify(payload) });
+      return apiFetch<{ name: string }>(product ? '/admin/products/' + product.id : '/admin/products', { method: product ? 'PATCH' : 'POST', body: JSON.stringify(payload) });
     },
-    onSuccess: onSaved, onError: (e: Error) => setError(e.message),
+    onSuccess: saved => onSaved(saved.name), onError: (e: Error) => setError(e.message),
   });
 
   return <Modal open title={product ? 'Chỉnh sửa sản phẩm' : 'Thêm sản phẩm mới'} icon={<PackagePlus className="size-5" />}
