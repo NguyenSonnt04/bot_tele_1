@@ -18,6 +18,7 @@ import { ApiError, apiDownloadCsv, apiFetch } from '../lib/api';
 import { NoticeBanner, PageHeader, SurfaceCard } from '../components/ui';
 import { botField, botInput } from '../components/bot-control-styles';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { OrderRefund } from './OrderRefund';
 import { DateRangeFilter } from '../components/DateRangeFilter';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
@@ -195,6 +196,7 @@ function UsdtReceipt({ order, invoice }: { order: OrderDetail; invoice: UsdtInvo
   const qc = useQueryClient();
   const [reference, setReference] = useState('');
   const [reviewedCode, setReviewedCode] = useState('');
+  const [senderEvidence, setSenderEvidence] = useState('');
   const [ambiguous, setAmbiguous] = useState(false);
   const uid = invoice.method === 'UID';
   const expired = order.status === 'EXPIRED' || (!!order.reservedUntil && Date.parse(order.reservedUntil) <= Date.now());
@@ -202,7 +204,8 @@ function UsdtReceipt({ order, invoice }: { order: OrderDetail; invoice: UsdtInvo
     && ['PENDING_PAYMENT', 'EXPIRED'].includes(order.status);
   const confirm = useMutation({
     mutationFn: () => apiFetch(`/admin/orders/${order.id}/confirm-binance`, {
-      method: 'POST', body: JSON.stringify({ reference: reference.trim(), reviewedOrderCode: ambiguous ? reviewedCode.trim().toUpperCase() : undefined }),
+      method: 'POST', body: JSON.stringify({ reference: reference.trim(), senderEvidence: senderEvidence.trim(),
+        reviewedOrderCode: ambiguous ? reviewedCode.trim().toUpperCase() : undefined }),
     }),
     onError: error => {
       if (error instanceof ApiError && error.code === 'BINANCE_AMBIGUOUS_RECEIPT') setAmbiguous(true);
@@ -221,7 +224,12 @@ function UsdtReceipt({ order, invoice }: { order: OrderDetail; invoice: UsdtInvo
       <label className="grid gap-1.5 text-xs font-semibold">
         {uid ? 'Mã giao dịch Binance' : 'TxID trên blockchain'}
         <Input className={`${botInput} font-mono`} value={reference} maxLength={100} disabled={confirm.isPending}
-          onChange={e => { setReference(e.target.value); setAmbiguous(false); setReviewedCode(''); confirm.reset(); }} autoComplete="off" />
+          onChange={e => { setReference(e.target.value); setAmbiguous(false); setReviewedCode(''); setSenderEvidence(''); confirm.reset(); }} autoComplete="off" />
+      </label>
+      <label className="grid gap-1.5 text-xs font-semibold">Mã chứng từ xác minh người chuyển
+        <Input className={botInput} value={senderEvidence} autoComplete="off" minLength={10} maxLength={300}
+          placeholder="Mã hồ sơ độc lập, không nhập khóa hoặc mật khẩu" disabled={confirm.isPending}
+          onChange={e => setSenderEvidence(e.target.value)} />
       </label>
       {confirm.isError && <p role="alert" className="text-xs text-destructive">{confirm.error.message}</p>}
       {ambiguous && <label className="grid gap-1.5 text-xs font-semibold">
@@ -230,7 +238,7 @@ function UsdtReceipt({ order, invoice }: { order: OrderDetail; invoice: UsdtInvo
           onChange={event => setReviewedCode(event.target.value)} />
       </label>}
       <Button size="toolbar" variant="toolbarPrimary" type="button" disabled={!reference.trim() || confirm.isPending || confirm.isSuccess
-        || (ambiguous && reviewedCode.trim().toUpperCase() !== order.orderCode)}
+        || senderEvidence.trim().length < 10 || (ambiguous && reviewedCode.trim().toUpperCase() !== order.orderCode)}
         onClick={() => confirm.mutate()}>{confirm.isPending ? 'Đang xử lý…' : expired ? 'Đối soát khoản đã nhận' : 'Kiểm tra và giao hàng'}</Button>
     </>}
     {order.binanceReceipt && <p className="break-all text-xs">Giao dịch đã ghi nhận · {order.binanceReceipt}</p>}
@@ -425,7 +433,7 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
     refetchInterval: query => {
       const order = query.state.data;
       if (order?.status === 'PENDING_PAYMENT') return 5000;
-      if (order?.status === 'DELIVERED' && order.paidAt && order.totalVnd > 0 && !order.statusOptions.includes('REFUNDED')) {
+      if (order?.status === 'DELIVERED' && order.paymentMethod !== 'POINTS' && order.paidAt && order.totalVnd > 0 && !order.statusOptions.includes('REFUNDED')) {
         return 3000;
       }
       return order?.status === 'PAID'
@@ -719,6 +727,9 @@ function BotOrders({ botId, searchParams }: { botId: string; searchParams: URLSe
                 && !orderDetail.productSnapshotJson.checkout.binance.method && (
                 <p className="text-sm text-muted-foreground">Đơn Binance cũ thiếu phương thức nhận. Không thể xác minh qua API. Kiểm tra khoản thu với khách trước khi xử lý.</p>
               )}
+              {orderDetail.canEditStatus && orderDetail.paidAt && (orderDetail.paymentMethod === 'POINTS'
+                || (orderDetail.paymentMethod === 'BINANCE_USDT' && orderDetail.status === 'REFUNDED')) &&
+                <OrderRefund key={botId + ':' + orderDetail.id} botId={botId} orderId={orderDetail.id} amountVnd={String(orderDetail.totalVnd)} />}
               {orderDetail.canEditStatus && (
                 <OrderStatusEditor key={`${orderDetail.id}-${orderDetail.status}-${orderDetail.adminStatus}-${orderDetail.partialRefundVnd}`} order={orderDetail} />
               )}

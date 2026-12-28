@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { PaymentHistoryDialog } from './PaymentHistoryDialog';
 import { PaymentReview } from './PaymentReview';
+import { DailyReconciliation } from './DailyReconciliation';
 import { ArrowUpRight, Landmark, LoaderCircle, Pencil, PlugZap, Plus, QrCode, RefreshCw, Trash2, Webhook } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
@@ -177,11 +178,14 @@ export function PaymentsPage() {
   const methods = Object.keys(domesticMethods) as DomesticMethod[];
   const current = methods.find(method => method === requested) ?? 'SEPAY';
   return <div className="@container mx-auto max-w-7xl space-y-5 font-sans text-foreground">
-    <PageHeader title="Thanh toán nội địa" actions={botId && <Button variant="ghost" size="toolbar" className="px-2 text-muted-foreground" asChild>
-      <a href={`/shop/${botId}`} target="_blank" rel="noreferrer" aria-label="Mở cửa hàng" title="Mở cửa hàng">
-        <span className="hidden @xs:inline">Mở cửa hàng</span><ArrowUpRight />
-      </a>
-    </Button>} />
+    <PageHeader title="Thanh toán nội địa" actions={botId && <>
+      <DailyReconciliation key={botId} botId={botId} />
+      <Button variant="ghost" size="toolbar" className="px-2 text-muted-foreground" asChild>
+        <a href={`/shop/${botId}`} target="_blank" rel="noreferrer" aria-label="Mở cửa hàng" title="Mở cửa hàng">
+          <span className="hidden @xs:inline">Mở cửa hàng</span><ArrowUpRight />
+        </a>
+      </Button>
+    </>} />
     {botId && <PaymentReview key={botId} botId={botId} />}
     <Tabs value={current} onValueChange={method => {
       setParams(previous => {

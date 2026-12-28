@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { Component, lazy, Suspense, useEffect, type ReactNode } from 'react';
+import { Button } from './components/ui/button';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import {
@@ -17,29 +18,48 @@ import {
 } from './lib/queryCache';
 import { AdminLayout, type AdminIdentity } from './components/AdminLayout';
 import { LoginPage } from './pages/LoginPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { BotsPage } from './pages/BotsPage';
-import { BotSettingsPage } from './pages/BotSettingsPage';
-import { BotUiPage } from './pages/BotUiPage';
-import { CommunityPage } from './pages/CommunityPage';
-import { CategoriesPage } from './pages/CategoriesPage';
-import { ProductsPage } from './pages/ProductsPage';
-import { SuppliersPage } from './pages/SuppliersPage';
-import { PartnerApiPage } from './pages/PartnerApiPage';
-import { ProductAccountsPage } from './pages/ProductAccountsPage';
-import { OrdersPage } from './pages/OrdersPage';
-import { PaymentsPage } from './pages/PaymentsPage';
-import { PaymentSettingsPage } from './pages/PaymentSettingsPage';
 import { ShopPage } from './pages/ShopPage';
-import { UsersPage } from './pages/UsersPage';
-import { TicketsPage } from './pages/TicketsPage';
-import { StaffPage } from './pages/StaffPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { BroadcastPage } from './pages/BroadcastPage';
-import { AuditLogsPage } from './pages/AuditLogsPage';
-import { AccountSubscriptionPage } from './pages/AccountSubscriptionPage';
-import { AccountActivityPage } from './pages/AccountActivityPage';
-import { AccountProfilePage } from './pages/AccountProfilePage';
+
+const FinancialAlertsPage = lazy(() => import('./pages/FinancialAlertsPage'));
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then(m => ({ default: m.DashboardPage })));
+const BotsPage = lazy(() => import('./pages/BotsPage').then(m => ({ default: m.BotsPage })));
+const BotSettingsPage = lazy(() => import('./pages/BotSettingsPage').then(m => ({ default: m.BotSettingsPage })));
+const BotUiPage = lazy(() => import('./pages/BotUiPage').then(m => ({ default: m.BotUiPage })));
+const CommunityPage = lazy(() => import('./pages/CommunityPage').then(m => ({ default: m.CommunityPage })));
+const CategoriesPage = lazy(() => import('./pages/CategoriesPage').then(m => ({ default: m.CategoriesPage })));
+const ProductsPage = lazy(() => import('./pages/ProductsPage').then(m => ({ default: m.ProductsPage })));
+const SuppliersPage = lazy(() => import('./pages/SuppliersPage').then(m => ({ default: m.SuppliersPage })));
+const PartnerApiPage = lazy(() => import('./pages/PartnerApiPage').then(m => ({ default: m.PartnerApiPage })));
+const ProductAccountsPage = lazy(() => import('./pages/ProductAccountsPage').then(m => ({ default: m.ProductAccountsPage })));
+const OrdersPage = lazy(() => import('./pages/OrdersPage').then(m => ({ default: m.OrdersPage })));
+const PaymentsPage = lazy(() => import('./pages/PaymentsPage').then(m => ({ default: m.PaymentsPage })));
+const PaymentSettingsPage = lazy(() => import('./pages/PaymentSettingsPage').then(m => ({ default: m.PaymentSettingsPage })));
+const UsersPage = lazy(() => import('./pages/UsersPage').then(m => ({ default: m.UsersPage })));
+const TicketsPage = lazy(() => import('./pages/TicketsPage').then(m => ({ default: m.TicketsPage })));
+const StaffPage = lazy(() => import('./pages/StaffPage').then(m => ({ default: m.StaffPage })));
+const BroadcastPage = lazy(() => import('./pages/BroadcastPage').then(m => ({ default: m.BroadcastPage })));
+const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage').then(m => ({ default: m.AuditLogsPage })));
+const AccountSubscriptionPage = lazy(() => import('./pages/AccountSubscriptionPage').then(m => ({ default: m.AccountSubscriptionPage })));
+const AccountActivityPage = lazy(() => import('./pages/AccountActivityPage').then(m => ({ default: m.AccountActivityPage })));
+const AccountProfilePage = lazy(() => import('./pages/AccountProfilePage').then(m => ({ default: m.AccountProfilePage })));
+
+// AdminLayout remounts the page on navigation, so a failed chunk won't block other routes.
+class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) {
+      return <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Đang tải trang…</p>}>
+        <Routes>{this.props.children}</Routes>
+      </Suspense>;
+    }
+    return <div className="space-y-3">
+      <p role="alert" className="text-sm text-destructive">Không mở được trang này. Hãy kiểm tra kết nối và tải lại.</p>
+      <Button variant="toolbarSecondary" size="toolbar" onClick={() => window.location.reload()}>Tải lại trang</Button>
+    </div>;
+  }
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -52,15 +72,19 @@ const queryClient = new QueryClient({
 });
 
 function SystemLandingRedirect() {
-  const { data } = useQuery({
+  const { search } = useLocation();
+  const { data, isPending } = useQuery({
     queryKey: ['system-settings'],
     queryFn: () => apiFetch<{ defaultLandingPage?: string }>('/admin/system-settings'),
   });
-  return <Navigate to={data?.defaultLandingPage || '/admin/dashboard'} replace />;
+  if (isPending) return <p role="status" className="text-sm text-muted-foreground">Đang mở trang quản trị…</p>;
+  return <Navigate to={{ pathname: data?.defaultLandingPage || '/admin/dashboard', search }} replace />;
 }
 
 if (getAuthToken()) {
   hydrateQueryClientFromSession(queryClient);
+} else {
+  clearQuerySessionCache();
 }
 attachQuerySessionPersistence(queryClient);
 
@@ -139,9 +163,10 @@ function ProtectedRoutes() {
   }
   return (
     <AdminLayout admin={admin}>
-      <Routes>
+      <PageBoundary>
         <Route path="/" element={<SystemLandingRedirect />} />
         <Route path="/admin" element={<SystemLandingRedirect />} />
+        <Route path="/admin/financial-alerts" element={<FinancialAlertsPage />} />
         <Route path="/admin/dashboard" element={<DashboardPage showStaff={admin?.internalMode === false} />} />
         <Route path="/admin/bots" element={<BotsPage />} />
         <Route path="/admin/bot-settings" element={<BotSettingsPage />} />
@@ -193,7 +218,7 @@ function ProtectedRoutes() {
           element={<Navigate to="/admin/account/profile" replace />}
         />
         <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
-      </Routes>
+      </PageBoundary>
     </AdminLayout>
   );
 }

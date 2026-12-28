@@ -9,6 +9,7 @@ import { Input } from '../components/ui/input';
 import { apiFetch } from '../lib/api';
 import { domesticMethods, type DomesticMethod } from './domestic-payment-methods';
 import type { Channel } from './PaymentAccountDialog';
+import { RefundHistory } from './RefundHistory';
 
 type Id = number | string;
 type Transfer = {
@@ -99,8 +100,47 @@ function ManualMatch({ botId, row, remaining }: { botId: string; row: Transfer; 
 }
 
 export function refreshPaymentViews(client: QueryClient) {
-  return Promise.all(['domestic-payments', 'match-target', 'orders', 'order-detail', 'products', 'product-accounts',
+  return Promise.all(['domestic-payments', 'match-target', 'refund-history', 'reconciliation', 'orders', 'order-detail', 'products', 'product-accounts',
     'dashboard', 'shop-catalog', 'users', 'bot-users'].map(key => client.invalidateQueries({ queryKey: [key] })));
+}
+
+function ReceiptCredit({ row, botId }: { row: Transfer; botId: string }) {
+  const qc = useQueryClient();
+  const [requestId] = useState(() => crypto.randomUUID());
+  const [telegramUserId, setUser] = useState('');
+  const [expectedBalance, setBalance] = useState('');
+  const [reason, setReason] = useState('');
+  const [open, setOpen] = useState(false);
+  const valid = /^[1-9]\d{0,15}$/.test(telegramUserId) && /^(0|[1-9]\d{0,18})$/.test(expectedBalance) && reason.trim().length >= 10;
+  const credit = useMutation({
+    retry: false, mutationFn: () => apiFetch('/admin/payments/transactions/'+row.id+'/credit-wallet?bot_id='+botId, {
+      method: 'POST', body: JSON.stringify({ requestId, telegramUserId, expectedBalance, reason: reason.trim(), amountVnd: String(row.amountVnd) }),
+      signal: AbortSignal.timeout(20000),
+    }),
+    onSettled: async () => {
+      await refreshPaymentViews(qc);
+      for (const key of ['user-detail','financial-alerts','partner-api','audit-logs']) void qc.invalidateQueries({ queryKey: [key] });
+    },
+  });
+  return <div className="border-t pt-2 md:col-span-2">
+    <dt><Button type="button" size="toolbar" variant="toolbarSecondary" aria-expanded={open} onClick={() => setOpen(!open)}>
+      Cộng ví từ biên lai</Button></dt>
+    {open && <dd className="mt-2 grid gap-2">
+      <p>Đối chiếu người chuyển và mã giao dịch trên sao kê trước khi ghi có toàn bộ {formatVnd(row.amountVnd)}.</p>
+      <fieldset disabled={credit.isPending || credit.isSuccess} className="grid min-w-0 gap-2 sm:grid-cols-2">
+        <label>ID Telegram nhận tiền<Input className={botInput} inputMode="numeric" value={telegramUserId} maxLength={16}
+          onChange={e => setUser(e.target.value.trim())} /></label>
+        <label>Số dư trước khi nạp (đ)<Input className={botInput} inputMode="numeric" value={expectedBalance} maxLength={19}
+          onChange={e => setBalance(e.target.value.trim())} /></label>
+        <label className="sm:col-span-2">Lý do và mã đối chiếu<Input className={botInput} value={reason} maxLength={500}
+          placeholder="Từ 10 ký tự, không nhập thông tin bí mật" onChange={e => setReason(e.target.value)} /></label>
+        <Button type="button" size="toolbar" variant="toolbarPrimary" disabled={!valid || credit.isPending} onClick={() => credit.mutate()}>
+          Xác nhận nạp {formatVnd(row.amountVnd)}</Button>
+      </fieldset>
+      {credit.error && <p role="alert" className="text-destructive">{credit.error.message} Kiểm tra lại biên lai trước khi thử lại.</p>}
+      {credit.isSuccess && <p role="status">Đã ghi có theo biên lai.</p>}
+    </dd>}
+  </div>;
 }
 
 function TransferDetails({ row, botId }: { row: Transfer; botId: string }) {
@@ -149,9 +189,14 @@ function TransferDetails({ row, botId }: { row: Transfer; botId: string }) {
       {row.allocations.map(part => <dd key={part.order.id}>{part.order.orderCode} · {formatVnd(part.allocatedVnd)}</dd>)}
       {remaining > 0n && <dd>Còn {formatVnd(remaining)} chưa gán</dd>}
     </div>}
+    {row.direction === 'IN' && !row.walletDeposit && !row.rejectedDuplicate && !row.refundBlocked && !row.allocations.length
+      && ['UNMATCHED','LATE_EXPIRED'].includes(row.matchStatus) &&
+      <ReceiptCredit key={botId + ':' + row.id} row={row} botId={botId} />}
     {row.refundBlocked && <div className="md:col-span-2"><dt>Phiếu hoàn tiền</dt><dd>Đang xử lý hoặc đã hoàn. Không thể ghép khoản thu này.</dd></div>}
+    {row.direction === 'IN' && !row.walletDeposit && (row.refundBlocked || (!row.rejectedDuplicate && !['REVIEW', 'DUPLICATE'].includes(row.matchStatus))) &&
+      <RefundHistory key={botId + ':' + row.id} botId={botId} transactionId={String(row.id)} amountVnd={String(row.amountVnd)} />}
     {row.direction === 'IN' && remaining > 0n && !row.walletDeposit && !row.rejectedDuplicate && !row.refundBlocked &&
-      !['REVIEW', 'MATCHED'].includes(row.matchStatus) &&
+      !['REVIEW', 'MATCHED', 'DUPLICATE'].includes(row.matchStatus) &&
       <ManualMatch key={String(row.id) + '-' + remaining} botId={botId} row={row} remaining={remaining} />}
   </dl>;
 }

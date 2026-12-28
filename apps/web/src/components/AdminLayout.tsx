@@ -40,6 +40,7 @@ export interface AdminIdentity {
   fullName?: string | null;
   isSuperAdmin: boolean;
   internalMode: boolean;
+  permissions?: { botId: string | number; role: string }[];
 }
 
 interface NavGroup {
@@ -97,6 +98,7 @@ const NAV_GROUPS: NavGroup[] = [
     dividerBefore: true,
     items: [
       { label: 'Nhân sự & phân quyền', to: '/admin/staff', hostedOnly: true },
+      { label: 'Cảnh báo hệ thống', to: '/admin/financial-alerts' },
       { label: 'Nhật ký hệ thống', to: '/admin/audit' },
     ],
   },
@@ -127,7 +129,9 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
   const [quickSearch, setQuickSearch] = useState('');
   const navGroups = NAV_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) => !item.hostedOnly || admin?.internalMode === false),
+    items: group.items.filter((item) => (!item.hostedOnly || admin?.internalMode === false)
+      && (item.to !== '/admin/financial-alerts' || admin?.isSuperAdmin || admin?.permissions?.some(p =>
+        String(p.botId) === searchParams.get('bot_id') && ['OWNER', 'ACCOUNTANT'].includes(p.role)))),
   }));
   const isNavItemActive = (to: string) => to === '/admin/payments'
     ? location.pathname === '/admin/payments' || location.pathname === '/admin/payments/domestic'
@@ -421,7 +425,7 @@ export function AdminLayout({ children, admin }: { children: ReactNode; admin?: 
           </header>
 
           <main className="w-full flex-1 p-5 sm:p-6">
-            <div key={JSON.stringify([location.pathname, currentBotId, searchParams.get('ticket_id'), searchParams.get('search')])} className="animate-page-enter">
+            <div key={JSON.stringify([location.pathname, currentBotId, searchParams.get('search')])} className="animate-page-enter">
               {children}
             </div>
           </main>
