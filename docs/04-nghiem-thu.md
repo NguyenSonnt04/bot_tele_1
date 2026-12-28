@@ -76,3 +76,75 @@ Tài liệu này liệt kê **30 ca nghiệm thu bắt buộc** để kiểm tra
 Các kịch bản quan trọng gồm kiểm tra UID và network trước khi tạo hóa đơn, phân trang lịch sử Binance, fail-closed khi lịch sử chưa đủ, receipt mơ hồ cần admin xác nhận, trạng thái `EXCEPTION` khi không thể giao hàng, chống giao/hoàn tiền trùng và cô lập batch webhook nội địa.
 
 Các kết quả này dùng mock/local fixture. Chưa có giao dịch tiền thật trên Binance trong quá trình kiểm thử.
+
+## Đối chiếu sau đợt kiểm toán toàn hệ thống
+
+Phần Binance phía trên là biên bản cũ. Xem [kết quả chạy hiện tại](full-audit/TEST_REPORT.md) và [điều kiện phát hành](full-audit/DEPLOYMENT_CHECKLIST.md). Giữ nguyên 30 ca gốc để so sánh với các đợt trước. Các ca T31 trở đi bổ sung hồi quy, không thay thế các điều kiện mở bán.
+
+Trong các bảng dưới, tên ngắn như `inventory` trỏ đến `apps/api/src/test/inventory-e2e.spec.ts`. Tên kết thúc bằng `.spec.ts` là unit test dưới `apps/api/src/modules`, còn `.cjs` nằm trong `apps/web/test`. Telegram, ngân hàng và nhà cung cấp đều dùng dữ liệu giả. Mỗi dòng ghi phạm vi có bằng chứng và phần còn cần nghiệm thu. Có test liên quan chưa đủ để công nhận toàn bộ ca.
+
+| Ca | Bằng chứng trong mã kiểm thử | Phần còn phải xác minh |
+|---|---|---|
+| T01 | `quick-menu.spec.ts`, `community` kiểm tra menu, ngôn ngữ và lời chào | Lặp /start, thứ tự lưới, ghim, tồn và hai số đếm Dashboard trong cùng phiên |
+| T02 | `bot-access` kiểm tra quyền danh mục, `community` xử lý nút cũ, `admin-reliability.cjs` giữ thao tác khi lưu lỗi | Tắt danh mục cha và thử lại nút con cũ trên bot |
+| T03 | `bot-access` từ chối sắp xếp lẫn bot, `product-save.cjs` giữ bộ lọc sau lưu | Kéo thả, ghim và so thứ tự hai màn hình |
+| T04 | `community` thử thông báo khi tồn bằng 0, `inventory` chặn giữ vượt kho | Kiểm cả hai trạng thái bật/tắt trên menu và nút cũ |
+| T05 | `community` thử form không giới hạn, `inventory` và `supplier-duplicates` phân biệt nội dung chung với hàng riêng | Giao liên tiếp cho ba khách và xem ký hiệu tồn sau từng lần |
+| T06 | `inventory`, `import-duplicates.spec.ts` kiểm lô, lịch sử bán, khoảng trắng, trùng và số dòng nhập | Đối chiếu báo cáo nhập đơn và hàng loạt trên web |
+| T07 | `community`, `product-notice-queue` thử preview, khách và kênh, giữ nguyên giá/tồn, retry, thứ tự theo sản phẩm | So sánh đủ ba mẫu với hiển thị Telegram. Các sản phẩm khác nhau có thể chạy song song |
+| T08 | `inventory` đua 100 khách mua suất cuối, K02 phát lại cùng khóa nhận cùng đơn | Thử ba lần bấm liên tiếp trong ứng dụng khách và đối chiếu nội dung phản hồi |
+| T09 | `inventory` kiểm xóa lô, rollback và trigger theo trạng thái, `community` kiểm quyền | Thử sửa, xóa qua cả UI và API. Khi có bảo hành phải cộng thêm WARRANTY_REPLACED và DEFECTIVE để bảo toàn tổng số dòng |
+| T10 | `sepay` kiểm chữ ký, quyền sở hữu, giao một lần. `inventory` kiểm PAID trước DELIVERED | Chạy trọn bộ GD01–02 cùng số lượng, người nhận và thời điểm bán |
+| T11 | `sepay` từ chối chữ ký sai, `p0-concurrency` phát lại và nhận trùng từ nhiều nguồn | Xác nhận cảnh báo vận hành và đúng tổ hợp năm webhook song song |
+| T12 | `sepay` thử báo giá và hóa đơn cũ khi tạm dừng VietQR | Đổi giá và tắt chính SKU giữa giữ kho và trả tiền, đối chiếu giá chốt và hàng giao |
+| T13 | `inventory` hủy, quét hết hạn và kiểm đếm sau nhả kho, `sepay` gỡ QR | Kiểm độ trễ quét định kỳ khi vận hành với tải nền |
+| T14 | `p0-concurrency` thử xác nhận thủ công, retry, quét hết hạn và khoản đến trễ. `sepay` thử trước và sau quét | Kiểm đồng hồ nhiều tiến trình đúng ranh giới hết hạn |
+| T15 | `sepay` kiểm ghép tay, lấy lại hàng, hết hàng rồi bổ sung. `p0-concurrency` giữ đơn đã hủy | Xác nhận điều kiện tự bù và thông báo hai bên. Không suy từ ghép tay sang tự giao |
+| T16 | `sepay`, `p0-concurrency` kiểm trả góp, dư, trùng, ghép tay và trùng tham chiếu | Đối chiếu đủ GD03–06 trên báo cáo và chứng từ kế toán |
+| T17 | `payment-polling.spec.ts`, `sepay` thử polling ACB, cô lập từng dòng lỗi và chống trùng nguồn | Mô phỏng đủ mười phút mất webhook, kiểm phân trang và biên đồng bộ |
+| T18 | `p0-concurrency` kiểm hai người cùng ghi hoàn, `inventory` kiểm cách ly hàng, `sepay` đua hoàn với giao | Chạy đủ GD07–08 và đối chiếu mức hoàn tối đa. Ghi nhận hoàn ngoài hệ thống không tự chuyển tiền |
+| T19 | `ledger-daily` kiểm GD01–08, BH01, tiền treo, doanh thu, hoàn và kho hai SKU. D1 nhận 240.000 đ, D2 còn ròng 160.000 đ | Đã chạy hai người duyệt chứng từ giả và khóa cả hai ngày. Cần [đối chiếu sao kê độc lập](full-audit/final-review/RECONCILIATION.md) |
+| T20 | `p0-concurrency` tách nửa đêm Việt Nam và ví, `sepay` đọc CSV, `bot-access` giới hạn phạm vi | Đối chiếu mọi thẻ, đầu tuần, đầu tháng, AOV và CSV với cùng dữ liệu |
+| T21 | `reconciliation_closures` lưu kỳ riêng, hai trigger bảo vệ D1 và liên kết điều chỉnh D2 | Đạt hồi quy và HTTP thử. Tồn kho phản ánh lúc chốt, chưa tái dựng lúc 0 giờ |
+| T22 | `sepay` định tuyến trả lời, `inventory` kiểm thông báo ticket, `admin-reliability.cjs` giữ nháp khi lỗi | Đối chiếu bốn thẻ Dashboard và liên kết đến đúng bộ lọc |
+| T23 | `inventory` thử hạn 48 giờ, báo đúng hạn nhưng xử lý muộn, đổi hàng, lỗi giao và trạng thái kho | Đối chiếu doanh thu trước và sau BH01 với báo cáo tiền |
+| T24 | `bot-access`, `partner-api`, `sepay` và `admin-switch.cjs` kiểm quyền, sở hữu và chuyển bot khi yêu cầu đang chạy | Rà hết các tổ hợp vai trò, tài nguyên và màn hình ngoài mẫu đã thử |
+| T25 | `inventory` kiểm nhật ký từng dòng khi xem, `bot-access` kiểm phạm vi xuất | Kiểm mặt nạ UI, IP và dữ liệu CSV khi mở bằng phần mềm bảng tính |
+| T26 | `product-notice-queue` thử khách bị chặn, lỗi mạng và hết lượt gửi lại | Đo ưu tiên giao đơn trong đợt 403/429 tải lớn và kiểm cờ chặn được lưu |
+| T27 | `template-e2e` và `template-history.cjs` kiểm quyền, biến theo trường, so sánh, khôi phục và tranh chấp | Chỉ có bản lưu từ lần sửa sau nâng cấp. Kiểm mẫu cũ trước khi khôi phục |
+| T28 | `inventory` kiểm lease, xuất hàng và số đếm. Đã thử sao lưu và khôi phục bộ giả độc lập | Cắt tiến trình thật ở từng bước gửi, khởi động lại với đầu ra giả và kiểm không giao lặp |
+| T29 | `sepay` kiểm giá nhóm, sỉ, ví. `p0-concurrency` tách ví khỏi tiền | Chốt quy tắc điểm và hoàn, thử tranh lượt mã cuối, đảo điểm và biểu đồ |
+| T30 | `sepay` chờ đủ tồn rồi mời đặt trước, `partner-api` thử mua bằng ví | Đối chiếu doanh thu theo nguồn trên Dashboard và chuỗi giao sau nhập kho |
+
+### Đối chiếu các bài kiểm chứng kỹ thuật
+
+| Ca | Kết quả và giới hạn |
+|---|---|
+| K01 | Không chạy giao dịch thật. Webhook giả chưa chứng minh thời gian giao dưới 5 giây qua dịch vụ thật |
+| K02 | `inventory` ghi nhận 5 lần giữ cho 5 đơn riêng, 25 yêu cầu bị từ chối trên 30 yêu cầu, còn 0 và giữ 5. Cần kiểm thêm câu báo hết hàng hiển thị cho khách |
+| K03 | `inventory` nhập 9.500 dòng hợp lệ, 500 trùng và 100 rỗng, tổng đầu vào 10.100. Thời gian đo dưới 2 giây trên máy thử, nhưng ngưỡng chặn trong test là 8 giây. So trực tiếp thời gian với mục tiêu 2 giây mỗi lần nghiệm thu |
+| K04 | `inventory`, `sepay` mô phỏng lease và gửi lại hàng đã xuất. Cần thử ngắt tiến trình và xem lại hàng từ Đơn của tôi |
+| K05 | Đã thử khôi phục và cấy sai lệch trong transaction được rollback. Cả 13 chỉ số thử đều phát hiện mẫu sai và trở về 0 sau rollback. Chưa chứng minh phát hiện đủ mọi sai lệch, CSV và việc mở lại worker sau khôi phục |
+
+### Ca hồi quy bổ sung
+
+| Ca | Thao tác và điều kiện đạt | Nguồn kiểm tra |
+|---|---|---|
+| T31 | Gửi cùng khoản 7.500đ cho đơn 15.000đ qua bốn nguồn, đổi thứ tự và phát lại. Chỉ ghi một khoản, chưa giao hàng | `p0-concurrency`, `sepay` |
+| T32 | Hai worker nhận cùng thông tin đăng nhập từ nguồn khác nhau. Chỉ một khách được nhận, đơn còn lại cần kiểm tra, không mua lại | `p0-concurrency`, `supplier-duplicates` |
+| T33 | Ghép lại biên lai BANK đang chờ hoàn, đã duyệt hoặc đã hoàn, kể cả bản trùng cũ. Ví không tăng. Khi yêu cầu hoàn bị từ chối, khoản hợp lệ chỉ được cộng một lần | `p0-concurrency` |
+| T34 | Xử lý khoản trễ đáng ngờ của đơn đã hủy và thử dùng nội dung nạp ví làm ghi chú QR. Không hồi sinh đơn hoặc nhập nhằng hai mục đích | `p0-concurrency` |
+| T35 | Dùng lại khóa mua với sản phẩm khác, sau đó mô phỏng trùng mã đơn sinh tự động. Yêu cầu đổi sản phẩm bị từ chối, thử lại mã không trừ tiền hoặc cấp hàng lần hai | `inventory` |
+| T36 | Đổi đồng thời hai kho chung có hàng trùng sang kho riêng, trả tiền cho hóa đơn kho riêng cũ sau đổi chế độ và thử bảo hành. Không giao nội dung chung thay suất riêng | `inventory`, `supplier-duplicates` |
+| T37 | Mất phản hồi sau lệnh mua nguồn, tra cứu không có kết quả, nhân viên thử lại. Chỉ tra cứu nếu được hỗ trợ, chuyển kiểm tra thủ công khi chưa rõ, không gửi thêm lệnh mua | `suppliers`, `supplier-api.spec.ts` |
+| T38 | Nguồn báo thành công nhưng sai sản phẩm, dữ liệu đơn mâu thuẫn hoặc báo lỗi bên trong. Không giao lô đó | `supplier-api.spec.ts` |
+| T39 | Đổi hoặc thu hồi khóa đối tác khi đang mua, dùng tài khoản khác tra đơn và chi đồng thời từ Telegram. Không đọc chéo ví, không chi hai lần | `partner-api` |
+| T40 | Nhập khách trùng đồng thời rồi thử xóa bot có lịch sử ví đối tác. Số dư mở đầu chỉ ghi một lần, giữ nguyên ví cũ và lịch sử | `bot-access` |
+| T41 | Hủy chỉnh sửa người nhận, đổi đích hoặc tắt thông báo form rồi bật lại. Cần đồng ý lại trước khi gửi câu trả lời, chuỗi “false” không hợp lệ | `community`, `bot-access`, `admin-reliability.cjs` |
+| T42 | Phát tin cho hơn 500 người, chặn khách sau khi xếp hàng. Đếm toàn bộ chiến dịch, tách lượt bỏ qua và không gửi cho người vừa bị chặn | `bot-access`, `community`, `admin-reliability.cjs` |
+| T43 | Mất mạng khi cập nhật đơn, đổi phiên ở tab khác, gửi trả lời ticket gặp lỗi. Khóa thao tác trên dữ liệu cũ, xóa dữ liệu phiên cũ, giữ nháp lỗi trong cùng phiên | `admin-reliability.cjs`, `admin-switch.cjs` |
+| T44 | Đăng nhập sai đồng thời và thử lại sau cửa sổ giới hạn. Mô phỏng DB mất kết nối, readiness trả 503, đầu dò tiến trình vẫn phản hồi | `auth.controller.spec.ts`, `bot-access` |
+| T45 | Gửi lô webhook có thời gian tương lai hoặc mã xung đột xen lẫn lỗi ghi tạm thời. Không nhận khoản sai, vẫn báo cần thử lại khi chưa lưu được | `payment-webhook.spec.ts` |
+| T46 | Mô phỏng mất lease sau khi Telegram giả nhận hàng hoặc timeout không có phản hồi. Chỉ gửi một lần, giữ hàng đã xuất, đơn PAID và job FAILED chờ kiểm tra | `inventory` mô phỏng cả hai tình huống. Cần thử riêng việc ngắt tiến trình thật theo T28 và K04 |
+| T47 | Gửi 100 lệnh nạp theo 10 lô với cùng mã UUID v4 qua JSON hoặc header. Chỉ ghi một bút toán và một audit. Thiếu mã trả 400, đổi nội dung cùng mã trả 409 | `sepay`, `partner-api` |
+| T48 | Mô phỏng DB chỉ đọc, tắt trigger kho, mất CHECK hoặc thiếu cột thông báo. Readiness phải từ chối và phục hồi sau rollback. Thử khởi động bản production trên DB giả trống, phải thoát trước khi nhận việc | `bot-access` và [diễn tập khởi động](full-audit/RELEASE_DECISION.md) |

@@ -2,6 +2,10 @@
 
 [Đăng nhập lần đầu, nâng cấp và khôi phục quản trị viên](docs/admin-access.md)
 
+**Nghiệm thu 26/12/2026** — [Quyết định phát hành](docs/full-audit/final-review/FINAL_RELEASE_DECISION.md) · [Chuẩn bị DB và quyền](docs/full-audit/final-review/DATABASE_MIGRATION.md) · [Kết quả kiểm thử](docs/full-audit/final-review/TEST_RESULTS.md).
+
+Dùng Node theo `.nvmrc` và npm 11.21.3 trên bản sao sạch. Sau khi sinh Prisma Client và build, chạy `npm test`, `npm run test:e2e`, `npm run test:browser` và `npm run typecheck -w @bot/api`, `npm run typecheck -w @bot/web`. E2E cần cụm mới trên 127.0.0.1 với `TEST_DATABASE_URL` và `TEST_DATABASE_DIRECTORY` tuyệt đối. Không dùng tài khoản hay DB mặc định. Xem [quy trình CI](.github/workflows/verify.yml) để chuẩn bị schema, Chromium và chạy thử cô lập.
+
 **Cập nhật 28/11/2026 · Bám sát mô hình vận hành thực tế (5 màn hình tham chiếu) · Giai đoạn đặc tả trước khi code**
 
 Hệ thống gồm **Bot Telegram bán hàng tự động** và **Web Admin đa bot** để kinh doanh tài khoản số, key bản quyền và công cụ số (như mô hình trên ảnh tham chiếu `nastele.online`). Quản trị viên tổ chức **Danh mục → Sản phẩm → Kho tài khoản (`user:pass`)**, khách chọn gói trên Telegram, thanh toán **VND (`đ`)** qua **VietQR tự động** (hoặc dùng Điểm thưởng ở giai đoạn mở rộng) và nhận tài khoản ngay lập tức từ kho tự động 4 trạng thái (**Còn lại · Đang giữ · Đã bán · Tổng cộng**).
@@ -84,12 +88,17 @@ Khi thêm kết nối, chọn một shop có sẵn trong danh sách. Với Clonz
 | `GET /balance` | Trả `{ walletId, balanceVnd }`. Mã ví cố định theo tài khoản. API key mới phải trỏ về cùng mã ví khi xoay key. |
 | `GET /stock?sku=...` | Trả `{ available, unitCostVnd, earliestExpiresAt? }`. Tồn là số nguyên. Trường hạn sớm nhất là mốc có múi giờ nếu có thông tin. |
 | `POST /orders` | Nhận `{ sku, quantity, walletId, customerReference, idempotencyKey, maxTotalCostVnd, minRemainingMinutes }`. Trả `{ orderId, costVnd, items: [{ content, expiresAt? }] }`. Phản hồi thành công chứa đủ số lượng ngay. |
+| `GET /orders/by-key/{idempotencyKey}` | Tra cứu chỉ đọc trong ví đã xác thực. Trả dữ liệu như khi mua, kèm `idempotencyKey`, `sku` dạng chuỗi, `quantity` dạng số nguyên và `status: "COMPLETED"`. Ba trường định danh và số lượng phải khớp yêu cầu gốc. |
 
 Tiền tính theo VND nguyên và có thể trả dưới dạng chuỗi chữ số. Hạn dùng có định dạng ISO 8601 kèm múi giờ. Với hàng có hạn cố định, cấu hình số phút còn lại tối thiểu lớn hơn 0 để bắt buộc mỗi món có hạn dùng hợp lệ.
 
 Shop hoặc adapter phải kiểm tra mã ví, số dư và trần giá trước khi trừ tiền. Mỗi `idempotencyKey` chỉ được tạo một đơn cho cùng ví, kể cả khi có yêu cầu đồng thời hoặc lần đầu bị mất phản hồi. Gửi lại cùng khóa phải trả đúng hàng của đơn gốc. Có thể tra cứu thủ công theo `customerReference` là mã đơn Web Admin.
 
+**Khi mất phản hồi hoặc khởi động lại**, sau khi đã ghi nhận ý định gửi lệnh mua, BotDesk chỉ tra cứu đơn. Kể cả khi nguồn trả HTTP 404, worker và thao tác thử lại của quản trị viên đều không gửi lại lệnh mua. Nguồn Generic cũ vẫn có thể trả kết quả trực tiếp cho lần mua đầu tiên. Nếu thiếu API tra cứu hoặc phản hồi không khớp, đơn chuyển sang `REVIEW`. Hãy kiểm tra lịch sử ví và đơn nguồn trước khi xử lý. Với Clonzen, chỉ tra cứu theo `request_id`. Với RoboticVN, cần có mã đơn nguồn để lấy lại hàng. Nastele cần đối soát thủ công khi mất phản hồi.
+
 ### Phát API cho shop đối tác
+
+Khi mất phản hồi mua hàng, dùng `GET /api/v2/orders/by-key/{idempotencyKey}` với cùng ví. API chỉ trả hàng của đơn đã hoàn tất, đúng với khóa yêu cầu và ví sở hữu. HTTP 404 có thể xuất hiện khi đơn chưa ghi xong. Đối soát với shop trước khi mua tiếp. Giữ kín nội dung trả về và tắt lưu cache ở proxy.
 
 Mục **Bán hàng → API đối tác** cấp một tài khoản ví trả trước và token riêng cho từng shop khác. Trong Telegram, khách bấm **API** để bot tự khởi tạo tài khoản theo user, hiển thị key, số dư và tài liệu tích hợp. Shop đối tác dùng endpoint `/api/v2` và `Authorization: Bearer <token>` để đấu vào bot. Chỉ key gắn với Telegram mới có bản mã hóa để hiện lại trong chat riêng. Key cấp thủ công chỉ hiện một lần. Hệ thống dùng bản băm để xác thực. Sau khi xác nhận **Đổi API Key**, key cũ mất hiệu lực. Ví và đơn hàng được giữ nguyên. Cập nhật key trong kết nối nguồn hàng hiện có.
 

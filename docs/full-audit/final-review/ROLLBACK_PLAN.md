@@ -1,0 +1,8 @@
+# Kế hoạch quay lui
+
+1. Khi readiness lỗi, sai tiền, lệch kho, tăng lỗi quyền, webhook, giao trùng hoặc nghi lộ dữ liệu, dừng nhận ghi, dừng worker mới và giữ biên nhận đầu vào ở nơi bền vững. Không xác nhận thành công cho webhook bị bỏ. Ghi mốc thời gian và phiên bản, không ghi payload nhạy cảm.
+2. Chụp trạng thái cần điều tra, đối chiếu requestId, job đang thuê, lần gửi không rõ, giao dịch nguồn, phiếu và kỳ. Không tự mua, giao, hoàn hoặc nạp lại. Kế toán xác nhận riêng từng khoản chưa rõ.
+3. Dùng lại bộ web, API và worker tương thích đã kiểm tra. Giữ bảng kỳ, trigger, CHECK, cột thông báo, phiên bản mẫu tin và audit. Không chạy db push từ schema cũ. Nếu bản trước còn lỗi tiền hoặc không hiểu trạng thái worker mới, giữ chức năng đó tắt. Không khởi động hai thế hệ worker.
+4. Index mới không thay dữ liệu. Ưu tiên giữ lại. Nếu bắt buộc gỡ, so định nghĩa và biên bản trước thay đổi, chỉ DROP INDEX CONCURRENTLY từng index đã tạo ở đợt này, ngoài transaction. Không gỡ khóa duy nhất hay index dùng chung. Nếu lỗi quyền, so ACL lưu trước đó, sửa tối thiểu trong transaction và kiểm lại bằng đúng login runtime. Không cấp DDL hoặc quyền sửa kỳ để vượt readiness.
+5. Khi cần phục hồi dữ liệu, dùng database mới cách ly và bản sao đã được phép. Kiểm schema, giải mã, dấu trùng, lịch sử mẫu, bản chốt, ví, kho, đơn và hàng đợi. Áp bù sau backup theo bằng chứng, tránh ghi đè nguồn và bỏ mất giao dịch phát sinh. Giữ bí mật đúng phiên bản, không thay khóa hoặc pepper trực tiếp.
+6. Chỉ mở lại sau khi kiểm readiness, login, thu hồi phiên, phân quyền, đối soát và kiểm tra worker. Có chữ ký phụ trách kỹ thuật, chủ dữ liệu và kế toán. Khôi phục thử trong đợt này dùng dữ liệu giả, chưa xác nhận RPO/RTO vận hành.
