@@ -20,6 +20,7 @@ import {
 import { apiFetch } from '../lib/api';
 import {
   PageHeader,
+  QueryFailure,
   SurfaceCard,
 } from '../components/ui';
 
@@ -159,7 +160,7 @@ export function AccountActivityPage() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ['account-activity', category, actionFilter, search, page],
     queryFn: () => {
       const qs = new URLSearchParams({
@@ -184,8 +185,9 @@ export function AccountActivityPage() {
         subtitle="Theo dõi toàn bộ phiên đăng nhập, thay đổi hồ sơ và các thao tác quản trị được thực hiện bởi tài khoản của bạn."
       />
 
+      {error && <QueryFailure error={error} retry={() => refetch()} busy={isFetching} />}
       {/* Summary KPI Strip */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {!error && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <SurfaceCard className="p-4">
           <div className="flex items-center justify-between text-xs text-[#64706c] dark:text-slate-400">
             <span>Tổng hoạt động</span>
@@ -239,7 +241,7 @@ export function AccountActivityPage() {
             IP: {summary?.lastIpAddress || 'Nội bộ / Local'}
           </div>
         </SurfaceCard>
-      </div>
+      </div>}
 
       {/* Filters */}
       <SurfaceCard className="flex flex-wrap items-center gap-2.5 p-3.5">
@@ -310,7 +312,7 @@ export function AccountActivityPage() {
               </tr>
             </thead>
             <tbody>
-              {isLoading ? (
+              {error ? null : isLoading ? (
                 <tr>
                   <td
                     colSpan={5}

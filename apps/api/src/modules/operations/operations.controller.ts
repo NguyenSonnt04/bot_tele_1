@@ -12,7 +12,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
@@ -20,6 +20,7 @@ import {
   IsIn,
   IsInt,
   IsOptional,
+  ValidateIf,
   IsString,
   ValidateNested,
 } from 'class-validator';
@@ -37,6 +38,9 @@ import { buildSafeCsv } from '../../common/csv.util';
 import { StaffService } from './staff.service';
 import { OperationsService } from './operations.service';
 
+// Reject JSON strings such as "false" before implicit conversion to true.
+const rawInput = () => Transform(({ obj, key }) => obj[key], { toClassOnly: true });
+
 class PermissionItemDto {
   @IsInt()
   botId: number;
@@ -46,21 +50,26 @@ class PermissionItemDto {
 }
 
 class CreateStaffDto {
+  @rawInput()
   @IsString()
   username: string;
 
+  @rawInput()
   @IsString()
   password: string;
 
-  @IsOptional()
+  @rawInput()
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   isSuperAdmin?: boolean;
 
-  @IsOptional()
+  @rawInput()
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   isActive?: boolean;
 
-  @IsOptional()
+  @rawInput()
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   canOwnBots?: boolean;
 
@@ -76,19 +85,23 @@ class CreateStaffDto {
 }
 
 class UpdateStaffDto {
+  @rawInput()
   @IsOptional()
   @IsString()
   password?: string;
 
-  @IsOptional()
+  @rawInput()
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   isSuperAdmin?: boolean;
 
-  @IsOptional()
+  @rawInput()
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   isActive?: boolean;
 
-  @IsOptional()
+  @rawInput()
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   canOwnBots?: boolean;
 

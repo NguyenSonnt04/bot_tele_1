@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Check, Eye, EyeOff, Moon, Sun } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
+import { clearQuerySessionCache } from '../lib/queryCache';
 import { useTheme } from '../lib/theme';
 
 const BRAND_NAME = import.meta.env.VITE_BRAND_NAME || 'BotDesk';
@@ -75,6 +76,7 @@ export function LoginPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError(null);
     setLoading(true);
     try {
@@ -82,9 +84,10 @@ export function LoginPage() {
         method: 'POST',
         body: JSON.stringify({ username, password }),
       });
+      clearQuerySessionCache();
       qc.clear();
       setAuthToken(res.accessToken);
-      navigate('/admin/dashboard', { replace: true });
+      navigate('/admin', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Đăng nhập thất bại');
     } finally {

@@ -30,6 +30,7 @@ import { apiFetch } from '../lib/api';
 import {
   Modal,
   pageTitle,
+  QueryFailure,
   Toast,
   ToastState,
   ToggleSwitch,
@@ -161,7 +162,7 @@ export function AccountSubscriptionPage() {
     setToast({ id: Date.now(), msg, tone });
   };
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ['account-subscription'],
     queryFn: () => apiFetch<SubscriptionResponse>('/admin/account/subscription'),
   });
@@ -340,7 +341,7 @@ export function AccountSubscriptionPage() {
 
   return (
     <div className="space-y-3">
-      {isLoading || !current || !usage ? (
+      {error ? <QueryFailure error={error} retry={() => refetch()} busy={isFetching} /> : isLoading || !current || !usage ? (
         <div className="rounded-2xl border border-neutral-200 bg-gradient-to-b from-neutral-50 via-neutral-50 to-white px-4 pt-4 pb-6 sm:px-7 sm:pt-5 sm:pb-7 dark:border-white/[0.07] dark:from-white/[0.03] dark:via-[#111715] dark:to-[#0f1412]">
           <div className="mb-5 flex flex-col items-center gap-2.5">
             <div className="skeleton-shimmer h-7 w-72 rounded-lg" />

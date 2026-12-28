@@ -23,6 +23,7 @@ import { Button } from '../components/ui/button';
 import {
   NoticeBanner,
   PageHeader,
+  QueryFailure,
   SurfaceCard,
   ToggleSwitch,
 } from '../components/ui';
@@ -31,6 +32,7 @@ function SortableCategoryRow({
   cat,
   botId,
   sortMode,
+  busy,
   onToggle,
   onEdit,
   onDelete,
@@ -38,6 +40,7 @@ function SortableCategoryRow({
   cat: CategoryItem;
   botId: string;
   sortMode: boolean;
+  busy: boolean;
   onToggle: (c: CategoryItem) => void;
   onEdit: (c: CategoryItem) => void;
   onDelete: (c: CategoryItem) => void;
@@ -96,6 +99,7 @@ function SortableCategoryRow({
       <td className="px-4 py-3">
         <ToggleSwitch
           checked={cat.isActive}
+          disabled={busy}
           label={`Bật/tắt ${cat.name}`}
           onChange={() => onToggle(cat)}
         />
@@ -109,12 +113,14 @@ function SortableCategoryRow({
             </Link>
           </Button>
           <Button size="toolbar" variant="toolbarSecondary"
+            disabled={busy}
             onClick={() => onEdit(cat)}
           >
             <Pencil className="h-3 w-3" />
             Sửa
           </Button>
           <Button size="icon-sm" variant="ghost"
+            disabled={busy}
             onClick={() => onDelete(cat)}
             className="text-[#8b9490] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400 cursor-pointer"
             title="Xoá danh mục"
@@ -140,7 +146,7 @@ export function CategoriesPage() {
 
   const sensors = useSensors(useSensor(PointerSensor));
 
-  const { data: categories = [], isLoading } = useQuery({
+  const { data: categories = [], isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ['categories', botId],
     queryFn: () =>
       apiFetch<CategoryItem[]>(`/admin/categories?bot_id=${botId}`),
@@ -149,20 +155,26 @@ export function CategoriesPage() {
 
   const displayList = localOrder ?? categories;
 
+  const invalidateCatalog = () => Promise.all(['categories', 'products', 'shop-catalog'].map(
+    name => qc.invalidateQueries({ queryKey: [name, botId] }),
+  ));
+  const showError = (err: Error) => setNotice({ msg: err.message, tone: 'error' });
+
   const toggleMutation = useMutation({
     mutationFn: (cat: CategoryItem) =>
       apiFetch(`/admin/categories/${cat.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ isActive: !cat.isActive }),
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['categories', botId] }),
+    onSuccess: invalidateCatalog,
+    onError: showError,
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: number) =>
       apiFetch(`/admin/categories/${id}`, { method: 'DELETE' }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['categories', botId] });
+    onSuccess: async () => {
+      await invalidateCatalog();
       setNotice({ msg: 'Đã xoá danh mục.', tone: 'success' });
     },
     onError: (err) =>
@@ -175,14 +187,16 @@ export function CategoriesPage() {
         method: 'POST',
         body: JSON.stringify({ botId: Number(botId), orderedIds }),
       }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['categories', botId] });
+    onError: showError,
+    onSuccess: async () => {
+      await invalidateCatalog();
       setSortMode(false);
       setLocalOrder(null);
       setNotice({ msg: 'Đã lưu thứ tự hiển thị mới.', tone: 'success' });
     },
   });
 
+  const busy = toggleMutation.isPending || deleteMutation.isPending || reorderMutation.isPending;
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
@@ -212,6 +226,7 @@ export function CategoriesPage() {
                   type="button"
                   size="toolbar"
                   variant="toolbarSecondary"
+                  disabled={busy}
                   onClick={() => {
                     setSortMode(false);
                     setLocalOrder(null);
@@ -223,6 +238,7 @@ export function CategoriesPage() {
                   type="button"
                   size="toolbar"
                   variant="toolbarPrimary"
+                  disabled={busy || !!error}
                   onClick={() => reorderMutation.mutate(displayList.map((c) => c.id))}
                 >
                   Lưu thứ tự
@@ -233,6 +249,7 @@ export function CategoriesPage() {
                 type="button"
                 size="toolbar"
                 variant="toolbarSecondary"
+                disabled={busy || !!error || categories.length < 2}
                 onClick={() => {
                   setLocalOrder(categories);
                   setSortMode(true);
@@ -246,6 +263,7 @@ export function CategoriesPage() {
               type="button"
               size="toolbar"
               variant="toolbarPrimary"
+              disabled={busy || !!error || isLoading || sortMode}
               onClick={() => {
                 setEditing(undefined);
                 setShowForm(true);
@@ -258,6 +276,7 @@ export function CategoriesPage() {
         }
       />
 
+      {error && <QueryFailure error={error} retry={() => refetch()} busy={isFetching} />}
       {notice && (
         <NoticeBanner
           message={notice.msg}
@@ -275,7 +294,7 @@ export function CategoriesPage() {
           onOpenCategory={setEditing}
           onClose={() => setShowForm(false)}
           onSaved={() => {
-            qc.invalidateQueries({ queryKey: ['categories', botId] });
+            void invalidateCatalog();
             setShowForm(false);
             setNotice({ msg: 'Đã lưu danh mục thành công.', tone: 'success' });
           }}
@@ -300,7 +319,7 @@ export function CategoriesPage() {
                 </tr>
               </thead>
               <tbody>
-                {isLoading ? (
+                {error ? null : isLoading ? (
                   <tr>
                     <td colSpan={5} className="px-4 py-8 text-center text-xs text-[#8b9490]">
                       Đang tải danh mục...
@@ -322,7 +341,8 @@ export function CategoriesPage() {
                         key={cat.id}
                         cat={cat}
                         botId={botId}
-                        sortMode={sortMode}
+                        sortMode={sortMode && !reorderMutation.isPending}
+                        busy={busy || sortMode}
                         onToggle={(c) => toggleMutation.mutate(c)}
                         onEdit={(cat) => { setEditing(cat); setShowForm(true); }}
                         onDelete={(c) => {

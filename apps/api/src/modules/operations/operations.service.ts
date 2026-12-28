@@ -3,17 +3,16 @@ import {
   ForbiddenException,
   Injectable,
 } from '@nestjs/common';
-import { OrderStatus, OutboxLane, Prisma } from '@prisma/client';
-import { randomBytes } from 'crypto';
+import { OrderStatus, Prisma } from '@prisma/client';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { AuditService } from '../../common/audit/audit.service';
 import { assertBotAccess } from '../../common/guards/bot-access';
+import { publicAuditItem } from '../../common/audit/audit.service';
 
 @Injectable()
 export class OperationsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly audit: AuditService,
   ) {}
 
   async listAuditLogs(actor: { id: bigint; isSuperAdmin: boolean }, params: {
@@ -103,13 +102,13 @@ export class OperationsService {
         totalPages: Math.max(1, Math.ceil(total / pageSize)),
       },
       actions: distinctActions.map((a) => a.action),
-      items,
+      items: items.map(publicAuditItem),
     };
   }
 
   async getBroadcastSummary(botId: bigint, actorId: bigint) {
     await assertBotAccess(this.prisma, actorId, botId, ['OWNER']);
-    const [allActiveCount, blockedCount, buyersCount, recentJobs] =
+    const [allActiveCount, blockedCount, buyersCount, campaigns] =
       await Promise.all([
         this.prisma.botUser.count({ where: { botId, isBlocked: false, adminBlocked: false } }),
         this.prisma.botUser.count({ where: { botId, OR: [{ isBlocked: true }, { adminBlocked: true }] } }),
@@ -120,52 +119,26 @@ export class OperationsService {
             orders: { some: { botId, status: OrderStatus.DELIVERED } },
           },
         }),
-        this.prisma.jobOutbox.findMany({
-          where: { botId, jobType: 'BROADCAST_MESSAGE' },
-          orderBy: { id: 'desc' },
-          take: 500,
-          select: {
-            id: true,
-            status: true,
-            payloadJson: true,
-            createdAt: true,
-          },
-        }),
+        this.prisma.$queryRaw<{
+          batchId: string; text: string; audience: string; createdAt: Date;
+          total: number; done: number; skipped: number; failed: number; pending: number;
+        }[]>`
+          WITH batches AS (
+            SELECT COALESCE(payload_json->>'batchId', 'job-' || id) AS batch,
+                   MAX(id) AS latest, COUNT(*)::int AS total,
+                   COUNT(*) FILTER (WHERE status = 'DONE' AND last_error IS NULL)::int AS done,
+                   COUNT(*) FILTER (WHERE status = 'DONE' AND last_error IS NOT NULL)::int AS skipped,
+                   COUNT(*) FILTER (WHERE status = 'FAILED')::int AS failed,
+                   COUNT(*) FILTER (WHERE status IN ('PENDING', 'PROCESSING'))::int AS pending
+            FROM job_outbox WHERE bot_id = ${botId} AND job_type = 'BROADCAST_MESSAGE'
+            GROUP BY 1 ORDER BY latest DESC LIMIT 15
+          )
+          SELECT b.batch AS "batchId", LEFT(COALESCE(j.payload_json->>'text',''), 140) AS text,
+                 COALESCE(j.payload_json->>'audience', 'ALL_ACTIVE') AS audience, j.created_at AS "createdAt",
+                 b.total, b.done, b.skipped, b.failed, b.pending
+          FROM batches b JOIN job_outbox j ON j.id = b.latest ORDER BY b.latest DESC
+        `,
       ]);
-
-    const batchMap = new Map<
-      string,
-      {
-        batchId: string;
-        text: string;
-        audience: string;
-        createdAt: Date;
-        total: number;
-        done: number;
-        pending: number;
-        failed: number;
-      }
-    >();
-
-    for (const job of recentJobs) {
-      const p = (job.payloadJson ?? {}) as Record<string, unknown>;
-      const batchId = String(p.batchId ?? `job-${job.id}`);
-      const existing = batchMap.get(batchId) ?? {
-        batchId,
-        text: String(p.text ?? '').slice(0, 140),
-        audience: String(p.audience ?? 'ALL_ACTIVE'),
-        createdAt: job.createdAt,
-        total: 0,
-        done: 0,
-        pending: 0,
-        failed: 0,
-      };
-      existing.total += 1;
-      if (job.status === 'DONE') existing.done += 1;
-      else if (job.status === 'FAILED') existing.failed += 1;
-      else existing.pending += 1;
-      batchMap.set(batchId, existing);
-    }
 
     return {
       recipients: {
@@ -173,7 +146,7 @@ export class OperationsService {
         buyersCount,
         blockedCount,
       },
-      campaigns: Array.from(batchMap.values()).slice(0, 15),
+      campaigns,
     };
   }
 
@@ -201,57 +174,33 @@ export class OperationsService {
       );
     }
 
-    const targets = await this.prisma.botUser.findMany({
-      where: {
-        botId: dto.botId,
-        isBlocked: false, adminBlocked: false,
-        ...(dto.audience === 'BUYERS_ONLY'
-        ? { orders: { some: { botId: dto.botId, status: OrderStatus.DELIVERED } } }
-          : {}),
-      },
-      select: { id: true },
-    });
-
-    if (targets.length === 0) {
-      throw new BadRequestException(
-        'Không có khách hàng nào phù hợp đối tượng nhận để gửi tin.',
-      );
-    }
-
-    const batchId = `BC-${Date.now().toString(36).toUpperCase()}-${randomBytes(2).toString('hex').toUpperCase()}`;
-
-    await this.prisma.jobOutbox.createMany({
-      data: targets.map((u) => ({
-        botId: dto.botId,
-        lane: OutboxLane.BROADCAST,
-        jobType: 'BROADCAST_MESSAGE',
-        payloadJson: {
-          batchId,
-          audience: dto.audience,
-          botUserId: Number(u.id),
-          text,
-          ...(buttonLabel && buttonUrl ? { buttonLabel, buttonUrl } : {}),
-        },
-      })),
-    });
-
-    await this.audit.log({
-      actorId,
-      botId: dto.botId,
-      action: 'BROADCAST_SEND',
-      targetType: 'job_outbox',
-      targetId: batchId,
-      metadataRedacted: {
-        audience: dto.audience,
-        queuedCount: targets.length,
-        preview: text.slice(0, 80),
-      },
+    if ([...text].length > 4096) throw new BadRequestException('Tin nhắn không được vượt quá 4.096 ký tự.');
+    const batchId = 'BC-' + randomUUID();
+    const payload = JSON.stringify({ batchId, audience: dto.audience, text,
+      ...(buttonLabel && buttonUrl ? { buttonLabel, buttonUrl } : {}) });
+    const queuedCount = await this.prisma.$transaction(async tx => {
+      const buyers = dto.audience === 'BUYERS_ONLY' ? Prisma.sql`AND EXISTS (
+        SELECT 1 FROM orders o WHERE o.bot_id = u.bot_id AND o.bot_user_id = u.id AND o.status = 'DELIVERED'
+      )` : Prisma.empty;
+      const count = await tx.$executeRaw`
+        INSERT INTO job_outbox (bot_id, lane, job_type, payload_json, updated_at)
+        SELECT u.bot_id, 'BROADCAST', 'BROADCAST_MESSAGE',
+               ${payload}::jsonb || jsonb_build_object('botUserId', u.id::text), NOW() AT TIME ZONE 'UTC'
+        FROM bot_users u
+        WHERE u.bot_id = ${dto.botId} AND NOT u.is_blocked AND NOT u.admin_blocked ${buyers}
+      `;
+      if (!count) throw new BadRequestException('Không có khách hàng nào phù hợp đối tượng nhận để gửi tin.');
+      await tx.auditLog.create({ data: {
+        actorId, botId: dto.botId, action: 'BROADCAST_SEND', targetType: 'job_outbox', targetId: batchId,
+        metadataRedacted: { audience: dto.audience, queuedCount: count },
+      } });
+      return count;
     });
 
     return {
       batchId,
-      queuedCount: targets.length,
-      message: `Đã đưa ${targets.length} tin nhắn vào hàng đợi Broadcast (tự chống rate-limit Telegram).`,
+      queuedCount,
+      message: `Đã đưa ${queuedCount} tin nhắn vào hàng đợi Broadcast (tự chống rate-limit Telegram).`,
     };
   }
 }

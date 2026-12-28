@@ -17,6 +17,7 @@ import { apiFetch } from '../lib/api';
 import {
   NoticeBanner,
   PageHeader,
+  QueryFailure,
   SurfaceCard,
   TelegramLogo,
 } from '../components/ui';
@@ -34,6 +35,7 @@ interface BroadcastSummary {
     createdAt: string;
     total: number;
     done: number;
+    skipped?: number;
     pending: number;
     failed: number;
   }[];
@@ -67,7 +69,7 @@ export function BroadcastPage() {
   });
   const activeBot = bots.find((b) => String(b.id) === botId) ?? bots[0];
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ['broadcast-summary', botId],
     queryFn: () =>
       apiFetch<BroadcastSummary>(`/admin/broadcast/summary?bot_id=${botId}`),
@@ -115,7 +117,7 @@ export function BroadcastPage() {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim()) return;
+    if (!text.trim() || error || !targetCount || sendMutation.isPending) return;
     if (
       window.confirm(
         `Xác nhận gửi tin nhắn Broadcast tới ${targetCount} khách hàng qua hàng đợi Outbox?`,
@@ -140,6 +142,7 @@ export function BroadcastPage() {
         subtitle="Gửi thông báo khuyến mãi, cập nhật kho qua làn BROADCAST riêng biệt (không làm chậm đơn hàng, tự xử lý rate-limit Telegram)."
       />
 
+      {error && <QueryFailure error={error} retry={() => refetch()} busy={isFetching} />}
       {notice && (
         <NoticeBanner
           message={notice.msg}
@@ -258,7 +261,7 @@ export function BroadcastPage() {
               </span>
               <Button size="toolbar" variant="toolbarPrimary"
                 type="submit"
-                disabled={sendMutation.isPending || targetCount === 0}
+                disabled={sendMutation.isPending || !!error || targetCount === 0}
               >
                 <Send className="h-3.5 w-3.5" />
                 {sendMutation.isPending ? 'Đang xếp hàng...' : 'Bắt đầu gửi tin'}
@@ -347,7 +350,7 @@ export function BroadcastPage() {
               </tr>
             </thead>
             <tbody>
-              {isLoading ? (
+              {error ? null : isLoading ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-8 text-center text-xs text-[#8b9490]">
                     Đang tải lịch sử...
@@ -379,11 +382,16 @@ export function BroadcastPage() {
                     <td className="px-4 py-3 whitespace-nowrap">
                       <div className="flex items-center gap-1.5 text-[11px] font-semibold">
                         <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
-                          Xong {c.done}/{c.total}
+                          Đã gửi {c.done}/{c.total}
                         </span>
                         {c.pending > 0 && (
                           <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-700">
                             Chờ {c.pending}
+                          </span>
+                        )}
+                        {!!c.skipped && c.skipped > 0 && (
+                          <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
+                            Bỏ qua {c.skipped}
                           </span>
                         )}
                         {c.failed > 0 && (

@@ -61,7 +61,21 @@ test('changing bots while a ticket request is pending never shows the old bot or
     await page.getByText(/Second request/).first().click();
     await page.waitForURL(/ticket_id=23/);
     assert.equal(await draft.inputValue(), '');
+    await draft.fill('only for Second');
+    await page.goBack();
+    await page.getByRole('heading', { name: /Ticket #22/ }).waitFor();
+    assert.equal(await draft.inputValue(), 'only for Beta');
+    await page.goForward();
+    await page.getByRole('heading', { name: /Ticket #23/ }).waitFor();
+    assert.equal(await draft.inputValue(), 'only for Second');
     assert.equal(await page.getByText(/Alpha request/).count(), 0);
+    await page.getByRole('button', { name: /Chọn bot, đang xem Beta/ }).click();
+    await page.getByText('Alpha', { exact: true }).first().click();
+    await page.getByText(/Alpha request/).first().waitFor();
+    assert.equal(await draft.count(), 0);
+    await page.goBack();
+    await page.getByRole('heading', { name: /Ticket #23/ }).waitFor();
+    assert.equal(await draft.inputValue(), '');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

@@ -15,7 +15,7 @@ import {
   PlanCode,
 } from '@bot/shared';
 import { apiFetch } from '../lib/api';
-import { pageTitle, Toast, ToastState, ToggleSwitch } from '../components/ui';
+import { pageTitle, QueryFailure, Toast, ToastState, ToggleSwitch } from '../components/ui';
 
 type LeftInfoTab = 'profile' | 'subscription';
 type EditableField = 'fullName' | 'email' | 'phone' | 'telegramHandle' | 'bio';
@@ -174,12 +174,12 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
     setToast({ id: Date.now(), msg, tone });
   };
 
-  const { data: profile, isLoading } = useQuery({
+  const { data: profile, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['account-profile'],
     queryFn: () => apiFetch<ProfileResponse>('/admin/account/profile'),
   });
 
-  const { data: subscription, isLoading: subLoading } = useQuery({
+  const { data: subscription, isLoading: subLoading, error: subError, refetch: refetchSub, isFetching: fetchingSub } = useQuery({
     queryKey: ['account-subscription'],
     queryFn: () => apiFetch<SubscriptionResponse>('/admin/account/subscription'),
     enabled: showSubscription && leftTab === 'subscription',
@@ -498,7 +498,7 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
         </nav>
       </div>
 
-      {isLoading || !profile ? (
+      {error ? <QueryFailure error={error} retry={() => refetch()} busy={isFetching} /> : isLoading || !profile ? (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-10">
           <div className="space-y-3 lg:col-span-4">
             <div className="skeleton-shimmer h-5 w-32 rounded" />
@@ -578,7 +578,7 @@ export function AccountProfilePage({ showSubscription }: { showSubscription: boo
                     </p>
                   </div>
 
-                  {subLoading || !subscription ? (
+                  {subError ? <QueryFailure error={subError} retry={() => refetchSub()} busy={fetchingSub} /> : subLoading || !subscription ? (
                     <div className="border-t border-neutral-200 pt-3 text-xs text-[#8b9490] dark:border-white/[0.07]">
                       Đang tải thông tin gói...
                     </div>

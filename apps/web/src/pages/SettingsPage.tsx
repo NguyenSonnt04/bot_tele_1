@@ -15,7 +15,7 @@ import { SecuritySettings } from '../components/SecuritySettings';
 import { Button } from '../components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Switch } from '../components/ui/switch';
-import { apiFetch } from '../lib/api';
+import { apiFetch, currentSessionId } from '../lib/api';
 import { useTheme } from '../lib/theme';
 
 interface SystemSettings {
@@ -70,10 +70,10 @@ function GeneralSettings() {
   return (
     <div>
       <div className="mb-4 rounded-xl border border-primary-500/20 bg-primary-500/5 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
-        Các lựa chọn bên dưới được dùng làm mặc định cho toàn bộ hệ thống. Chỉ quản trị viên mới có thể thay đổi.
+        Chỉ quản trị viên hệ thống có thể thay đổi các giá trị mặc định. Trang mở đầu áp dụng sau lần đăng nhập tiếp theo.
       </div>
       <div className="border-y border-border">
-        <SettingRow label="Ngôn ngữ hệ thống" description="Ngôn ngữ mặc định cho màn quản trị.">
+        <SettingRow label="Ngôn ngữ hệ thống" description="Lưu ngôn ngữ mặc định. Giao diện quản trị hiện vẫn dùng tiếng Việt.">
           <Select value={settings.data?.language ?? ''} disabled={!settings.data || !canEdit} onValueChange={value => update({ language: value })}>
             <SelectTrigger className="w-36" aria-label="Ngôn ngữ hệ thống"><SelectValue placeholder="Chọn ngôn ngữ" /></SelectTrigger>
             <SelectContent>
@@ -82,7 +82,7 @@ function GeneralSettings() {
             </SelectContent>
           </Select>
         </SettingRow>
-        <SettingRow label="Múi giờ" description="Dùng khi hiển thị thời gian đơn hàng, nhật ký và báo cáo.">
+        <SettingRow label="Múi giờ" description="Lưu múi giờ mặc định. Đối soát và chốt sổ vẫn theo giờ Việt Nam (UTC+7).">
           <Select value={settings.data?.timezone ?? ''} disabled={!settings.data || !canEdit} onValueChange={value => update({ timezone: value })}>
             <SelectTrigger className="w-48" aria-label="Múi giờ hệ thống"><SelectValue placeholder="Chọn múi giờ" /></SelectTrigger>
             <SelectContent>
@@ -93,7 +93,7 @@ function GeneralSettings() {
             </SelectContent>
           </Select>
         </SettingRow>
-        <SettingRow label="Tiền tệ mặc định" description="Đơn vị tiền tệ dùng trong doanh thu và báo cáo.">
+        <SettingRow label="Tiền tệ mặc định" description="Giao dịch và báo cáo nội địa vẫn dùng VND. Lựa chọn này không quy đổi số tiền.">
           <Select value={settings.data?.currency ?? ''} disabled={!settings.data || !canEdit} onValueChange={value => update({ currency: value })}>
             <SelectTrigger className="w-44" aria-label="Tiền tệ mặc định"><SelectValue placeholder="Chọn tiền tệ" /></SelectTrigger>
             <SelectContent>
@@ -136,46 +136,88 @@ type NotificationKey = 'browser' | 'security' | 'service' | 'orders';
 const defaultNotifications: Record<NotificationKey, boolean> = { browser: true, security: true, service: true, orders: true };
 
 function NotificationSettings() {
-  const [preferences, setPreferences] = useState(defaultNotifications);
+  const identity = useQuery({
+    queryKey: ['auth-me'], queryFn: () => apiFetch<{ id: string | number }>('/auth/me'), retry: false,
+  });
+  const account = String(identity.data?.id ?? '');
+  if (identity.isPending) return <p role="status">Đang xác minh tài khoản…</p>;
+  if (identity.isError || !/^[1-9]\d*$/.test(account)) return <div role="alert" className="text-sm text-destructive">
+    Không xác minh được tài khoản.
+    <Button variant="link" size="toolbar" disabled={identity.isFetching} onClick={() => identity.refetch()}>Thử lại</Button>
+  </div>;
+  return <AccountNotifications key={account} storageKey={'botdesk_notification_preferences:' + account} />;
+}
+
+function loadPreferences(key: string) {
+  try {
+    // The legacy unscoped value has no reliable owner. Never import it.
+    const raw = localStorage.getItem(key);
+    if (raw === null) return { preferences: defaultNotifications, error: '' };
+    const value: unknown = JSON.parse(raw);
+    if (value && typeof value === 'object' && !Array.isArray(value) &&
+        Object.keys(value).length === Object.keys(defaultNotifications).length &&
+        Object.keys(defaultNotifications).every(k => typeof (value as Record<string, unknown>)[k] === 'boolean')) {
+      return { preferences: value as typeof defaultNotifications, error: '' };
+    }
+  } catch { /* Report malformed JSON and inaccessible storage below. */ }
+  return { preferences: defaultNotifications, error: 'Không đọc được tùy chọn đã lưu. Đang hiển thị giá trị mặc định.' };
+}
+
+function AccountNotifications({ storageKey }: { storageKey: string }) {
+  const [session] = useState(currentSessionId);
+  const [{ preferences, error }, setState] = useState(() => loadPreferences(storageKey));
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem('botdesk_notification_preferences');
-      if (raw) setPreferences({ ...defaultNotifications, ...JSON.parse(raw) });
-    } catch {
-      // Keep safe defaults when browser storage is unavailable.
-    }
-  }, []);
+    const refresh = (event: StorageEvent) => {
+      if (event.key !== storageKey && event.key !== null) return;
+      setSaved(false);
+      setState(loadPreferences(storageKey));
+    };
+    window.addEventListener('storage', refresh);
+    return () => window.removeEventListener('storage', refresh);
+  }, [storageKey]);
 
   const update = (key: NotificationKey, value: boolean) => {
     const next = { ...preferences, [key]: value };
-    setPreferences(next);
-    setSaved(true);
-    localStorage.setItem('botdesk_notification_preferences', JSON.stringify(next));
-    window.setTimeout(() => setSaved(false), 1800);
+    setSaved(false);
+    try {
+      if (!session || session !== currentSessionId()) {
+        setState({ preferences, error: 'Phiên đăng nhập đã thay đổi. Hãy tải lại trang.' });
+        return;
+      }
+      const raw = JSON.stringify(next);
+      localStorage.setItem(storageKey, raw);
+      if (localStorage.getItem(storageKey) !== raw) throw new Error();
+      setState({ preferences: next, error: '' });
+      setSaved(true);
+    } catch {
+      setState({ preferences, error: 'Không lưu được tùy chọn. Hãy kiểm tra quyền lưu trữ của trình duyệt.' });
+    }
   };
 
   return (
     <div>
       <div className="mb-4 rounded-xl border border-border bg-muted/25 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
-        Tùy chọn này áp dụng cho thông báo của tài khoản đang đăng nhập trên trình duyệt hiện tại.
+        Các lựa chọn này chỉ được lưu cho tài khoản của bạn trên trình duyệt này. Chúng không bật gửi cảnh báo
+        và không đồng bộ sang thiết bị khác. Thông báo hỗ trợ khách hàng được cài riêng theo từng bot.
       </div>
       <div className="border-y border-border">
-        <SettingRow label="Thông báo trên trình duyệt" description="Hiển thị thông báo khi có sự kiện cần xử lý.">
+        <SettingRow label="Thông báo trên trình duyệt" description="Tùy chọn hiển thị sự kiện cần xử lý.">
           <Switch checked={preferences.browser} onCheckedChange={value => update('browser', value)} aria-label="Thông báo trên trình duyệt" />
         </SettingRow>
         <SettingRow label="Cảnh báo bảo mật" description="Đăng nhập mới, đổi mật khẩu hoặc phiên đăng nhập bất thường.">
           <Switch checked={preferences.security} onCheckedChange={value => update('security', value)} aria-label="Cảnh báo bảo mật" />
         </SettingRow>
-        <SettingRow label="Lỗi dịch vụ và bot" description="Cảnh báo khi bot mất kết nối hoặc hệ thống gặp lỗi.">
+        <SettingRow label="Lỗi dịch vụ và bot" description="Sự cố mất kết nối bot hoặc lỗi hệ thống.">
           <Switch checked={preferences.service} onCheckedChange={value => update('service', value)} aria-label="Lỗi dịch vụ và bot" />
         </SettingRow>
-        <SettingRow label="Đơn hàng mới" description="Thông báo khi phát sinh đơn hàng cần xử lý.">
+        <SettingRow label="Đơn hàng mới" description="Đơn hàng mới cần xử lý.">
           <Switch checked={preferences.orders} onCheckedChange={value => update('orders', value)} aria-label="Đơn hàng mới" />
         </SettingRow>
       </div>
-      {saved && <p role="status" className="mt-3 text-xs text-muted-foreground">Đã lưu tùy chọn thông báo.</p>}
+      {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+      {saved && <p role="status" className="mt-3 text-xs text-muted-foreground">Đã lưu tùy chọn trên trình duyệt này.</p>}
     </div>
   );
 }

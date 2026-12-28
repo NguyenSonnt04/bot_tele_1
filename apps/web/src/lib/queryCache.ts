@@ -2,18 +2,8 @@ import { currentSessionId } from './api';
 import { QueryClient } from '@tanstack/react-query';
 
 const CACHE_KEY = 'botdesk_rq_snap_v1';
-const PERSISTED_ROOT_KEYS = new Set([
-  'auth-me',
-  'bots',
-  'account-subscription',
-  'account-profile',
-  'dashboard',
-  'categories',
-  'products',
-  'orders',
-  'users',
-  'tickets',
-]);
+// Keep admin identities, sales, balances, customer information and tickets in memory only.
+const PERSISTED_ROOT_KEYS = new Set(['bots', 'categories', 'products']);
 
 interface CachedEntry {
   queryKey: unknown[];
@@ -35,8 +25,13 @@ export function hydrateQueryClientFromSession(queryClient: QueryClient) {
     const { sid, entries } = JSON.parse(raw) as { sid: string; entries: CachedEntry[] };
     if (!sid || sid !== currentSessionId() || !Array.isArray(entries)) return clearQuerySessionCache();
 
+    // Drop legacy snapshots containing customer or account data before rendering.
+    if (entries.some(entry => !Array.isArray(entry.queryKey) || !PERSISTED_ROOT_KEYS.has(String(entry.queryKey[0])))) {
+      return clearQuerySessionCache();
+    }
+
     for (const entry of entries) {
-      if (!Array.isArray(entry.queryKey) || !PERSISTED_ROOT_KEYS.has(String(entry.queryKey[0])) || entry.data === undefined) continue;
+      if (entry.data === undefined) continue;
       // updatedAt: 1 keeps UI rendered immediately with zero flicker while triggering
       // a silent background refresh to fetch the latest server data.
       queryClient.setQueryData(entry.queryKey, entry.data, { updatedAt: 1 });
@@ -76,7 +71,8 @@ export function attachQuerySessionPersistence(queryClient: QueryClient) {
   };
 
   return queryClient.getQueryCache().subscribe((event) => {
-    if (event.type === 'updated' && event.action.type === 'success') {
+    if (event.type === 'updated' && event.action.type === 'success'
+      && PERSISTED_ROOT_KEYS.has(String(event.query.queryKey[0]))) {
       if (timer) clearTimeout(timer);
       timer = setTimeout(flush, 120, currentSessionId());
     }

@@ -1,14 +1,12 @@
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { config } from 'dotenv';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
-
-config({ path: resolve(__dirname, '../../../../.env') });
+import { databaseReady } from '../modules/health/database-readiness';
 
 // Nest needs the decorator metadata emitted by the API build.
 const loadApi = createRequire(resolve(__dirname, '../../dist/src/app.module.js'));
@@ -109,6 +107,59 @@ describe('Bot API authorization', () => {
     await Promise.all(['ownerA', 'ownerB', 'super', 'INVENTORY', 'SUPPORT', 'ACCOUNTANT'].map(login));
   }, 30_000);
 
+  it('returns 503 only on the readiness endpoint when the database cannot respond', async () => {
+    const db = app.get<PrismaClient>(loadApi('./common/prisma/prisma.service').PrismaService);
+    expect((await request('ownerA', 'health/ready')).status).toBe(200);
+    const probe = vi.spyOn(db, '$queryRaw').mockRejectedValue(new Error('simulated outage'));
+    try {
+      const ready = await request('ownerA', 'health/ready');
+      expect(ready.status).toBe(503);
+      expect(await ready.json()).toMatchObject({ status: 'degraded', db: 'error' });
+      expect((await request('ownerA', 'health')).status).toBe(200);
+    } finally {
+      probe.mockRestore();
+    }
+    expect((await request('ownerA', 'health/ready')).status).toBe(200);
+  });
+
+  it('rejects a read-only database even when SELECT 1 succeeds', async () => {
+    await prisma.$transaction(async tx => {
+      await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+      expect(await databaseReady(tx)).toBe(false);
+    });
+  });
+
+  it('rejects missing database safeguards and recovers after rollback', async () => {
+    await prisma.$transaction(async tx => {
+      expect(await databaseReady(tx)).toBe(true);
+      expect(await databaseReady(tx, true, true)).toBe(false); // DDL owner cannot serve production.
+      await tx.$executeRaw`SAVEPOINT before_drift`;
+      await tx.$executeRaw`ALTER TABLE product_accounts DISABLE TRIGGER trg_guard_supplier_insert_batch`;
+      expect(await databaseReady(tx)).toBe(false);
+      await tx.$executeRaw`ROLLBACK TO SAVEPOINT before_drift`;
+      await tx.$executeRaw`ALTER TABLE bots DROP CONSTRAINT bots_valid_reward_quantity`;
+      expect(await databaseReady(tx)).toBe(false);
+      await tx.$executeRaw`ROLLBACK TO SAVEPOINT before_drift`;
+      await tx.$executeRaw`ALTER TABLE notification_recipients RENAME COLUMN deposits TO missing_deposits`;
+      expect(await databaseReady(tx)).toBe(false);
+      await tx.$executeRaw`ROLLBACK TO SAVEPOINT before_drift`;
+      expect(await databaseReady(tx)).toBe(true);
+    });
+  });
+
+  it('only accepts explicit boolean consent for customer answers', async () => {
+    const row = await prisma.notificationRecipient.create({ data: {
+      botId: BigInt(botA), chatId: '101', chatType: 'private', title: 'Test',
+    } });
+    const path = `admin/bots/${botA}/recipients/${row.id}`;
+    for (const value of ['false', 'true', null, 1]) {
+      expect((await request('ownerA', path, 'PATCH', { includeFormAnswer: value })).status).toBe(400);
+    }
+    expect((await request('ownerB', path, 'PATCH', { includeFormAnswer: true })).status).toBe(403);
+    expect((await request('ownerA', path, 'PATCH', { includeFormAnswer: true })).status).toBe(200);
+    expect((await prisma.notificationRecipient.findUniqueOrThrow({ where: { id: row.id } })).includeFormAnswer).toBe(true);
+  });
+
   afterAll(async () => {
     await app?.close();
     const botId = { in: botIds };
@@ -184,6 +235,111 @@ describe('Bot API authorization', () => {
     expect(jobs).toEqual([{ botId: BigInt(botA) }]);
   });
 
+  it('does not publish private template snapshots or legacy candidate IDs in either audit feed', async () => {
+    for (const action of ['BOT_TEMPLATE_VERSION', 'BANK_TRANSFER_REVIEW']) {
+      await prisma.auditLog.create({ data: {
+        actorId: ownerA, botId: BigInt(botA), action, targetType: 'test',
+        metadataRedacted: action === 'BOT_TEMPLATE_VERSION'
+          ? { templateEncrypted: 'private', changed: ['welcomeMessage'] } : { candidateIds: ['995'], decision: 'DUPLICATE' },
+      } });
+      for (const path of ['admin/audit-logs', 'admin/account/activity']) {
+        const response = await request('ownerA', path + '?action=' + action);
+        expect(response.status).toBe(200);
+        expect((await response.json()).items[0].metadataRedacted).toEqual(
+          action === 'BOT_TEMPLATE_VERSION' ? { changed: ['welcomeMessage'] } : { decision: 'DUPLICATE' });
+      }
+    }
+  });
+
+  it('preserves remaining inventory and unresolved jobs even before a first sale', async () => {
+    const { id: botId } = await prisma.bot.create({ data: {
+      name: 'Preserve fixture', tokenEncrypted: 'unused', webhookSecret: 'unused', isActive: false,
+      permissions: { create: { adminUserId: ownerA, role: 'OWNER' } },
+    } });
+    const remove = () => request('ownerA', `admin/bots/${botId}`, 'DELETE');
+    const product = await prisma.product.create({ data: { botId, name: 'Stock', priceVnd: 1000n } });
+    try {
+      const account = await prisma.productAccount.create({ data: {
+        botId, productId: product.id, credentialEncrypted: 'unused', searchHint: 'fixture',
+        credentialHash: randomUUID().replaceAll('-', '').repeat(2),
+      } });
+      expect((await remove()).status).toBe(400);
+      await prisma.productAccount.delete({ where: { id: account.id } });
+      await prisma.jobOutbox.create({ data: { botId, jobType: 'TEST', status: 'FAILED', payloadJson: {} } });
+      expect((await remove()).status).toBe(400);
+      expect(await prisma.jobOutbox.count({ where: { botId } })).toBe(1);
+    } finally {
+      await prisma.jobOutbox.deleteMany({ where: { botId } });
+      await prisma.productAccount.deleteMany({ where: { botId } });
+      await prisma.product.deleteMany({ where: { botId } });
+      await prisma.bot.deleteMany({ where: { id: botId } });
+    }
+  });
+
+  it('preserves partner money and ledger history even without customer orders', async () => {
+    const bot = await prisma.bot.create({ data: {
+      name: 'Ledger test', tokenEncrypted: 'unused', webhookSecret: 'unused', isActive: false,
+      permissions: { create: { adminUserId: ownerA, role: 'OWNER' } },
+    } });
+    botIds.push(bot.id);
+    const partner = await prisma.partnerAccount.create({ data: {
+      botId: bot.id, name: 'Offline fixture', walletBalanceVnd: 5000n,
+    } });
+    const remove = () => request('ownerA', `admin/bots/${bot.id}`, 'DELETE');
+    try {
+      expect((await remove()).status).toBe(400);
+      await prisma.partnerAccount.update({ where: { id: partner.id }, data: {
+        walletBalanceVnd: 0n,
+        ledger: { create: { amountVnd: -5000n, balanceAfterVnd: 0n, kind: 'ADJUSTMENT' } },
+      } });
+      expect((await remove()).status).toBe(400);
+      expect(await prisma.partnerWalletEntry.count({ where: { partnerId: partner.id } })).toBe(1);
+    } finally {
+      await prisma.partnerAccount.deleteMany({ where: { botId: bot.id } });
+      await prisma.bot.deleteMany({ where: { id: bot.id } });
+    }
+  });
+
+  it('counts all recipients of campaigns larger than 500 jobs and separates skipped sends', async () => {
+    const botId = BigInt(botA);
+    await prisma.jobOutbox.createMany({ data: Array.from({ length: 550 }, (_, i) => ({
+      botId, jobType: 'BROADCAST_MESSAGE', lane: 'BROADCAST' as const,
+      status: i < 100 ? 'DONE' as const : i < 200 ? 'FAILED' as const : 'PENDING' as const,
+      lastError: i < 5 ? 'Skipped' : null,
+      payloadJson: { batchId: 'audit-550', text: 'Offline test', audience: 'ALL_ACTIVE' },
+    })) });
+    const result = await request('ownerA', `admin/broadcast/summary?bot_id=${botId}`);
+    expect((await result.json()).campaigns[0]).toMatchObject({
+      batchId: 'audit-550', total: 550, done: 95, skipped: 5, failed: 100, pending: 350,
+    });
+  });
+
+  it('audits each imported opening balance once and never overwrites an existing wallet', async () => {
+    const botId = BigInt(botA);
+    const users = [{ id: '70001', balance: 1500 }, { id: 70001, balance: 12, firstName: 'Updated' },
+      { id: 70002, balance: 32 }, null, { id: 0 }, { id: '99999999999999999999999' }, { id: 70003, balance: true }];
+    const send = () => request('ownerA', 'admin/users/import-json', 'POST', { botId: botA, users });
+    const results = await Promise.all([send(), send()]);
+    for (const result of results) {
+      expect(result.status).toBe(201);
+      expect(await result.json()).toMatchObject({ imported: 3, skipped: 4 });
+    }
+    const user = await prisma.botUser.findUniqueOrThrow({ where: { botId_telegramUserId: { botId, telegramUserId: 70001n } } });
+    expect(user).toMatchObject({ firstName: 'Updated', pointsBalance: 1500n });
+    const logs = await prisma.auditLog.findMany({ where: { botId, action: 'BOT_USER_OPENING_BALANCE' } });
+    expect(logs).toHaveLength(2);
+    expect(logs.find(log => log.targetId === String(user.id))?.metadataRedacted).toMatchObject({ pointsBalance: '1500' });
+    const partner = await prisma.partnerAccount.create({ data: { botId, botUserId: user.id, name: 'Opening balance' } });
+    try {
+      const { partnerHistory } = loadApi('./modules/partners/partner-report');
+      const history = await partnerHistory(prisma, botId, partner.id, 'transactions', 1);
+      expect(history.entries).toMatchObject([{ source: 'customer', amountVnd: 1500n, balanceAfterVnd: 1500n }]);
+      expect((await request('ownerA', `admin/users/${user.id}`, 'DELETE')).status).toBe(400);
+    } finally {
+      await prisma.partnerAccount.delete({ where: { id: partner.id } });
+    }
+  });
+
   it('does not expose demo creation routes even to the shop owner', async () => {
     expect((await request('ownerA', 'admin/users/demo', 'POST', { botId: botA })).status).toBe(404);
     expect((await request('ownerA', 'admin/orders/test-create', 'POST', { botId: botA })).status).toBe(404);
@@ -191,7 +347,8 @@ describe('Bot API authorization', () => {
 
   it('scopes customer reads and writes, including role-specific fields and bulk actions', async () => {
     const customer = (id: number) => `admin/users/${id}`;
-    const updates = { pointsBalance: 50, expectedBalance: 20, isBlocked: true };
+    const updates = { pointsBalance: 50, expectedBalance: 20, isBlocked: true, requestId: randomUUID(),
+      kind: 'ADJUSTMENT', reason: 'Điều chỉnh số dư thử', evidence: 'QA-01' };
     expect((await request('ownerA', `admin/users?bot_id=${botB}`)).status).toBe(403);
     expect((await request('ownerA', customer(customerB))).status).toBe(403);
     expect((await request('ownerA', customer(customerB), 'PATCH', updates)).status).toBe(403);
@@ -206,7 +363,8 @@ describe('Bot API authorization', () => {
     expect((await request('SUPPORT', customer(customerA), 'PATCH', { isBlocked: false })).status).toBe(200);
     expect((await request('SUPPORT', customer(customerA), 'PATCH', { pointsBalance: 75 })).status).toBe(403);
     expect((await request('ACCOUNTANT', customer(customerA), 'PATCH', updates)).status).toBe(403);
-    expect((await request('ACCOUNTANT', customer(customerA), 'PATCH', { pointsBalance: 75, expectedBalance: 50 })).status).toBe(200);
+    expect((await request('ACCOUNTANT', customer(customerA), 'PATCH', { pointsBalance: 75, expectedBalance: 50,
+      requestId: randomUUID(), kind: 'GIFT', evidence: 'QA-02', reason: 'Tặng thành viên' })).status).toBe(200);
     expect((await request('INVENTORY', customer(customerA))).status).toBe(403);
     expect(await prisma.botUser.findUnique({ where: { id: BigInt(customerB) } })).toMatchObject({ pointsBalance: 20n, isBlocked: false });
     expect(await prisma.botUser.findUnique({ where: { id: BigInt(customerA) } })).toMatchObject({ pointsBalance: 75n, isBlocked: false });
@@ -215,7 +373,8 @@ describe('Bot API authorization', () => {
   it('rejects stale, malformed and competing wallet edits and audits only committed edits', async () => {
     const botId = BigInt(botA);
     const { id } = await prisma.botUser.create({ data: { botId, telegramUserId: 102n, pointsBalance: 100n } });
-    const edit = (body: unknown) => request('ACCOUNTANT', `admin/users/${id}`, 'PATCH', body);
+    const edit = (body: object) => request('ACCOUNTANT', `admin/users/${id}`, 'PATCH', {
+      requestId: randomUUID(), kind: 'ADJUSTMENT', reason: 'Điều chỉnh thử', evidence: 'QA-03', ...body });
     for (const pointsBalance of [null, '', -1, 3.5, Number.MAX_SAFE_INTEGER + 1]) {
       expect((await edit({ pointsBalance, expectedBalance: 100 })).status).toBe(400);
     }
