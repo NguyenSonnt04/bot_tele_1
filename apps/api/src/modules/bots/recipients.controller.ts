@@ -1,5 +1,6 @@
-import { BadRequestException, Body, ConflictException, Controller, Delete, Get, NotFoundException, Param, Patch, Post, UseGuards } from '@nestjs/common';
-import { IsBoolean, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import { applyDecorators, BadRequestException, Body, ConflictException, Controller, Delete, Get, NotFoundException, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { IsBoolean, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { Prisma } from '@prisma/client';
 import { CurrentAdmin } from '../../common/decorators/current-admin.decorator';
 import { assertBotAccess } from '../../common/guards/bot-access';
@@ -7,14 +8,30 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { TelegramManagerService } from '../telegram/telegram-manager.service';
 
-class Topics {
-  @IsOptional() @IsBoolean() orders?: boolean;
-  @IsOptional() @IsBoolean() forms?: boolean;
-  @IsOptional() @IsBoolean() restocks?: boolean;
+// Global implicit conversion would turn the string "false" into a consent grant.
+function OptionalFlag() {
+  return applyDecorators(
+    Transform(({ obj, key }) => (obj as Record<string, unknown>)[key]),
+    ValidateIf((_dto, value: unknown) => value !== undefined),
+    IsBoolean(),
+  );
 }
 
+class Topics {
+  @OptionalFlag() includeFormAnswer?: boolean;
+  @OptionalFlag() newOrders?: boolean;
+  @OptionalFlag() deposits?: boolean;
+  @OptionalFlag() financialAlerts?: boolean;
+  @OptionalFlag() orders?: boolean;
+  @OptionalFlag() forms?: boolean;
+  @OptionalFlag() restocks?: boolean;
+}
+
+const chatAddressPattern = /^(?:-?[1-9]\d{0,15}|(?:@|(?:https?:\/\/)?t\.me\/)[a-zA-Z][a-zA-Z0-9_]{3,31}\/?)$/;
+const chatAddressHint = 'Nhập Chat ID, @username hoặc link t.me công khai.';
+
 class ChatAddress {
-  @IsString() @Matches(/^(?:-?[1-9]\d{0,15}|(?:@|(?:https?:\/\/)?t\.me\/)[a-zA-Z][a-zA-Z0-9_]{3,31}\/?)$/, { message: 'Nhập Chat ID, @username hoặc link t.me công khai.' })
+  @IsString() @Matches(chatAddressPattern, { message: chatAddressHint })
   address!: string;
 }
 
@@ -34,11 +51,10 @@ function parseTopicLink(link: string) {
   return { address: match[1] ? String(-1000000000000n - BigInt(match[1])) : '@' + match[2], threadId };
 }
 
-class AddRecipient extends ChatAddress {
+class AddRecipient extends Topics {
+  @IsString() @Matches(chatAddressPattern, { message: chatAddressHint })
+  address!: string;
   @IsOptional() @IsInt() @Min(0) @Max(2147483647) threadId?: number;
-  @IsOptional() @IsBoolean() orders?: boolean;
-  @IsOptional() @IsBoolean() forms?: boolean;
-  @IsOptional() @IsBoolean() restocks?: boolean;
 }
 
 class ChangeThread {
@@ -144,7 +160,9 @@ export class RecipientsController {
     const { address, threadId, ...topics } = dto;
     const chat = await this.destination(botId, address, threadId ?? 0);
     try {
-      return await this.prisma.notificationRecipient.create({ data: { botId, ...chat, ...topics } });
+      return await this.prisma.notificationRecipient.create({ data: {
+        botId, ...chat, ...topics, includeFormAnswer: topics.forms !== false && topics.includeFormAnswer === true,
+      } });
     } catch (error) {
       return this.handleConflict(error);
     }
@@ -160,7 +178,18 @@ export class RecipientsController {
   @Patch(':key')
   async update(@Param('id') id: string, @Param('key') key: string, @CurrentAdmin() admin: Admin, @Body() topics: Topics) {
     const row = await this.recipient(id, key, admin);
-    return this.prisma.notificationRecipient.update({ where: { id: row.id }, data: topics });
+    return this.prisma.$transaction(async tx => {
+      const [current] = await tx.$queryRaw<{ forms: boolean }[]>`
+        SELECT forms FROM notification_recipients
+        WHERE id = ${row.id} AND bot_id = ${row.botId} AND thread_id = ${row.threadId} FOR UPDATE
+      `;
+      if (!current) throw new NotFoundException('Không tìm thấy nơi nhận của bot.');
+      const enabled = topics.forms ?? current.forms;
+      // Clear legacy hidden grants as well as grants revoked by this request.
+      const includeFormAnswer = enabled && (current.forms || topics.includeFormAnswer === true)
+        ? topics.includeFormAnswer : false;
+      return tx.notificationRecipient.update({ where: { id: row.id }, data: { ...topics, includeFormAnswer } });
+    });
   }
 
   @Patch(':key/thread')
@@ -168,8 +197,13 @@ export class RecipientsController {
     const row = await this.recipient(id, key, admin);
     const chat = await this.destination(row.botId, row.chatId, dto.threadId);
     try {
-      return await this.prisma.notificationRecipient.update({ where: { id: row.id }, data: { ...chat, testedAt: null } });
+      return await this.prisma.notificationRecipient.update({
+        where: { id: row.id, threadId: row.threadId },
+        data: { ...chat, testedAt: null, ...(row.threadId !== chat.threadId && { includeFormAnswer: false, financialAlerts: false }) },
+      });
     } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
+        throw new ConflictException('Nơi nhận đã thay đổi. Vui lòng tải lại trước khi chọn chủ đề.');
       return this.handleConflict(error);
     }
   }

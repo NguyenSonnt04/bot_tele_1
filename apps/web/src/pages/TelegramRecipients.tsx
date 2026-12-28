@@ -10,8 +10,12 @@ import { Switch } from '../components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 
 const topics = [
-  ['orders', 'Đơn hàng và vận hành', 'Khi shop xác nhận hoàn tất đơn hàng.'],
+  ['newOrders', 'Đơn hàng mới', 'Ngay khi tạo đơn, kể cả đơn đang chờ thanh toán.'],
+  ['financialAlerts', 'Cảnh báo tài chính', 'Chỉ báo số lượng P0 và P1. Bật cho nhóm quản trị tin cậy.'],
+  ['deposits', 'Nạp tiền thành công', 'Gồm số tiền nạp và số dư ví của khách trước và sau khi nạp.'],
+  ['orders', 'Đơn hàng và vận hành', 'Khi bot giao hàng xong hoặc có giao dịch cần kiểm tra.'],
   ['forms', 'Khách hoàn tất biểu mẫu', 'Khi khách gửi thông tin nhận hàng.'],
+  ['includeFormAnswer', 'Kèm câu trả lời của khách', 'Chỉ bật cho nơi nhận tin cậy. Mọi người trong nhóm sẽ thấy nội dung khách gửi.'],
   ['restocks', 'Báo hàng về', 'Khi shop nhập thêm hàng vào kho.'],
 ] as const;
 type Flags = Record<typeof topics[number][0], boolean>;
@@ -78,11 +82,15 @@ function ThreadPicker({ group, value, onChange, refresh, loading, error, disable
   </div>;
 }
 
+function topicChange(key: keyof Flags, value: boolean): Partial<Flags> {
+  return key === 'forms' && !value ? { forms: false, includeFormAnswer: false } : { [key]: value };
+}
+
 function TopicSwitches({ flags, disabled, onChange }: { flags: Flags; disabled: boolean; onChange: (key: keyof Flags, value: boolean) => void }) {
-  return <div className="grid gap-3 lg:grid-cols-3">{topics.map(([key, label, hint]) =>
+  return <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{topics.map(([key, label, hint]) =>
     <label key={key} className="flex min-w-0 cursor-pointer items-center justify-between gap-3 rounded-lg border border-border px-3 py-3">
       <span className="text-xs font-semibold">{label}<span className="mt-1 block text-xs font-normal leading-relaxed text-muted-foreground">{hint}</span></span>
-      <Switch checked={flags[key]} disabled={disabled} onCheckedChange={value => onChange(key, value)} aria-label={label} />
+      <Switch checked={flags[key] && (key !== 'includeFormAnswer' || flags.forms)} disabled={disabled || (key === 'includeFormAnswer' && !flags.forms)} onCheckedChange={value => onChange(key, value)} aria-label={label} />
     </label>)}</div>;
 }
 
@@ -107,7 +115,7 @@ export function TelegramRecipients({ botId }: { botId: string }) {
     queryFn: () => apiFetch<GroupThreads>(base + '/threads', { method: 'POST', body: JSON.stringify({ address: inputAddress }) }),
     enabled: ready, retry: false,
   });
-  const defaults = { orders: true, forms: true, restocks: false };
+  const defaults = { financialAlerts: false, newOrders: false, deposits: false, orders: true, forms: true, includeFormAnswer: false, restocks: false };
   const [flags, setFlags] = useState<Flags>(defaults);
   const [confirm, setConfirm] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -131,7 +139,7 @@ export function TelegramRecipients({ botId }: { botId: string }) {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 className="flex items-center gap-2 text-sm font-semibold"><Send className="size-4 text-primary-600 dark:text-primary-300" />Nơi nhận thông báo Telegram</h2>
       <div className="flex flex-wrap gap-2">
-        <Button size="toolbar" variant="toolbarPrimary" disabled={adding || busy} onClick={() => { setEditing(null); setAddress(''); setThreadId(0); setAdding(true); action.reset(); setFeedback(''); }}><Plus />Thêm nơi nhận</Button>
+        <Button size="toolbar" variant="toolbarPrimary" disabled={adding || busy} onClick={() => { setEditing(null); setAddress(''); setFlags(defaults); setThreadId(0); setAdding(true); action.reset(); setFeedback(''); }}><Plus />Thêm nơi nhận</Button>
         <Button size="toolbar" variant="toolbarSecondary" disabled={rows.isFetching || busy} onClick={() => rows.refetch()}><RefreshCw />Tải lại danh sách</Button>
       </div>
     </div>
@@ -140,14 +148,20 @@ export function TelegramRecipients({ botId }: { botId: string }) {
       <p>Với nhóm có nhiều chủ đề, bạn có thể thêm cùng một nhóm nhiều lần để chọn chủ đề riêng cho từng loại thông báo.</p>
     </div>
     {adding && <form className="space-y-4 rounded-xl border border-border p-4" onSubmit={e => { e.preventDefault(); if (canSave) action.mutate({ method: 'POST', body: { address: group.data!.chatId, threadId, ...flags }, success: 'Đã xác thực và thêm nơi nhận.' }); }}>
-      <label className="grid gap-1.5 text-xs font-semibold">Địa chỉ Telegram<Input className={botInput} autoFocus required value={address} disabled={busy} onChange={e => { setAddress(e.target.value); setThreadId(0); }} placeholder="Chat ID, @username hoặc link t.me" /></label>
+      <label className="grid gap-1.5 text-xs font-semibold">Địa chỉ Telegram
+        <Input className={botInput} autoFocus required value={address} disabled={busy} onChange={e => {
+          if (address.trim() && e.target.value.trim() !== address.trim()) setFlags(defaults);
+          setAddress(e.target.value);
+          setThreadId(0);
+        }} placeholder="Chat ID, @username hoặc link t.me" />
+      </label>
       {picker}
-      <TopicSwitches flags={flags} disabled={busy} onChange={(key, value) => setFlags(old => ({ ...old, [key]: value }))} />
+      <TopicSwitches flags={flags} disabled={busy} onChange={(key, value) => setFlags(old => ({ ...old, ...topicChange(key, value) }))} />
       <div className="flex gap-2"><Button size="toolbar" variant="toolbarPrimary" disabled={!canSave}>{busy ? 'Đang xử lý…' : 'Xác thực và lưu'}</Button>
         <Button type="button" size="toolbar" variant="toolbarSecondary" disabled={busy} onClick={() => setAdding(false)}>Hủy</Button></div>
     </form>}
     {action.error && <p role="alert" className="text-sm text-destructive">{action.error.message}</p>}
-    {feedback && <div role="status"><NoticeBanner tone="success" message={feedback} onClose={() => setFeedback('')} /></div>}
+    {feedback && <NoticeBanner tone="success" message={feedback} onClose={() => setFeedback('')} />}
     {rows.error && <p role="alert" className="text-sm text-destructive">{rows.error.message}</p>}
     {rows.isPending && <p role="status" className="text-sm">Đang tải nơi nhận…</p>}
     {rows.data?.length === 0 && <p className="text-sm text-muted-foreground">Chưa có nơi nhận thông báo cho bot này.</p>}
@@ -166,13 +180,18 @@ export function TelegramRecipients({ botId }: { botId: string }) {
         </div>
         {editing?.id === row.id && <div className="space-y-3 border-y border-border py-4">
           {picker}
+          {row.includeFormAnswer && <p className="text-sm text-muted-foreground">
+            Đổi chủ đề sẽ tắt gửi câu trả lời của khách. Chỉ bật lại sau khi kiểm tra ai có thể xem chủ đề mới.
+          </p>}
           {ready && group.data && !group.data.isForum && <p className="text-sm text-muted-foreground">Nhóm này chưa bật chủ đề.</p>}
           <div className="flex gap-2">
-            <Button size="toolbar" variant="toolbarPrimary" disabled={!canSave || !group.data?.isForum || threadId === row.threadId} onClick={() => action.mutate({ method: 'PATCH', path: path + '/thread', body: { threadId }, success: 'Đã đổi chủ đề nhận thông báo.' })}>Lưu chủ đề</Button>
+            <Button size="toolbar" variant="toolbarPrimary" disabled={!canSave || !group.data?.isForum || threadId === row.threadId} onClick={() => action.mutate({ method: 'PATCH', path: path + '/thread', body: { threadId }, success: row.includeFormAnswer
+              ? 'Đã đổi chủ đề và tắt gửi câu trả lời của khách. Bạn có thể bật lại cho chủ đề mới nếu cần.'
+              : 'Đã đổi chủ đề nhận thông báo.' })}>Lưu chủ đề</Button>
             <Button size="toolbar" variant="toolbarSecondary" disabled={busy} onClick={() => setEditing(null)}>Hủy</Button>
           </div>
         </div>}
-        <TopicSwitches flags={row} disabled={busy} onChange={(topic, value) => action.mutate({ method: 'PATCH', path, body: { [topic]: value }, success: 'Đã cập nhật thông báo cho ' + row.title + '.' })} />
+        <TopicSwitches flags={row} disabled={busy} onChange={(topic, value) => action.mutate({ method: 'PATCH', path, body: topicChange(topic, value), success: 'Đã cập nhật thông báo cho ' + row.title + '.' })} />
       </section>;
     })}
   </div>;

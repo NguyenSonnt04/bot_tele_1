@@ -13,6 +13,7 @@ import { CryptoService } from '../../common/crypto/crypto.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { PlanService } from '../../common/plan/plan.service';
 import { TelegramManagerService } from '../telegram/telegram-manager.service';
+import { saveBotUi, templateHistory, validateTemplates } from './bot-templates';
 
 @Injectable()
 export class BotsService {
@@ -131,6 +132,7 @@ export class BotsService {
       await this.planService.assertCanCreateBot(actorId);
     }
 
+    if (dto.uiConfigJson !== undefined) validateTemplates(dto.uiConfigJson);
     const webhookSecret = randomBytes(24).toString('hex');
     const bot = await this.prisma.bot.create({
       data: {
@@ -168,6 +170,25 @@ export class BotsService {
     return bot;
   }
 
+  async templateHistory(botId: bigint, actorId: bigint) {
+    await this.planService?.assertFeature(actorId, 'botUiCustomization');
+    return this.prisma.$transaction(async tx => {
+      await assertBotAccess(tx, actorId, botId, ['OWNER']);
+      return templateHistory(tx, this.crypto, botId);
+    }, { isolationLevel: 'RepeatableRead' });
+  }
+
+  async restoreTemplates(botId: bigint, actorId: bigint, id: bigint, version: string) {
+    await this.planService?.assertFeature(actorId, 'botUiCustomization');
+    return this.prisma.$transaction(async tx => {
+      await assertBotAccess(tx, actorId, botId, ['OWNER']);
+      await saveBotUi(tx, this.crypto, botId, actorId, {}, { id, version });
+      return tx.bot.findUniqueOrThrow({ where: { id: botId }, select: {
+        id: true, name: true, telegramBotId: true, username: true, isActive: true, uiConfigJson: true, updatedAt: true,
+      } });
+    });
+  }
+
   async update(
     botId: bigint,
     dto: {
@@ -199,22 +220,17 @@ export class BotsService {
         await this.planService.assertFeature(actorId, 'botUiCustomization');
       }
       const ui = dto.uiConfigJson;
-      for (const [key, max] of Object.entries({ shopName: 120, welcomeMessageEn: 3500, welcomeMessage: 4096, shopCatalogMessage: 3500, channelNotice: 1500, supportContact: 3500, guideMessage: 3500, apiMessage: 3500 })) {
-        if (ui[key] === undefined) continue;
-        const value = ui[key];
-        if (typeof value !== 'string' || value.length > max || (['welcomeMessage', 'supportContact'].includes(key) && !value.trim()))
-          throw new BadRequestException('Nội dung cài đặt shop không hợp lệ.');
-      }
+      validateTemplates(ui);
+      if (ui.shopName !== undefined && (typeof ui.shopName !== 'string' || ui.shopName.length > 120))
+        throw new BadRequestException('Nội dung cài đặt shop không hợp lệ.');
       if (ui.currencyLabel !== undefined && !['đ', 'VNĐ', 'VND'].includes(String(ui.currencyLabel)))
         throw new BadRequestException('Đơn vị hiển thị giá không hợp lệ.');
     }
 
     const updated = await this.prisma.$transaction(async tx => {
       if (dto.uiConfigJson !== undefined) {
-        // Merge only edited keys under the database row lock, including saves from other editors.
-        await tx.$executeRaw`UPDATE bots SET ui_config_json =
-          (CASE WHEN jsonb_typeof(ui_config_json) = 'object' THEN ui_config_json ELSE '{}'::jsonb END)
-          || ${JSON.stringify(dto.uiConfigJson)}::jsonb, updated_at = NOW() WHERE id = ${botId}`;
+        await assertBotAccess(tx, actorId, botId, ['OWNER']);
+        await saveBotUi(tx, this.crypto, botId, actorId, dto.uiConfigJson);
       }
       return tx.bot.update({ where: { id: botId }, data, select: {
         id: true, name: true, telegramBotId: true, username: true, isActive: true, uiConfigJson: true, updatedAt: true,
@@ -223,8 +239,9 @@ export class BotsService {
 
     if (tokenRotated) {
       this.telegramManager.invalidateCache(botId);
-      if (wasPolling && dto.isActive !== false) {
-        await this.telegramManager.startPolling(botId).catch(() => undefined);
+      if ((wasPolling || dto.isActive === true) && dto.isActive !== false) {
+        await this.telegramManager.startPolling(botId);
+        updated.isActive = true;
       }
     } else if (dto.isActive === true && !wasPolling) {
       await this.telegramManager.startPolling(botId);
@@ -260,12 +277,30 @@ export class BotsService {
       // be adjusted independently, so lock both before checking for money.
       await tx.$queryRaw`SELECT id FROM bots WHERE id = ${botId} FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM bot_users WHERE bot_id = ${botId} ORDER BY id FOR UPDATE`;
+      // Independent partners may have money even before the first customer order.
+      await tx.$queryRaw`SELECT id FROM partner_accounts WHERE bot_id = ${botId} ORDER BY id FOR UPDATE`;
+      const partner = await tx.partnerAccount.findFirst({
+        where: { botId, OR: [{ walletBalanceVnd: { not: 0n } }, { ledger: { some: {} } }, { orders: { some: {} } }] },
+        select: { id: true },
+      });
       const existing = await tx.bot.findUnique({
         where: { id: botId },
         select: { name: true, _count: { select: { orders: true, paymentTransactions: true } } },
       });
       if (!existing) throw new NotFoundException('Không tìm thấy Bot');
-      if (existing._count.orders || existing._count.paymentTransactions || await tx.botUser.findFirst({
+      const [schema] = await tx.$queryRaw<{ installed: boolean }[]>`
+        SELECT to_regclass('reconciliation_closures') IS NOT NULL AS installed`;
+      if (schema.installed && await tx.reconciliationClosure.findFirst({ where: { botId }, select: { id: true } })) {
+        throw new BadRequestException('Bot có kỳ đối soát đã chốt. Hãy tắt bot để bảo toàn lịch sử.');
+      }
+      if (await tx.productAccount.findFirst({ where: { botId }, select: { id: true } }) ||
+          await tx.jobOutbox.findFirst({ where: { botId, status: { not: 'DONE' } }, select: { id: true } })) {
+        throw new BadRequestException('Bot còn hàng trong kho hoặc tác vụ chưa xử lý xong. Hãy tắt bot để bảo toàn dữ liệu.');
+      }
+      const [history] = await tx.$queryRaw<{found: boolean}[]>`
+        SELECT EXISTS(SELECT 1 FROM wallet_ledger WHERE bot_id = ${botId}
+          UNION ALL SELECT 1 FROM wallet_openings WHERE bot_id = ${botId}) AS found`;
+      if (history.found || partner || existing._count.orders || existing._count.paymentTransactions || await tx.botUser.findFirst({
         where: { botId, OR: [{ pointsBalance: { not: 0n } }, { walletDeposits: { some: {} } }] },
         select: { id: true },
       })) {
@@ -286,6 +321,8 @@ export class BotsService {
       await tx.bot.update({ where: { id: botId }, data: { inviterProductId: null, newcomerProductId: null } });
       await tx.product.deleteMany({ where: { botId } });
       await tx.category.deleteMany({ where: { botId } });
+      // Empty linked partner accounts reference bot_users with ON DELETE RESTRICT.
+      await tx.partnerAccount.deleteMany({ where: { botId } });
       await tx.botUser.deleteMany({ where: { botId } });
       await tx.bot.delete({ where: { id: botId } });
       await tx.auditLog.create({ data: {

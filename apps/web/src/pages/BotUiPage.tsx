@@ -43,6 +43,7 @@ import {
 } from '../components/BotUiFields';
 import { ButtonRow, QuickButtons } from '../components/BotUiButtons';
 import { BotUiPreview, type StudioTab, type CategoryView } from '../components/BotUiPreview';
+import { TemplateHistory } from './TemplateHistory';
 
 const STUDIO_TABS: { id: StudioTab; label: string }[] = [
   { id: 'main', label: 'Menu chính' },
@@ -165,11 +166,16 @@ export function BotUiPage() {
       apiFetch<{
         planCode?: string;
         planEntitlements?: PlanEntitlements;
+        isSuperAdmin: boolean;
+        permissions?: { botId: number | string; role: string }[];
       }>('/auth/me'),
   });
   const canCustomizeUi = me?.planEntitlements?.botUiCustomization ?? true;
 
-  const activeBot = bots.find((b) => String(b.id) === botIdParam) ?? bots[0] ?? null;
+  const activeBot = botIdParam ? bots.find((b) => String(b.id) === botIdParam) : bots[0];
+  const canRestore = canCustomizeUi && (me?.isSuperAdmin || me?.permissions?.some(
+    permission => String(permission.botId) === String(activeBot?.id) && permission.role === 'OWNER',
+  ));
 
   const { data: customEmojis = [], isFetching: loadingEmojis } = useQuery({
     queryKey: ['bot-custom-emojis', activeBot?.id],
@@ -355,7 +361,17 @@ export function BotUiPage() {
         }
       >
         <h1 className={pageTitle}>Giao diện bot</h1>
-        <div className="flex items-center gap-1 sm:gap-2">
+        <div className="flex flex-wrap items-center gap-1 sm:gap-2">
+          {canRestore && syncedBotId === activeBot.id && (
+            <TemplateHistory key={activeBot.id} botId={String(activeBot.id)} name={activeBot.name}
+              dirty={hasChanges} saving={saveMutation.isPending}
+              onRestored={config => {
+                const normalized = mergeBotUiConfig(config);
+                setSavedConfig(cloneBotUiConfig(normalized));
+                setUiDraft(cloneBotUiConfig(normalized));
+                setToast({ id: Date.now(), msg: 'Đã khôi phục mẫu tin.', tone: 'success' });
+              }} />
+          )}
           <Dialog>
             <DialogTrigger asChild>
               <Button
