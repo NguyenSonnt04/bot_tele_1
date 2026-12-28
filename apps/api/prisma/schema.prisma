@@ -136,6 +136,7 @@ enum DiscountType {
 }
 
 model Bot {
+  reconciliationClosures ReconciliationClosure[]
   id             BigInt   @id @default(autoincrement())
   name           String
   telegramBotId  BigInt?  @unique @map("telegram_bot_id")
@@ -184,6 +185,7 @@ model Bot {
 }
 
 model AdminUser {
+  reconciliationClosures ReconciliationClosure[]
   sessions           AdminSession[]
   legacySessionsDisabled Boolean @default(false) @map("legacy_sessions_disabled")
   id                 BigInt    @id @default(autoincrement())
@@ -666,6 +668,7 @@ model PaymentTransaction {
 
   @@unique([provider, providerTxId])
   @@index([botId, occurredAt])
+  @@index([channelId, direction, amountVnd, occurredAt], map: "payment_channel_amount_time_idx")
   @@map("payment_transactions")
 }
 
@@ -721,7 +724,26 @@ model Refund {
   requestedBy AdminUser           @relation("RefundRequestedBy", fields: [requestedById], references: [id], onDelete: Restrict)
   approvedBy  AdminUser?          @relation("RefundApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
 
+  @@index([transactionId])
+  @@index([orderId])
   @@map("refunds")
+}
+
+// Independent of legacy draft runs. PostgreSQL triggers reject changes after insert.
+model ReconciliationClosure {
+  id         BigInt   @id @default(autoincrement())
+  botId      BigInt   @map("bot_id")
+  actorId    BigInt   @map("actor_id")
+  periodDate DateTime @map("period_date") @db.Date
+  requestId  String   @map("request_id") @db.Uuid
+  snapshot   Json
+  createdAt  DateTime @default(now()) @map("created_at")
+  bot        Bot       @relation(fields: [botId], references: [id], onDelete: Restrict)
+  actor      AdminUser @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@unique([botId, periodDate])
+  @@unique([botId, requestId])
+  @@map("reconciliation_closures")
 }
 
 model ReconciliationRun {
@@ -817,8 +839,12 @@ model NotificationRecipient {
   chatType String   @map("chat_type")
   threadId Int      @default(0) @map("thread_id")
   threadName String? @map("thread_name")
+  newOrders Boolean @default(false) @map("new_orders")
+  deposits Boolean @default(false)
+  financialAlerts Boolean @default(false) @map("financial_alerts")
   orders   Boolean  @default(true)
   forms    Boolean  @default(true)
+  includeFormAnswer Boolean @default(false) @map("include_form_answer")
   restocks Boolean  @default(false)
   testedAt DateTime? @map("tested_at")
   bot      Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
@@ -897,4 +923,80 @@ model SubscriptionCoupon {
 
   @@index([isActive, expiresAt])
   @@map("subscription_coupons")
+}
+
+// Immutable financial evidence. IDs remain snapshots even after profile deletion.
+model WalletLedger {
+  id             BigInt   @id @default(autoincrement())
+  botId          BigInt   @map("bot_id")
+  botUserId      BigInt?  @map("bot_user_id")
+  partnerId      BigInt?  @map("partner_id")
+  kind           String
+  deltaVnd       BigInt   @map("delta_vnd")
+  beforeVnd      BigInt   @map("before_vnd")
+  afterVnd       BigInt   @map("after_vnd")
+  transactionId  BigInt?  @map("transaction_id")
+  orderId        BigInt?  @map("order_id")
+  partnerOrderId BigInt?  @map("partner_order_id")
+  refundId       BigInt?  @map("refund_id")
+  requestKey     String   @map("request_key")
+  actorId        BigInt?  @map("actor_id")
+  reason         String
+  evidence       String?
+  status         String   @default("POSTED")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@unique([botId, requestKey])
+  @@index([botId, createdAt])
+  @@index([botId, botUserId, id])
+  @@map("wallet_ledger")
+}
+
+model RefundSettlement {
+  refundId      BigInt   @id @map("refund_id")
+  botId         BigInt   @map("bot_id")
+  transactionId BigInt   @map("transaction_id")
+  paidAmountVnd BigInt   @map("paid_amount_vnd")
+  paidAt        DateTime @map("paid_at")
+  approvedAt    DateTime @map("approved_at")
+  accountingDate DateTime @map("accounting_date") @db.Date
+  proofHash     String   @map("proof_hash")
+
+  @@index([botId, transactionId])
+  @@map("refund_settlements")
+}
+
+model UsdtRefundEvent {
+  id            BigInt   @id @default(autoincrement())
+  botId         BigInt   @map("bot_id")
+  orderId       BigInt   @map("order_id")
+  transactionId BigInt   @map("transaction_id")
+  actorId       BigInt   @map("actor_id")
+  amountUsdt    Decimal  @map("amount_usdt") @db.Decimal(42, 18)
+  amountVnd     BigInt   @map("amount_vnd")
+  status        String
+  reason        String?
+  requestId     String?  @map("request_id") @db.Uuid
+  originalId    BigInt?  @unique @map("original_id")
+  proofHash     String?  @unique @map("proof_hash")
+  paidAt        DateTime? @map("paid_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@unique([botId, requestId])
+  @@index([botId, orderId])
+  @@map("usdt_refund_events")
+}
+
+model WalletOpening {
+  botId       BigInt   @map("bot_id")
+  walletId    BigInt   @map("wallet_id")
+  amountVnd   BigInt   @map("amount_vnd")
+  effectiveAt DateTime @map("effective_at")
+  evidence    String
+  ownerId     BigInt   @map("owner_id")
+  reviewerId  BigInt   @map("reviewer_id")
+  verifiedAt  DateTime @default(now()) @map("verified_at")
+
+  @@id([botId, walletId])
+  @@map("wallet_openings")
 }
