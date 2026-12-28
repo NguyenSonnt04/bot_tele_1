@@ -2,6 +2,7 @@ import { defineConfig } from 'vitest/config';
 import { randomBytes } from 'node:crypto';
 
 export default defineConfig({
+  envDir: false,
   test: {
     env: {
       APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),

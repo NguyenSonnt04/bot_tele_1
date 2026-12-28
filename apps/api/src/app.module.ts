@@ -22,6 +22,7 @@ import { PartnersModule } from './modules/partners/partners.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      ignoreEnvFile: process.env.NODE_ENV === 'test' || process.env.BOTDESK_ENV_ONLY === 'true',
       envFilePath: ['../../.env', '.env'],
     }),
     ScheduleModule.forRoot(),

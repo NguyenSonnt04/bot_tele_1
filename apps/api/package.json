@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "build": "nest build",
+    "typecheck": "tsc --noEmit --incremental false",
     "start": "node dist/src/main.js",
     "start:dev": "nest start --watch --config nest-cli.dev.json",
     "test": "vitest run",
@@ -40,7 +41,7 @@
     "swagger-ui-dist": "^5.36.0"
   },
   "devDependencies": {
-    "@nestjs/cli": "^11.0.6",
+    "@nestjs/cli": "12.1.0",
     "@types/bcryptjs": "^2.4.6",
     "@types/express": "^5.0.1",
     "@types/node": "^22.14.0",
@@ -48,6 +49,6 @@
     "prisma": "^6.6.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
-    "vitest": "^3.1.1"
+    "vitest": "4.1.12"
   }
 }
