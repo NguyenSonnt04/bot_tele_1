@@ -16,7 +16,7 @@ import {
   SUBSCRIPTION_PLANS,
 } from '@bot/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { AuditService } from '../../common/audit/audit.service';
+import { AuditService, publicAuditItem } from '../../common/audit/audit.service';
 import { managedStaffWhere } from '../../common/guards/bot-access';
 import { passwordChangeError } from '../../common/admin-security';
 
@@ -710,7 +710,7 @@ export class AccountService {
         totalPages: Math.max(1, Math.ceil(filteredTotal / pageSize)),
       },
       actions: distinctActions.map((a) => a.action),
-      items,
+      items: items.map(publicAuditItem),
     };
   }
 }

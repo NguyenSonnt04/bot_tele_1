@@ -18,7 +18,8 @@ export class AuthService {
 
   async login(username: string, password: string, ipAddress?: string, userAgent = '') {
     const internalUsername = internalAdminUsername();
-    if (isPublishedPassword(password) || (internalUsername && username !== internalUsername)) {
+    // Match the byte limit enforced at enrollment. bcrypt ignores trailing bytes.
+    if (Buffer.byteLength(password) > 72 || isPublishedPassword(password) || (internalUsername && username !== internalUsername)) {
       throw new UnauthorizedException('Sai tài khoản hoặc mật khẩu');
     }
     const admin = await this.prisma.adminUser.findUnique({

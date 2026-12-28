@@ -15,6 +15,14 @@ describe('CryptoService', () => {
     expect(crypto.decrypt(enc2)).toEqual(secret);
   });
 
+  it('only accepts the complete v1 authentication tag and canonical encoding', () => {
+    const [version, iv, tag, data] = crypto.encrypt('fixture').split(':');
+    const short = Buffer.from(tag, 'base64').subarray(0, 12).toString('base64');
+    expect(() => crypto.decrypt([version, iv, short, data].join(':'))).toThrow();
+    expect(() => crypto.decrypt([version, iv, tag, data + '!'].join(':'))).toThrow();
+    expect(crypto.decrypt(crypto.encrypt(''))).toBe('');
+  });
+
   it('rejects tampered ciphertext', () => {
     const enc = crypto.encrypt('user:pass123');
     const parts = enc.split(':');

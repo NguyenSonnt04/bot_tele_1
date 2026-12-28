@@ -57,8 +57,12 @@ export class CryptoService {
     const iv = Buffer.from(parts[1], 'base64');
     const authTag = Buffer.from(parts[2], 'base64');
     const ciphertext = Buffer.from(parts[3], 'base64');
+    if (iv.length !== 12 || authTag.length !== 16 ||
+        [iv, authTag, ciphertext].some((value, i) => value.toString('base64') !== parts[i + 1])) {
+      throw new Error('Invalid v1 payload encoding');
+    }
 
-    const decipher = createDecipheriv('aes-256-gcm', this.encryptionKey, iv);
+    const decipher = createDecipheriv('aes-256-gcm', this.encryptionKey, iv, { authTagLength: 16 });
     decipher.setAuthTag(authTag);
     const decrypted = Buffer.concat([
       decipher.update(ciphertext),

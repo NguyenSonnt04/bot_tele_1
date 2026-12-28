@@ -320,21 +320,26 @@ export class StaffService {
       throw new BadRequestException('Không thể tự xoá tài khoản đang đăng nhập');
     }
 
-    const existing = await this.prisma.adminUser.findUnique({
-      where: { id: staffId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Không tìm thấy tài khoản nhân sự');
-    }
-
-    await this.prisma.adminUser.delete({ where: { id: staffId } });
-
-    await this.audit.log({
-      actorId: actor.id,
-      action: 'STAFF_DELETE',
-      targetType: 'admin_users',
-      targetId: staffId,
-      metadataRedacted: { username: existing.username },
+    await this.prisma.$transaction(async tx => {
+      // Serialize with FK checks from concurrent approvals. The legacy FK
+      // would otherwise replace the approver with NULL on a completed refund.
+      const [staff] = await tx.$queryRaw<{ username: string }[]>`
+        SELECT username FROM admin_users WHERE id = ${staffId} FOR UPDATE`;
+      if (!staff) throw new NotFoundException('Không tìm thấy tài khoản nhân sự');
+      const history = await tx.adminUser.findFirst({
+        where: { id: staffId, OR: [
+          { requestedRefunds: { some: {} } }, { approvedRefunds: { some: {} } },
+          { reconciliationClosures: { some: {} } },
+          { auditLogs: { some: { botId: { not: null } } } },
+        ] },
+        select: { id: true },
+      });
+      if (history) throw new ConflictException('Tài khoản có lịch sử thao tác trên bot. Hãy khóa tài khoản để bảo toàn chứng từ.');
+      await tx.adminUser.delete({ where: { id: staffId } });
+      await tx.auditLog.create({ data: {
+        actorId: actor.id, action: 'STAFF_DELETE', targetType: 'admin_users',
+        targetId: String(staffId), metadataRedacted: { username: staff.username },
+      } });
     });
 
     return { deleted: true, id: staffId };
