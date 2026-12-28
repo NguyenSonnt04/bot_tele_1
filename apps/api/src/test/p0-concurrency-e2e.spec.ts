@@ -213,6 +213,22 @@ describe('P0 PostgreSQL concurrency', () => {
     await expect(orders.retryPaidException(broken.id, adminId)).rejects.toThrow('đối soát đủ tiền');
   });
 
+  it('F05 writes positive evidence for a fully paid expired pool order without stock', async () => {
+    const order = await checkout('EXPIRED');
+    await db.product.update({ where: { id: productId }, data: { stockMode: 'ACCOUNT_POOL' } });
+    await db.order.update({ where: { id: order.id }, data: { productSnapshotJson: { stockMode: 'ACCOUNT_POOL' } } });
+    await payments.recordBank(botId, adminId, channels.BANK, 'NOSTOCK01', 15000n, order.orderCode, new Date());
+    expect(await allocations(order.id)).toEqual([15000n]);
+    expect(await db.order.findUniqueOrThrow({ where: { id: order.id } })).toMatchObject({
+      status: 'EXCEPTION', paidAt: expect.any(Date), deliveredAt: null,
+    });
+    await orders.recordStatus(order.id, adminId, 'EXCEPTION', 'REFUNDED');
+    expect(await db.auditLog.findFirstOrThrow({ where: { botId, targetId: String(order.id), action: 'PAID_POOL_NOT_ISSUED' } }))
+      .toMatchObject({ metadataRedacted: { productId: String(productId), amountVnd: '15000', quantity: 1 } });
+    expect(await db.jobOutbox.count({ where: { botId, jobType: 'DELIVER_ORDER' } })).toBe(0);
+    expect(await db.productAccount.count({ where: { botId, orderId: order.id } })).toBe(0);
+  });
+
   it('does not spend a receipt reserved for a refund or already returned', async () => {
     const order = await checkout();
     const { id } = await payments.recordBank(botId, adminId, channels.BANK, 'REFUND01', 15000n, 'no memo', new Date());
@@ -234,6 +250,89 @@ describe('P0 PostgreSQL concurrency', () => {
     } finally {
       await db.refund.delete({ where: { id: refund.id } });
     }
+  });
+
+  it('does not reuse a BANK receipt for a wallet while a refund is pending, approved or completed', async () => {
+    const r = receipt('NAP 124567');
+    const { id } = await r.bank();
+    const refund = await db.refund.create({ data: {
+      transactionId: id, requestedById: adminId, amountVnd: 7500n, refundMethod: 'BANK', reason: 'QA',
+    } });
+    try {
+      for (const status of ['REQUESTED', 'APPROVED', 'COMPLETED'] as const) {
+        await db.refund.update({ where: { id: refund.id }, data: { status } });
+        await r.thue('FT-9324');
+        expect(await db.walletDeposit.count({ where: { transactionId: id } })).toBe(0);
+        expect((await db.botUser.findUniqueOrThrow({ where: { id: userId } })).pointsBalance).toBe(0n);
+      }
+      expect(await db.paymentTransaction.count({ where: { botId } })).toBe(1);
+    } finally {
+      await db.refund.delete({ where: { id: refund.id } });
+    }
+  });
+
+  it('credits an eligible bank top-up once after its refund request is rejected', async () => {
+    const r = receipt('NAP 124567');
+    const { id } = await r.bank();
+    const refund = await db.refund.create({ data: {
+      transactionId: id, requestedById: adminId, amountVnd: 7500n, refundMethod: 'BANK', reason: 'QA', status: 'REJECTED',
+    } });
+    try {
+      await Promise.all([r.thue('FT-9324'), r.thue('FT-9324')]);
+      expect(await db.walletDeposit.count({ where: { transactionId: id } })).toBe(1);
+      expect((await db.botUser.findUniqueOrThrow({ where: { id: userId } })).pointsBalance).toBe(7500n);
+    } finally {
+      await db.refund.delete({ where: { id: refund.id } });
+    }
+  });
+
+  it('holds a legacy duplicate when its original receipt was already refunded', async () => {
+    const order = await checkout();
+    const { id } = await receipt('manual transfer').bank();
+    const refund = await db.refund.create({ data: {
+      transactionId: id, requestedById: adminId, amountVnd: 7500n, refundMethod: 'BANK', reason: 'QA', status: 'COMPLETED',
+    } });
+    try {
+      const duplicate = await db.paymentTransaction.create({ data: {
+        botId, channelId: channels.SEPAY, provider: 'SEPAY', providerTxId: randomUUID(),
+        amountVnd: 7500n, transferContent: 'manual transfer', occurredAt: new Date(), rawPayloadJson: { referenceCode: 'FT-9324' },
+      } });
+      await expect(payments.match(botId, duplicate.id, adminId, order.orderCode, 'Legacy statement'))
+        .rejects.toMatchObject({ status: 409 });
+      expect(await allocations(order.id)).toEqual([]);
+      const held = await payments.list(botId, adminId, undefined, undefined, false, undefined, { review: true });
+      expect(held.transactions).toMatchObject([{ id: duplicate.id, matchStatus: 'REVIEW' }]);
+    } finally {
+      await db.refund.delete({ where: { id: refund.id } });
+    }
+  });
+
+  it('allows accounting to resolve a suspicious late receipt without reviving its cancelled order', async () => {
+    const cancelled = await checkout('CANCELLED');
+    const paid = await checkout();
+    await receipt(paid.orderCode).bank();
+    const late = await db.paymentTransaction.create({ data: {
+      botId, channelId: channels.SEPAY, provider: 'SEPAY', providerTxId: randomUUID(),
+      amountVnd: 7500n, transferContent: cancelled.orderCode, occurredAt: new Date(),
+      matchStatus: 'LATE_EXPIRED', rawPayloadJson: { referenceCode: 'FT-9324' },
+    } });
+    await expect(payments.match(botId, late.id, adminId, cancelled.orderCode, 'Legacy statement'))
+      .rejects.toMatchObject({ status: 409 });
+    const held = await payments.list(botId, adminId, undefined, undefined, false, undefined, { review: true });
+    expect(held.transactions).toMatchObject([{ id: late.id, matchStatus: 'REVIEW' }]);
+    await expect(payments.review(botId, late.id, adminId, 'DUPLICATE', 'Verified bank statement'))
+      .resolves.toMatchObject({ matchStatus: 'DUPLICATE' });
+    await expect(payments.match(botId, late.id, adminId, cancelled.orderCode, 'Legacy statement'))
+      .rejects.toMatchObject({ status: 409 });
+    expect(await allocations(cancelled.id)).toEqual([]);
+    expect(await allocations(paid.id)).toEqual([7500n]);
+  });
+
+  it('rejects a wallet memo as the optional note on a VietQR order', async () => {
+    for (const note of ['NAP 124567', 'thanh toan nap124567', 'NAP   124567 don hang']) {
+      await expect(payments.saveSettings(botId, adminId, { transferNote: note })).rejects.toMatchObject({ status: 400 });
+    }
+    expect(await payments.saveSettings(botId, adminId, { transferNote: 'NAPAS SHOP' })).toMatchObject({ transferNote: 'NAPAS SHOP' });
   });
 
   it('rejects stale amounts and permits only one manual assignment of a receipt', async () => {
@@ -383,6 +482,11 @@ describe('P0 PostgreSQL concurrency', () => {
     const jobs = await Promise.all([userId, other.id].map(async botUserId => {
       const order = await db.order.create({ data: {
         botId, botUserId, productId: product.id, orderCode: randomUUID(), status: 'PAID', paidAt: new Date(),
+        paymentChannelId: channels.BANK,
+        allocations: { create: { allocatedVnd: 15000n, transaction: { create: {
+          botId, channelId: channels.BANK, provider: 'BANK', providerTxId: randomUUID(), matchStatus: 'MATCHED',
+          amountVnd: 15000n, occurredAt: new Date(), transferContent: 'QA', rawPayloadJson: {},
+        } } } },
         quantity: 1, unitPriceVnd: 15000n, totalVnd: 15000n, productSnapshotJson: { stockMode: 'SUPPLIER_API' },
         supplierPurchase: { create: { supplierId: supplier.id, sku: 'private', minMinutes: 0, maxCostVnd: 2500n } },
       } });

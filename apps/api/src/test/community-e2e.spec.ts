@@ -1,6 +1,4 @@
-import { config } from 'dotenv';
 import { defaultProductSettings, readProductSettings } from '@bot/shared';
-import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Bot } from 'grammy';
 import type { Update } from 'grammy/types';
@@ -22,8 +20,6 @@ import { CommunityController } from '../modules/bots/community.controller';
 import { RecipientsController } from '../modules/bots/recipients.controller';
 import { BotsService } from '../modules/bots/bots.service';
 import { queueShopNotice } from '../modules/telegram/shop-notices';
-
-config({ path: resolve(__dirname, '../../../../.env') });
 
 describe('Channel onboarding and referral rewards', () => {
   const prisma = new PrismaService();
@@ -158,10 +154,12 @@ describe('Channel onboarding and referral rewards', () => {
     await prisma.bot.update({ where: { id: botId }, data: { requireMembership: false } });
     try {
       const beforeGroup = calls.length;
-      for (const action of ['orders:list', 'ord:view:' + sent.id, 'ord:txt:' + sent.id]) {
+      const actions = ['orders:list', 'ord:view:' + sent.id, 'ord:txt:' + sent.id,
+        'deposit:pay:qr:50000', 'deposit:usdt:UID:50000:25000', 'deposit:amount:50000'];
+      for (const action of actions) {
         await send(1234154, action, -1234567);
       }
-      expect(calls.slice(beforeGroup)).toHaveLength(3);
+      expect(calls.slice(beforeGroup)).toHaveLength(actions.length);
       for (const call of calls.slice(beforeGroup)) {
         expect(call).toMatchObject({ show_alert: true, text: expect.stringContaining('chat riêng') });
         expect(call.chat_id).toBeUndefined();
@@ -341,15 +339,26 @@ describe('Channel onboarding and referral rewards', () => {
   it('verifies recipients, records a form once and rechecks per-recipient topics before delivery', async () => {
     const id = String(botId), admin = { id: adminId };
     await expect(recipients.add(id, admin, { address: '@shop_test' })).rejects.toMatchObject({ status: 400 });
-    const first = await recipients.add(id, admin, { address: '81601', restocks: true });
-    const second = await recipients.add(id, admin, { address: '81602', restocks: true, orders: false, forms: false });
+    const first = await recipients.add(id, admin, { address: '81601', restocks: true, newOrders: true, includeFormAnswer: true });
+    const second = await recipients.add(id, admin, { address: '81602', restocks: true, orders: false, forms: true });
+    expect(second.includeFormAnswer).toBe(false);
     await expect(recipients.add(id, admin, { address: '81601' })).rejects.toMatchObject({ status: 409 });
     await expect(recipients.list(id, { id: -1n })).rejects.toMatchObject({ status: 403 });
     expect((await recipients.check(id, String(first.id), admin)).chatId).toBe('81601');
     expect((await recipients.test(id, String(first.id), admin)).testedAt).toBeInstanceOf(Date);
     const p = await prisma.product.create({ data: { botId, name: 'Form product', priceVnd: 2500, settingsJson: { deliveryPrompt: 'Email nhận hàng?' } } });
     await imports.addSingle(p.id, { credential: 'test-recipient-routing' }, adminId);
-    const order = await orders.createAndReserve({ botId, botUserId: inviterId, productId: p.id, quantity: 1 });
+    const purchase = { botId, botUserId: inviterId, productId: p.id, quantity: 1, idempotencyKey: 'form-order' };
+    const order = await orders.createAndReserve(purchase);
+    expect((await orders.createAndReserve(purchase)).id).toBe(order.id);
+    await recipients.update(id, String(first.id), admin, { restocks: false });
+    expect(await runJobs('SHOP_NOTICE')).toBe(3);
+    const notices = calls.filter(c => c.text?.includes('🆕 <b>Đơn hàng mới #' + order.orderCode + '</b>'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ chat_id: '81601', parse_mode: 'HTML' });
+    expect(notices[0].text).toContain('\nSản phẩm: <b>Form product</b>\nSố lượng: <b>1</b>\n💰 Tổng tiền: <b>2,500 VNĐ</b>\nThời gian: ');
+    expect(notices[0].text).toContain('\nSố trường cần nhập: <b>1</b>\nĐang chờ khách gửi đủ thông tin.');
+    expect(calls.some(c => c.chat_id === '81601' && c.text?.includes('Đã nhập'))).toBe(false);
     await send(1234154, 'form:' + order.id);
     const prompt = calls.at(-1)?.text;
     expect(prompt).toBe('Thông tin nhận hàng ' + order.orderCode + '\nEmail nhận hàng?');
@@ -360,19 +369,82 @@ describe('Channel onboarding and referral rewards', () => {
     } } as Update);
     expect((await orders.getById(order.id, adminId)).deliveryAnswer).toBe('test@example.com');
     expect(await orders.submitDeliveryAnswer(botId, inviterId, order.orderCode, 'duplicate')).toBe(false);
+    const pending = await prisma.jobOutbox.findMany({ where: { botId, jobType: 'SHOP_NOTICE', status: 'PENDING' } });
+    expect(pending).toHaveLength(2);
+    expect(JSON.stringify(pending.map(job => job.payloadJson))).not.toContain('test@example.com');
+    await recipients.update(id, String(second.id), admin, { includeFormAnswer: true });
     await orders.confirmManualPayment(order.id, adminId);
-    await recipients.update(id, String(first.id), admin, { restocks: false });
     const start = calls.length;
-    expect(await runJobs('SHOP_NOTICE')).toBe(3);
+    expect(await runJobs('SHOP_NOTICE')).toBe(2);
+    const submitted = calls.slice(start).filter(c => c.text?.startsWith('✅ <b>Khách đã gửi đủ thông tin</b>\nĐơn <b>#' + order.orderCode + '</b>'));
+    expect(submitted).toHaveLength(2);
+    expect(submitted.find(c => c.chat_id === '81601')?.text).toContain('📦 Sản phẩm: <b>Form product</b>\n🔢 Số lượng: <b>1</b>');
+    expect(submitted.find(c => c.chat_id === '81601')?.text).toContain('📧 <b>Email nhận hàng</b>\n<code>test@example.com</code>');
+    expect(submitted.find(c => c.chat_id === '81602')?.text).not.toContain('test@example.com');
     expect(calls.slice(start).some(c => c.chat_id === '81601' && c.text?.includes('hoàn tất đơn'))).toBe(false);
     expect(await runJobs('DELIVER_ORDER')).toBe(1);
     expect(await runJobs('SHOP_NOTICE')).toBe(1);
     expect(calls.slice(start).filter(c => c.chat_id === '81601').map(c => c.text)).toEqual([
-      expect.stringContaining('thông tin nhận hàng'), expect.stringContaining('hoàn tất đơn'),
+      expect.stringContaining('Khách đã gửi đủ thông tin'), expect.stringContaining('hoàn tất đơn'),
     ]);
-    expect(calls.slice(start).filter(c => c.chat_id === '81602').map(c => c.text)).toEqual([expect.stringContaining('Đã nhập')]);
+    expect(calls.filter(c => c.chat_id === '81602').map(c => c.text)).toEqual([
+      expect.stringContaining('Đã nhập'), expect.stringContaining('Khách đã gửi đủ thông tin'),
+    ]);
     await recipients.remove(id, String(second.id), admin);
     expect((await recipients.list(id, admin)).map(r => r.chatId)).toEqual(['81601']);
+  });
+
+  it('shares one bot instance during concurrent initialization and rejects missing webhook configuration', async () => {
+    const manager = new TelegramManagerService(prisma, crypto, orders, tickets, partnerService);
+    const fixture = await prisma.bot.create({ data: {
+      name: 'Local bot', isActive: true, tokenEncrypted: crypto.encrypt('123:fake'), webhookSecret: '',
+    } });
+    try {
+      const [one, two] = await Promise.all([manager.getOrCreateBot(fixture.id), manager.getOrCreateBot(fixture.id)]);
+      expect(one === two).toBe(true);
+      await expect(manager.handleWebhookUpdate(fixture.id, undefined, {})).resolves.toMatchObject({ ok: false });
+      manager.invalidateCache(fixture.id);
+      expect(await manager.getOrCreateBot(fixture.id) === one).toBe(false);
+    } finally {
+      await manager.onModuleDestroy();
+      await prisma.bot.delete({ where: { id: fixture.id } });
+    }
+  });
+
+  it('acknowledges an obsolete keyboard without executing an action', async () => {
+    members.add(1234154);
+    const before = calls.length;
+    await send(1234154, 'obsolete:checkout');
+    expect(calls.slice(before)).toContainEqual(expect.objectContaining({ text: expect.stringContaining('/start'), show_alert: true }));
+  });
+
+  it('requires fresh consent after disabling form notices', async () => {
+    const id = String(botId), admin = { id: adminId };
+    const row = await recipients.add(id, admin, { address: '81602', forms: false, includeFormAnswer: true });
+    const edit = (topics: Parameters<typeof recipients.update>[3]) => recipients.update(id, String(row.id), admin, topics);
+    try {
+      expect(row.includeFormAnswer).toBe(false);
+      await expect(edit({ includeFormAnswer: true })).resolves.toMatchObject({ includeFormAnswer: false });
+      await expect(edit({ forms: true, includeFormAnswer: true })).resolves.toMatchObject({ includeFormAnswer: true });
+      await edit({ forms: false });
+      await expect(edit({ forms: true })).resolves.toMatchObject({ includeFormAnswer: false });
+      await Promise.all([edit({ forms: false }), edit({ includeFormAnswer: true })]);
+      await expect(edit({ forms: true })).resolves.toMatchObject({ includeFormAnswer: false });
+    } finally {
+      await recipients.remove(id, String(row.id), admin);
+    }
+  });
+
+  it('skips queued marketing when an operator blocks the recipient before sending', async () => {
+    const user = await prisma.botUser.create({ data: { botId, telegramUserId: 910003, adminBlocked: true } });
+    const job = await prisma.jobOutbox.create({ data: {
+      botId, jobType: 'BROADCAST_MESSAGE', lane: 'BROADCAST',
+      payloadJson: { botUserId: String(user.id), text: 'pending campaign' },
+    } });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    await worker['processOne'](job);
+    expect(calls.some(call => call.chat_id === 910003)).toBe(false);
+    expect((await prisma.jobOutbox.findUniqueOrThrow({ where: { id: job.id } })).status).toBe('DONE');
   });
 
   it('discovers forum topics and routes tests and queued notices to the selected thread only', async () => {
@@ -409,7 +481,7 @@ describe('Channel onboarding and referral rewards', () => {
     await expect(recipients.add(id, admin, { address, threadId: 99 })).rejects.toMatchObject({ status: 400 });
     await expect(recipients.add(id, admin, { address: '81601', threadId: 12 })).rejects.toMatchObject({ status: 400 });
     const general = await recipients.add(id, admin, { address, orders: false });
-    const first = await recipients.add(id, admin, { address, threadId: 12, restocks: true, orders: false });
+    const first = await recipients.add(id, admin, { address, threadId: 12, restocks: true, orders: false, includeFormAnswer: true });
     const second = await recipients.add(id, admin, { address, threadId: 34 });
     await expect(recipients.changeThread(id, String(first.id), admin, { threadId: 34 })).rejects.toMatchObject({ status: 409 });
     await recipients.test(id, String(general.id), admin);
@@ -421,7 +493,8 @@ describe('Channel onboarding and referral rewards', () => {
     expect(calls.filter(c => c.chat_id === address && c.text === 'forum order').map(c => c.message_thread_id)).toEqual([34]);
     await prisma.$transaction(tx => queueShopNotice(tx, botId, 'restocks', 'previous destination'));
     await recipients.remove(id, String(second.id), admin);
-    await recipients.changeThread(id, String(first.id), admin, { threadId: 34 });
+    await expect(recipients.changeThread(id, String(first.id), admin, { threadId: 34 }))
+      .resolves.toMatchObject({ includeFormAnswer: false });
     await runJobs('SHOP_NOTICE');
     expect(calls.some(c => c.chat_id === address && c.text === 'previous destination')).toBe(false);
     await recipients.test(id, String(first.id), admin);

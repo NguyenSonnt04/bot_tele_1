@@ -412,22 +412,24 @@ export function productNoticeText(
   product: { name: string; priceVnd: number | bigint; stockMode: StockMode; availableCount: number },
   notice: ProductNotice,
   currency?: BotUiConfig['currencyLabel'],
+  english = false,
 ) {
+  const tr = (vi: string, en: string) => english ? en : vi;
   const price = formatVnd(product.priceVnd, currency);
-  const name = `Sản phẩm: ${product.name}`;
+  const name = `${tr('Sản phẩm', 'Product')}: ${product.name}`;
   let lines: string[];
   if (notice.noticeType === 'CUSTOM') {
-    lines = [notice.title?.trim() || '📢 Thông báo', '', name];
+    lines = [notice.title?.trim() || tr('📢 Thông báo', '📢 Announcement'), '', name];
   } else if (notice.noticeType === 'SALE') {
     const sale = notice.salePriceVnd!;
-    lines = ['🔥 Khuyến mãi', '', name];
-    if (sale < product.priceVnd) lines.push(`Giá gốc: ${price}`);
-    lines.push(`Giá ưu đãi: ${formatVnd(sale, currency)}`);
+    lines = [tr('🔥 Khuyến mãi', '🔥 Special offer'), '', name];
+    if (sale < product.priceVnd) lines.push(`${tr('Giá gốc', 'Original price')}: ${price}`);
+    lines.push(`${tr('Giá ưu đãi', 'Sale price')}: ${formatVnd(sale, currency)}`);
   } else {
-    const stock = product.stockMode === 'INFINITE' ? '∞' : product.stockMode === 'SUPPLIER_API' ? 'Theo nhà cung cấp' : product.availableCount;
+    const stock = product.stockMode === 'INFINITE' ? '∞' : product.stockMode === 'SUPPLIER_API' ? tr('Theo nhà cung cấp', 'Check availability') : product.availableCount;
     const quantity = notice.quantity ?? stock;
-    lines = [quantity === 0 ? '🔔 Thông báo hàng về' : '📦 Có hàng mới', '', name, `Giá: ${price}`,
-      notice.quantity === undefined ? `Còn lại: ${stock}` : `Số lượng: ${notice.quantity.toLocaleString('vi-VN')}`];
+    lines = [quantity === 0 ? tr('🔔 Thông báo hàng về', '🔔 Stock update') : tr('📦 Có hàng mới', '📦 New stock'), '', name, `${tr('Giá', 'Price')}: ${price}`,
+      notice.quantity === undefined ? `${tr('Còn lại', 'Available')}: ${stock}` : `${tr('Số lượng', 'Quantity')}: ${notice.quantity.toLocaleString(tr('vi-VN', 'en-GB'))}`];
   }
   if (notice.message?.trim()) lines.push('', notice.message.trim());
   return lines.join('\n');

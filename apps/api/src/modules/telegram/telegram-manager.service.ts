@@ -18,6 +18,7 @@ import { createShopBot } from './telegram.builder';
 export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelegramManagerService.name);
   private readonly bots = new Map<string, Bot>();
+  private readonly loading = new Map<string, Promise<Bot>>();
   private readonly pollingActive = new Set<string>();
 
   constructor(
@@ -37,14 +38,14 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
     try {
       const activeBots = await this.prisma.bot.findMany({
         where: { isActive: true },
-        select: { id: true, name: true },
+        select: { id: true },
       });
       for (const b of activeBots) {
         try {
           await this.startPolling(b.id);
         } catch (err) {
           this.logger.warn(
-            `Không thể tự chạy Polling cho Bot #${b.id.toString()} (${b.name}): ${
+            `Không thể tự chạy Polling cho Bot #${b.id.toString()}: ${
               err instanceof GrammyError ? 'Telegram ' + err.error_code : 'Lỗi kết nối'
             }`,
           );
@@ -63,7 +64,22 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
     const key = botId.toString();
     const cached = this.bots.get(key);
     if (cached) return cached;
+    const pending = this.loading.get(key);
+    if (pending) return pending;
+    const loading = this.createBot(botId);
+    this.loading.set(key, loading);
+    try {
+      const bot = await loading;
+      if (this.loading.get(key) !== loading) throw new NotFoundException('Cấu hình bot đã thay đổi.');
+      this.bots.set(key, bot);
+      return bot;
+    } finally {
+      if (this.loading.get(key) === loading) this.loading.delete(key);
+    }
+  }
 
+  private async createBot(botId: bigint): Promise<Bot> {
+    const key = botId.toString();
     const record = await this.prisma.bot.findUnique({ where: { id: botId } });
     if (!record) throw new NotFoundException(`Bot #${key} không tồn tại`);
 
@@ -82,7 +98,6 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`Bot #${key}, update ${ctx.update.update_id}: ${reason}`);
     });
 
-    this.bots.set(key, bot);
     return bot;
   }
 
@@ -103,9 +118,10 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
 
   invalidateCache(botId: bigint) {
     const key = botId.toString();
+    this.loading.delete(key);
     const existing = this.bots.get(key);
     if (existing && this.pollingActive.has(key)) {
-      void existing.stop();
+      void existing.stop().catch(() => this.logger.warn(`Không thể dừng phiên polling cũ của bot #${key}.`));
       this.pollingActive.delete(key);
     }
     this.bots.delete(key);
@@ -114,7 +130,7 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
   async handleWebhookUpdate(botId: bigint, secretHeader: string | undefined, update: unknown) {
     const record = await this.prisma.bot.findUnique({ where: { id: botId } });
     if (!record || !record.isActive) return { ok: false, reason: 'inactive' };
-    if (record.webhookSecret && secretHeader !== record.webhookSecret) {
+    if (!record.webhookSecret?.trim() || secretHeader !== record.webhookSecret) {
       return { ok: false, reason: 'invalid_secret' };
     }
 
@@ -172,6 +188,9 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
     const bot = await this.getOrCreateBot(botId);
     const me = await bot.api.getMe();
 
+    if (!this.pollingActive.has(key)) {
+      await bot.api.deleteWebhook({ drop_pending_updates: false });
+    }
     await this.prisma.bot.update({
       where: { id: botId },
       data: {
@@ -192,19 +211,18 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    // Clear any existing webhook so Telegram long-polling receives updates cleanly
-    await bot.api.deleteWebhook({ drop_pending_updates: false });
-
     this.pollingActive.add(key);
     void bot
       .start({
         onStart: () => {
-          this.logger.log(`Started polling for Bot #${key} (@${me.username})`);
+            this.logger.log(`Started polling for Bot #${key}`);
         },
       })
-      .catch((err) => {
-        this.pollingActive.delete(key);
-        this.logger.error(`Polling stopped for Bot #${key}`);
+      .catch(() => {
+        if (this.bots.get(key) === bot) {
+          this.pollingActive.delete(key);
+          this.logger.error(`Polling stopped for Bot #${key}`);
+        }
       });
 
     return {
@@ -222,12 +240,10 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
       await bot.stop();
       this.pollingActive.delete(key);
     }
-    await this.prisma.bot
-      .update({
-        where: { id: botId },
-        data: { isActive: false },
-      })
-      .catch(() => undefined);
+    await this.prisma.bot.update({
+      where: { id: botId },
+      data: { isActive: false },
+    });
     return { running: false, isActive: false };
   }
 
@@ -236,6 +252,7 @@ export class TelegramManagerService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
+    this.loading.clear();
     for (const [key, bot] of this.bots.entries()) {
       if (this.pollingActive.has(key)) {
         await bot.stop().catch(() => undefined);

@@ -79,14 +79,14 @@ export async function rememberStart(prisma: PrismaService, botId: bigint, ctx: C
   });
 }
 
-export async function joinPrompt(ctx: Context, settings: Settings) {
-  const keyboard = new InlineKeyboard().url('📣 Tham gia kênh', settings.channelUrl).row().text('✅ Tôi đã tham gia', 'channel:check');
-  let message = '🔐 Bạn cần tham gia kênh của shop trước khi sử dụng bot.\nSau khi tham gia, bấm Tôi đã tham gia để xác nhận.';
+export async function joinPrompt(ctx: Context, settings: Settings, english = false) {
+  const keyboard = new InlineKeyboard().url(english ? '📣 Join channel' : '📣 Tham gia kênh', settings.channelUrl).row().text(english ? '✅ I have joined' : '✅ Tôi đã tham gia', 'channel:check');
+  let message = english ? '🔐 Join the shop channel to use this bot. Then tap I have joined to confirm.' : '🔐 Bạn cần tham gia kênh của shop trước khi sử dụng bot.\nSau khi tham gia, bấm Tôi đã tham gia để xác nhận.';
   try {
     const member = await ctx.api.getChatMember(settings.channelChat, ctx.from!.id);
     if (['creator', 'administrator', 'member'].includes(member.status) || (member.status === 'restricted' && member.is_member)) return true;
   } catch {
-    message = 'Bot chưa kiểm tra được thành viên kênh. Bạn có thể thử lại hoặc liên hệ shop.';
+    message = english ? 'Unable to verify membership. Try again or contact the shop.' : 'Bot chưa kiểm tra được thành viên kênh. Bạn có thể thử lại hoặc liên hệ shop.';
   }
   if (ctx.callbackQuery) await ctx.answerCallbackQuery().catch(() => undefined);
   await ctx.reply(message, { reply_markup: keyboard });
@@ -128,21 +128,30 @@ export async function allocateRewards(prisma: PrismaService, botId: bigint, newc
       ORDER BY id FOR SHARE
     `;
     if (eligible.length !== 2) throw new AwaitingStock(true);
+    // Lock in a consistent order even when two campaigns reverse the pair.
+    const pools = await tx.$queryRaw<{ id: bigint; warrantyCode: string | null; warrantyHours: number }[]>`
+      SELECT id, warranty_code AS "warrantyCode", warranty_hours AS "warrantyHours"
+      FROM products WHERE bot_id = ${botId} AND stock_mode = 'ACCOUNT_POOL'
+        AND id IN (${ref.inviterProductId}, ${ref.newcomerProductId})
+      ORDER BY id FOR UPDATE
+    `;
     for (const side of ['inviter', 'newcomer'] as const) {
       const productId = ref[`${side}ProductId`];
       const quantity = ref[`${side}Quantity`];
       const userId = ref[`${side}Id`];
-      const product = await tx.product.findFirst({ where: { id: productId, botId, stockMode: 'ACCOUNT_POOL' } });
+      const product = pools.find(pool => pool.id === productId);
       if (!product) throw new AwaitingStock();
       const accounts = await tx.$queryRaw<{ id: bigint }[]>`
         SELECT id FROM product_accounts WHERE product_id = ${productId} AND bot_id = ${botId} AND status = 'AVAILABLE'
+          AND order_id IS NULL AND partner_order_id IS NULL AND sold_at IS NULL
+          AND replaced_from_id IS NULL AND reserved_until IS NULL
         ORDER BY id LIMIT ${quantity} FOR UPDATE SKIP LOCKED`;
       if (accounts.length < quantity) throw new AwaitingStock();
       const now = new Date();
       const order = await tx.order.create({ data: {
         botId, botUserId: userId, productId, orderCode: `REF-${ref.id}-${side === 'inviter' ? 'A' : 'B'}`,
         quantity, unitPriceVnd: 0, totalVnd: 0, status: 'PAID', paidAt: now,
-        productSnapshotJson: { name: ref[`${side}ProductName`], priceVnd: 0, stockMode: product.stockMode, warrantyCode: product.warrantyCode, warrantyHours: product.warrantyHours },
+        productSnapshotJson: { name: ref[`${side}ProductName`], priceVnd: 0, stockMode: 'ACCOUNT_POOL', warrantyCode: product.warrantyCode, warrantyHours: product.warrantyHours },
       } });
       await tx.productAccount.updateMany({ where: { id: { in: accounts.map(a => a.id) } }, data: { status: 'SOLD', soldAt: now, orderId: order.id } });
       await tx.jobOutbox.create({ data: { botId, jobType: 'DELIVER_ORDER', payloadJson: {
@@ -223,7 +232,8 @@ export async function queueRestock(
   const messages: string[] = [];
   if (options.notifyRestock) {
     // Queue directly from this bot's users without loading the entire audience into memory.
-    const payload = JSON.stringify({ batchId, productId: String(productId), noticeType: kind, text, buttonLabel: options.buttonLabel });
+    const textEn = productNoticeText(p, options, 'VND', true);
+    const payload = JSON.stringify({ batchId, productId: String(productId), noticeType: kind, text, textEn, buttonLabel: options.buttonLabel });
     // Prisma reads timestamp columns as UTC. PostgreSQL defaults use the session's local time.
     const queuedAt = Prisma.sql`CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`;
     result.queuedCount = await tx.$executeRaw`
