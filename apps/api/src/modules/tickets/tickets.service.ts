@@ -1,4 +1,5 @@
 import { customerOrders } from '../orders/sales-filter';
+import { assertNotRefunding } from '../orders/pending-refund';
 import {
   BadRequestException,
   ConflictException,
@@ -169,7 +170,11 @@ export class TicketsService {
           },
         },
         order: {
-          include: {
+          select: {
+            id: true,
+            orderCode: true,
+            status: true,
+            warrantyExpiresAt: true,
             product: {
               select: {
                 id: true,
@@ -272,17 +277,33 @@ export class TicketsService {
     });
   }
 
-  async replyAsAdmin(ticketId: bigint, actorId: bigint, content: string) {
-    const ticket = await this.prisma.ticket.findUnique({
-      where: { id: ticketId },
-    });
-    if (!ticket) throw new NotFoundException('Không tìm thấy ticket');
-
-    await assertBotAccess(this.prisma, actorId, ticket.botId, supportRoles);
+  async replyAsAdmin(ticketId: bigint, actorId: bigint, content: string, requestId?: string, botId?: bigint) {
     const trimmed = content.trim();
     if (!trimmed) throw new BadRequestException('Nội dung phản hồi không được rỗng');
 
     return this.prisma.$transaction(async (tx) => {
+      if (requestId) {
+        await tx.$queryRaw`SELECT 1::int FROM pg_advisory_xact_lock(hashtextextended(${'ticket-reply/' + requestId}, 0))`;
+      }
+      const ticket = await tx.ticket.findUnique({ where: { id: ticketId, botId } });
+      if (!ticket) throw new NotFoundException('Không tìm thấy ticket');
+      await assertBotAccess(tx, actorId, ticket.botId, supportRoles);
+      if (requestId) {
+        const replay = await tx.auditLog.findFirst({
+          where: { botId: ticket.botId, action: 'TICKET_ADMIN_REPLY', targetType: 'ticket_messages',
+            metadataRedacted: { path: ['requestId'], equals: requestId } },
+          select: { targetId: true },
+        });
+        if (replay) {
+          const message = replay.targetId && await tx.ticketMessage.findUnique({
+            where: { id: BigInt(replay.targetId), ticketId, senderAdminId: actorId, senderType: TicketSenderType.ADMIN },
+          });
+          if (!message || message.content !== trimmed) {
+            throw new ConflictException('Mã yêu cầu đã được dùng cho phản hồi khác.');
+          }
+          return { ticket, message };
+        }
+      }
       const msg = await tx.ticketMessage.create({
         data: {
           ticketId,
@@ -296,6 +317,7 @@ export class TicketsService {
         where: { id: ticketId },
         data: {
           status: TicketStatus.WAITING_CUSTOMER,
+          closedAt: null,
           hasUnreadCustomerMsg: false,
         },
       });
@@ -314,6 +336,12 @@ export class TicketsService {
         },
       });
 
+      if (requestId) {
+        await tx.auditLog.create({ data: {
+          botId: ticket.botId, actorId, action: 'TICKET_ADMIN_REPLY', targetType: 'ticket_messages',
+          targetId: String(msg.id), metadataRedacted: { ticketId: String(ticketId), requestId },
+        } });
+      }
       return { ticket: updated, message: msg };
     });
   }
@@ -384,6 +412,7 @@ export class TicketsService {
       throw new ConflictException('Đơn hàng không khớp với yêu cầu.');
     }
     if (ticket.order.status !== 'DELIVERED') throw new BadRequestException('Đơn hàng chưa giao thành công.');
+    await assertNotRefunding(tx, ticket.orderId);
     const snapshot = ticket.order.productSnapshotJson as { stockMode?: StockMode };
     if ((snapshot.stockMode ?? ticket.order.product.stockMode) !== StockMode.ACCOUNT_POOL) {
       throw new BadRequestException('Chỉ tài khoản kho nội bộ mới có thể đổi 1-1.');
@@ -442,6 +471,12 @@ export class TicketsService {
 
     return this.prisma.$transaction(async (tx) => {
       const ticket = await this.lockWarrantyTicket(tx, ticketId, actorId);
+      // The snapshot establishes entitlement. Only the current private pool can supply a replacement.
+      const pool = await tx.$queryRaw<{ id: bigint }[]>`
+        SELECT id FROM products WHERE id = ${ticket.order.productId}
+          AND bot_id = ${ticket.botId} AND stock_mode = 'ACCOUNT_POOL' FOR UPDATE
+      `;
+      if (!pool.length) throw new ConflictException('Sản phẩm đã đổi loại kho. Hãy kiểm tra nguồn tài khoản bảo hành.');
       const oldAccount = await tx.productAccount.findFirst({
         where: {
           id: oldAccountId,
@@ -495,7 +530,8 @@ export class TicketsService {
           WHERE bot_id = ${ticket.botId}
             AND product_id = ${ticket.order.productId}
             AND status = 'AVAILABLE'
-            AND order_id IS NULL
+            AND order_id IS NULL AND partner_order_id IS NULL AND sold_at IS NULL
+            AND replaced_from_id IS NULL AND reserved_until IS NULL
           ORDER BY id ASC
           LIMIT 1
           FOR UPDATE SKIP LOCKED

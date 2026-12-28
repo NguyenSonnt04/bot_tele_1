@@ -4,6 +4,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { TicketsService } from './tickets.service';
+import { parseId } from './ticket-id';
 
 const expired = () => new UnauthorizedException('Vui lòng mở lại mục Hỗ trợ từ bot Telegram.');
 
@@ -28,12 +29,6 @@ export function verifyTelegramUser(raw: unknown, token: string): bigint {
   }
   if (!Number.isSafeInteger(id) || id <= 0) throw expired();
   return BigInt(id);
-}
-
-function parseId(value: unknown) {
-  if (typeof value !== 'string' || !/^[1-9]\d{0,18}$/.test(value) || BigInt(value) > 9223372036854775807n)
-    throw new BadRequestException('Mã không hợp lệ.');
-  return BigInt(value);
 }
 
 function required(value: unknown, limit: number) {

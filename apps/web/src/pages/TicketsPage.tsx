@@ -3,7 +3,7 @@ import { botInput } from '../components/bot-control-styles';
 import { Button } from '../components/ui/button';
 import { FormEvent, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, RefreshCw, Send } from 'lucide-react';
 import { TicketStatus } from '@bot/shared';
 import { apiFetch } from '../lib/api';
@@ -26,6 +26,7 @@ interface TicketRow {
 
 interface TicketDetail {
   id: number;
+  botId?: number | string;
   subject: string;
   status: TicketStatus;
   isUrgent: boolean;
@@ -52,7 +53,27 @@ interface TicketDetail {
   }[];
 }
 
+type Draft = { content: string; requestId?: string; error?: string };
+
 export function TicketsPage() {
+  // AdminLayout remounts this page on bot changes. Drafts never enter browser storage.
+  const [params] = useSearchParams();
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const key = JSON.stringify([params.get('bot_id'), params.get('ticket_id')]);
+  return <TicketView key={key} draft={drafts[key]} changeDraft={(next, expectedId) => {
+    setDrafts(current => {
+      if (expectedId && current[key]?.requestId !== expectedId) return current;
+      const updated = { ...current };
+      if (next?.content) updated[key] = next;
+      else delete updated[key];
+      return updated;
+    });
+  }} />;
+}
+
+function TicketView({ draft, changeDraft }: {
+  draft?: Draft; changeDraft: (next?: Draft, expectedId?: string) => void;
+}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const botId = searchParams.get('bot_id') ?? '';
   const statusParam = searchParams.get('status') ?? '';
@@ -61,7 +82,10 @@ export function TicketsPage() {
 
   const qc = useQueryClient();
   const selectedId = searchParams.get('ticket_id');
-  const [replyText, setReplyText] = useState('');
+  const [leaving, setLeaving] = useState(false);
+  const replyText = draft?.content ?? '';
+  const replyKey = ['ticket-reply', botId, selectedId];
+  const sending = useIsMutating({ mutationKey: replyKey }) > 0;
   const [notice, setNotice] = useState<{ msg: string; tone: 'success' | 'error' } | null>(null);
 
   const page = Math.max(1, Number(searchParams.get('page')) || 1);
@@ -70,7 +94,7 @@ export function TicketsPage() {
     params.set('page', String(nextPage));
     setSearchParams(params);
   }
-  const { data, isLoading, error: listError } = useQuery({
+  const { data, isLoading, error: listError, refetch: reloadList, isFetching: fetchingList } = useQuery({
     queryKey: ['tickets', botId, statusParam, urgentParam, unreadParam, page],
     queryFn: () => {
       const qs = new URLSearchParams({ bot_id: botId, page: String(page) });
@@ -82,10 +106,13 @@ export function TicketsPage() {
     enabled: Boolean(botId),
   });
 
-  const { data: detail, error: detailError, isLoading: loadingDetail } = useQuery({
+  const { data: detail, error: detailError, isLoading: loadingDetail, refetch: reloadDetail, isFetching: fetchingDetail } = useQuery({
     queryKey: ['ticket-detail', selectedId, botId],
-    queryFn: async () => {
-      const ticket = await apiFetch<TicketDetail>(`/admin/tickets/${selectedId}?bot_id=${botId}`);
+    queryFn: async ({ signal }) => {
+      const ticket = await apiFetch<TicketDetail>(`/admin/tickets/${encodeURIComponent(selectedId!)}?bot_id=${encodeURIComponent(botId)}`, { signal });
+      if (String(ticket.id) !== selectedId || (ticket.botId !== undefined && String(ticket.botId) !== botId)) {
+        throw new Error('Dữ liệu không khớp với ticket đã chọn.');
+      }
       void qc.invalidateQueries({ queryKey: ['tickets', botId] });
       return ticket;
     },
@@ -96,16 +123,19 @@ export function TicketsPage() {
   });
 
   const replyMutation = useMutation({
-    mutationFn: () =>
-      apiFetch(`/admin/tickets/${selectedId}/reply`, {
+    mutationKey: replyKey, retry: false, networkMode: 'always',
+    mutationFn: (body: { content: string; requestId: string }) =>
+      apiFetch(`/admin/tickets/${selectedId}/reply?bot_id=${botId}`, {
         method: 'POST',
-        body: JSON.stringify({ content: replyText }),
+        body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
       }),
-    onSuccess: () => {
-      setReplyText('');
-      qc.invalidateQueries({ queryKey: ['ticket-detail', selectedId] });
-      qc.invalidateQueries({ queryKey: ['tickets'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
+    onError: (error, body) => changeDraft({ ...body, error: error.name === 'TimeoutError'
+      ? 'Chưa rõ kết quả. Kiểm tra tin nhắn trước khi gửi lại.' : error.message }, body.requestId),
+    onSuccess: (_, body) => {
+      changeDraft(undefined, body.requestId);
+      qc.invalidateQueries({ queryKey: ['ticket-detail', selectedId, botId] });
+      qc.invalidateQueries({ queryKey: ['tickets', botId] });
+      qc.invalidateQueries({ queryKey: ['dashboard', botId] });
     },
   });
 
@@ -163,7 +193,12 @@ export function TicketsPage() {
 
   const handleReply = (e: FormEvent) => {
     e.preventDefault();
-    if (replyText.trim() && selectedId) replyMutation.mutate();
+    const route = new URLSearchParams(window.location.search);
+    if (!replyText.trim() || !selectedId || !detail || detailError || leaving || updateMutation.isPending ||
+        route.get('bot_id') !== botId || route.get('ticket_id') !== selectedId || qc.isMutating({ mutationKey: replyKey })) return;
+    const body = { content: replyText, requestId: draft?.requestId ?? crypto.randomUUID() };
+    changeDraft(body);
+    replyMutation.mutate(body);
   };
 
   if (!botId) {
@@ -219,7 +254,9 @@ export function TicketsPage() {
             Trang {page} / {data?.pagination.totalPages ?? '…'}
             <Button size="toolbar" variant="ghost" disabled={page >= (data?.pagination.totalPages ?? 0)} onClick={() => changePage(page + 1)}>Sau</Button>
           </div>}
-          {listError ? <p className="p-4 text-destructive" role="alert">{listError.message}</p> : isLoading ? (
+          {listError ? <div className="p-4 text-destructive" role="alert">{listError.message}
+            <Button variant="ghost" size="toolbar" disabled={fetchingList} onClick={() => reloadList()}>Thử lại</Button>
+          </div> : isLoading ? (
             <div className="p-5 text-xs text-[#8b9490]">Đang tải...</div>
           ) : (data?.items.length ?? 0) === 0 ? (
             <div className="p-8 text-center text-xs text-[#8b9490]">
@@ -230,6 +267,8 @@ export function TicketsPage() {
               <button
                 key={t.id}
                 onClick={() => {
+                  if (String(t.id) === selectedId) return;
+                  setLeaving(true);
                   const next = new URLSearchParams(searchParams);
                   next.set('ticket_id', String(t.id));
                   setSearchParams(next);
@@ -264,9 +303,11 @@ export function TicketsPage() {
         </SurfaceCard>
 
         <SurfaceCard className="overflow-hidden lg:col-span-7">
-          {!detail ? (
+          {detailError ? <div className="p-4 text-destructive" role="alert">{detailError.message}
+            <Button variant="ghost" size="toolbar" disabled={fetchingDetail} onClick={() => reloadDetail()}>Thử lại</Button>
+          </div> : !detail || leaving ? (
             <div className="p-12 text-center text-xs text-[#8b9490]">
-              {detailError?.message ?? (loadingDetail ? 'Đang tải…' : 'Chọn một ticket để xem chi tiết và xử lý bảo hành.')}
+              {loadingDetail || leaving ? 'Đang tải…' : 'Chọn một ticket để xem chi tiết và xử lý bảo hành.'}
             </div>
           ) : (
             <>
@@ -281,11 +322,13 @@ export function TicketsPage() {
                 </div>
                 <div className="flex items-center gap-1.5">
                   <Button size="toolbar" variant="toolbarSecondary" className={detail.isUrgent ? "border-red-200 bg-red-50 text-red-600 hover:bg-red-100 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-400" : undefined}
+                    disabled={updateMutation.isPending || sending}
                     onClick={() => updateMutation.mutate({ isUrgent: !detail.isUrgent })}
                   >
                     {detail.isUrgent ? 'Bỏ khẩn cấp' : 'Khẩn cấp'}
                   </Button>
                   <Button size="toolbar" variant="toolbarSecondary"
+                    disabled={updateMutation.isPending || sending}
                     onClick={() =>
                       updateMutation.mutate({
                         status: detail.status === 'CLOSED' ? 'NEED_REPLY' : 'CLOSED',
@@ -298,6 +341,7 @@ export function TicketsPage() {
               </div>
 
               <div className="space-y-4 p-5">
+                {updateMutation.error && <p role="alert" className="text-sm text-destructive">{updateMutation.error.message}</p>}
                 {detail.order.accounts.length > 0 && (
                   <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 space-y-2 dark:border-white/[0.07] dark:bg-white/[0.02]">
                     <div className="text-xs font-semibold text-[#1c2220] dark:text-slate-200">
@@ -367,22 +411,23 @@ export function TicketsPage() {
                             : 'Khách hàng'}{' '}
                         · {new Date(m.createdAt).toLocaleString('vi-VN')}
                       </div>
-                      <div className="whitespace-pre-wrap">{m.content}</div>
+                      <div className="whitespace-pre-wrap wrap-anywhere">{m.content}</div>
                     </div>
                   ))}
                 </div>
 
+                {draft?.error && <p role="alert" className="text-sm text-destructive">{draft.error}</p>}
                 <form onSubmit={handleReply} className="flex gap-2 border-t border-neutral-100 pt-3 dark:border-white/[0.07]">
                   <Input
-                    disabled={replyMutation.isPending}
+                    disabled={sending}
                     value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
+                    onChange={(e) => changeDraft({ content: e.target.value })}
                     placeholder="Nhập phản hồi gửi thẳng tới Telegram khách..."
                     className={botInput}
                   />
                   <Button size="toolbar" variant="toolbarPrimary"
                     type="submit"
-                    disabled={replyMutation.isPending || !replyText.trim()}
+                    disabled={sending || updateMutation.isPending || !replyText.trim()}
                   >
                     <Send className="h-3.5 w-3.5" />
                     Gửi
