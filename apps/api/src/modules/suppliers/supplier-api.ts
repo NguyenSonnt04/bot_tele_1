@@ -11,6 +11,12 @@ type Credentials = Endpoint & { apiKeyEncrypted: string };
 type Connection = Credentials & { isActive: boolean; walletId: string };
 type Stock = { sku: string; minMinutes: number; maxCostVnd: bigint };
 
+export class SupplierLookupReview extends ConflictException {
+  constructor() {
+    super('Chưa xác minh được đơn nguồn. Cần đối soát tại shop nguồn, không gửi lại lệnh mua.');
+  }
+}
+
 export const NASTELE_ENDPOINT = 'https://nastele.online/api/partner';
 
 export const ROBOTICVN_ENDPOINT = 'https://api.roboticvn.com/api/v2';
@@ -44,6 +50,16 @@ export function nasteleProductId(sku: string) {
 
 export function supplierHasEnoughTime(expiresAt: Date | null, minMinutes: number) {
   return expiresAt ? expiresAt.getTime() > Date.now() + minMinutes * 60_000 : minMinutes === 0;
+}
+
+// Nastele does not always return order metadata. Reject contradictions when
+// present, even if the transport envelope reports a successful request.
+function nasteleMismatch(row: Record<string, unknown>, productId: number, count: number) {
+  const status = typeof row.status === 'string' ? row.status.trim().toUpperCase() : '';
+  return (row.productId !== undefined && row.productId !== productId) ||
+    (row.quantity !== undefined && row.quantity !== count) || (row.qty !== undefined && row.qty !== count) ||
+    (row.currency !== undefined && row.currency !== 'VND') || row.success === false ||
+    ['FAILED', 'FAIL', 'ERROR', 'CANCELLED', 'CANCELED', 'REJECTED', 'REFUNDED', 'UNPAID', 'PENDING', 'PROCESSING'].includes(status);
 }
 
 function date(value: unknown) {
@@ -141,7 +157,10 @@ export class SupplierApi {
         if (error.status === 401) throw new ConflictException('Shop nguồn từ chối API key. Kiểm tra lại shop và API key.');
         if (error.status === 403) throw new ConflictException('Shop nguồn từ chối truy cập. Kiểm tra quyền đại lý và IP được phép.');
         if (error.status === 429) throw new ConflictException('Shop nguồn giới hạn số lần gọi API. Vui lòng thử lại sau.');
-        if (error.status === 404 && format === 'CLONZEN' && path.startsWith('/orders/')) throw error;
+        if ([404, 405, 501].includes(error.status) &&
+            (path.startsWith('/orders/by-key/') || (format === 'CLONZEN' && path.startsWith('/orders/')))) {
+          throw new SupplierLookupReview();
+        }
         if (error.status === 404) throw new ConflictException('Không tìm thấy dữ liệu yêu cầu tại shop nguồn.');
       }
       throw new ConflictException('Không nhận được phản hồi hợp lệ từ shop nguồn.');
@@ -285,17 +304,32 @@ export class SupplierApi {
       return this.receipt({ orderId: result.order_id, costVnd: result.amount, items }, input);
     }
     if (isNastele(connection)) {
-      const result = await this.request(connection, '/orders', { productId: nasteleProductId(input.sku), qty: input.quantity });
+      if (retry) throw new SupplierLookupReview();
+      const productId = nasteleProductId(input.sku);
+      const result = await this.request(connection, '/orders', { productId, qty: input.quantity });
       if (typeof result.orderId !== 'number' || !Number.isSafeInteger(result.orderId) || result.orderId < 1) {
         throw new ConflictException('Nastele trả mã đơn không hợp lệ.');
       }
-      const items = Array.isArray(result.items) ? result.items.flatMap(raw => {
-        const row = object(raw);
-        return Array.isArray(row.accounts) ? row.accounts.map(content => ({ content })) : [];
-      }) : [];
-      return this.receipt({ orderId: String(result.orderId), costVnd: result.totalAmount, items }, input);
+      let mismatch = nasteleMismatch(result, productId, input.quantity);
+      const items: { content: unknown }[] = [];
+      if (Array.isArray(result.items)) {
+        for (const row of result.items) {
+          if (!row || !Array.isArray(row.accounts) || nasteleMismatch(row, productId, row.accounts.length)) {
+            mismatch = true;
+            break;
+          }
+          for (const content of row.accounts) items.push({ content });
+        }
+      }
+      return this.receipt({ orderId: String(result.orderId), costVnd: result.totalAmount, items }, input, mismatch);
     }
-    const result = await this.request(connection, '/orders', {
+    // requestedAt was stored before the first POST. Once set, recovery must
+    // only read. A timeout, 404 or an old adapter cannot prove no debit occurred.
+    if (retry && (!/^[\w.:-]{1,150}$/.test(input.requestKey) || /^\.{1,2}$/.test(input.requestKey))) {
+      throw new SupplierLookupReview();
+    }
+    const result = retry ? await this.request(connection, '/orders/by-key/' + encodeURIComponent(input.requestKey))
+      : await this.request(connection, '/orders', {
       sku: input.sku,
       quantity: input.quantity,
       idempotencyKey: input.requestKey,
@@ -304,27 +338,41 @@ export class SupplierApi {
       maxTotalCostVnd: (input.maxCostVnd * BigInt(input.quantity)).toString(),
       minRemainingMinutes: input.minMinutes,
     });
-    return this.receipt(result, input);
+    if (retry && (result.idempotencyKey !== input.requestKey || result.sku !== input.sku ||
+        result.quantity !== input.quantity || result.status !== 'COMPLETED')) {
+      throw new SupplierLookupReview();
+    }
+    // Existing adapters need not echo these fields on the initial POST.
+    const mismatch = (result.success !== undefined && result.success !== true) ||
+      (result.currency !== undefined && result.currency !== 'VND') ||
+      (result.status !== undefined &&
+        (typeof result.status !== 'string' || !['COMPLETED', 'DELIVERED', 'SUCCESS', 'SUCCEEDED', 'FULFILLED'].includes(result.status.toUpperCase()))) ||
+      (result.sku !== undefined && result.sku !== input.sku) ||
+      (result.quantity !== undefined && result.quantity !== input.quantity) ||
+      (result.idempotencyKey !== undefined && result.idempotencyKey !== input.requestKey) ||
+      (result.customerReference !== undefined && result.customerReference !== input.orderCode) ||
+      (result.walletId !== undefined && result.walletId !== connection.walletId) ||
+      (Array.isArray(result.items) && result.items.some(row => row?.sku !== undefined && row.sku !== input.sku));
+    return this.receipt(result, input, mismatch);
   }
 
   private async clonzenOrder(connection: Connection, input: { sku: string; quantity: number; requestKey: string }, retry: boolean) {
-    if (!/^[\w.:-]{1,100}$/.test(input.requestKey)) throw new ConflictException('Mã yêu cầu mua không hợp lệ.');
-    if (retry) {
-      try {
-        return await this.request(connection, '/orders/' + input.requestKey);
-      } catch (error) {
-        // A previous request may never have reached the shop. Reuse its idempotency key.
-        if (!(error instanceof SupplierHttpError && error.status === 404)) throw error;
-      }
+    if (!/^[\w.:-]{1,100}$/.test(input.requestKey) || /^\.{1,2}$/.test(input.requestKey)) {
+      throw new ConflictException('Mã yêu cầu mua không hợp lệ.');
     }
+    if (retry) return this.request(connection, '/orders/' + encodeURIComponent(input.requestKey));
     return this.request(connection, '/orders', { product_id: input.sku, quantity: input.quantity, request_id: input.requestKey });
   }
 
-  private receipt(result: Record<string, unknown>, input: Stock & { quantity: number }) {
+  private receipt(result: Record<string, unknown>, input: Stock & { quantity: number }, mismatch = false) {
     if (typeof result.orderId !== 'string' || !/^[\w.:-]{1,150}$/.test(result.orderId)) {
       throw new ConflictException('Phản hồi của shop nguồn thiếu mã đơn hợp lệ.');
     }
     const costVnd = money(result.costVnd);
+    if (mismatch) return {
+      upstreamOrderId: result.orderId, costVnd, items: [], expiresAt: null, canSaveItems: false,
+      issue: 'Phản hồi của shop nguồn không khớp đơn đã đặt hoặc chưa xác nhận thành công. Cần đối soát.',
+    };
     const expires: Date[] = [];
     let hasExpiry = true;
     let items: string[] = [];

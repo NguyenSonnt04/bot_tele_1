@@ -50,9 +50,11 @@ test('wallet review requires the right Telegram account and submits the displaye
     assert(await confirm.isDisabled());
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await field.fill('12345678');
+    assert(await confirm.isDisabled());
+    await page.getByLabel('Mã chứng từ xác minh người chuyển').fill('TEST-PROOF-710');
     await confirm.click();
     await page.getByText(/Đã cộng .* vào ví Telegram 12345678/).waitFor();
-    assert.deepEqual(calls, [['1', { telegramUserId: '12345678', reference: row.reference }]]);
+    assert.deepEqual(calls, [['1', { telegramUserId: '12345678', reference: row.reference, senderEvidence: 'TEST-PROOF-710' }]]);
   } finally {
     await browser.close();
   }

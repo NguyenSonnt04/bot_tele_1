@@ -17,7 +17,7 @@ export function deliverySettings(settings: ProductSettings) {
   };
 }
 
-export function deliveryStep(order: Pick<Order, 'productSnapshotJson' | 'quantity' | 'deliveryAnswer' | 'status'>) {
+export function deliveryStep(order: Pick<Order, 'productSnapshotJson' | 'quantity' | 'deliveryAnswer' | 'status'>, english = false) {
   if (order.deliveryAnswer) return null;
   const { orderForm, formProgress, deliveryPrompt } = order.productSnapshotJson as DeliverySnapshot;
   if (!orderForm) return deliveryPrompt ? { prompt: deliveryPrompt, step: undefined } : null;
@@ -25,8 +25,8 @@ export function deliveryStep(order: Pick<Order, 'productSnapshotJson' | 'quantit
   const step = formProgress?.step ?? 0;
   const { fields, perItem } = orderForm;
   const index = step % fields.length;
-  const item = perItem ? 'Sản phẩm ' + (Math.floor(step / fields.length) + 1) + '/' + order.quantity + ' · ' : '';
-  return { step, prompt: item + 'Bước ' + (index + 1) + '/' + fields.length + ' — ' + fields[index] };
+  const item = perItem ? (english ? 'Item ' : 'Sản phẩm ') + (Math.floor(step / fields.length) + 1) + '/' + order.quantity + ' · ' : '';
+  return { step, prompt: item + (english ? 'Step ' : 'Bước ') + (index + 1) + '/' + fields.length + ' — ' + fields[index] };
 }
 
 export function appendAnswer(form: NonNullable<DeliverySnapshot['orderForm']>, step: number, answer: string, draft: string) {
@@ -35,8 +35,8 @@ export function appendAnswer(form: NonNullable<DeliverySnapshot['orderForm']>, s
   return draft + (draft ? '\n' : '') + item + form.fields[index] + ': ' + answer.replace(/\r?\n/g, '\n  ');
 }
 
-export function deliveryQuestion(code: string, prompt: string, step?: number) {
-  return 'Thông tin nhận hàng ' + code + (step === undefined ? '' : ' · #' + (step + 1)) + '\n' + prompt;
+export function deliveryQuestion(code: string, prompt: string, step?: number, english = false) {
+  return (english ? 'Delivery details ' : 'Thông tin nhận hàng ') + code + (step === undefined ? '' : ' · #' + (step + 1)) + '\n' + prompt;
 }
 
 // Both immediate wallet payments and later confirmations must charge the current capacity under the same lock.

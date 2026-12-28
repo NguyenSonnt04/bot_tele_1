@@ -4,7 +4,8 @@ import { Prisma } from '@prisma/client';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { queueShopNotice } from '../telegram/shop-notices';
-import { requiresOrderLookup, supplierFormat, SupplierApi } from './supplier-api';
+import { fulfillmentPaid } from '../orders/fulfillment-proof';
+import { requiresOrderLookup, supplierFormat, SupplierApi, SupplierLookupReview } from './supplier-api';
 import { DUPLICATE_SUPPLIER_ITEMS, saveSupplierItems } from './supplier-credentials';
 
 export const SUPPLIER_PURCHASE = 'SUPPLIER_PURCHASE';
@@ -74,6 +75,11 @@ export class SupplierFulfillment {
         const available = await this.api.availability(purchase.supplier, purchase, order.quantity);
         if (available < order.quantity) throw new ConflictException('Tồn nguồn hoặc số dư ví không đủ.');
         const marked = await this.db.$transaction(async tx => {
+          await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+          const current = await tx.order.findFirst({ where: { id: orderId, botId: job.botId } });
+          if (!current || !await fulfillmentPaid(tx, current)) {
+            throw new SupplierLookupReview();
+          }
           const owned = await tx.jobOutbox.updateMany({
             where: ownsJob, data: { nextRunAt: new Date(Date.now() + 60_000) },
           });
@@ -142,7 +148,7 @@ export class SupplierFulfillment {
         : needsReconciliation
         ? 'Chưa xác định được kết quả lệnh mua. Kiểm tra lịch sử shop nguồn trước khi xử lý tiếp.'
         : err instanceof ConflictException ? err.message : 'Lỗi xử lý dữ liệu đơn hàng API.';
-      const terminal = !!receipt || needsReconciliation || attempts >= 3;
+      const terminal = !!receipt || needsReconciliation || err instanceof SupplierLookupReview || attempts >= 3;
       // Only shorten retries before any purchase request has been made.
       const retryMs = requested ? 15_000 : 3_000;
       await this.db.$transaction(async tx => {

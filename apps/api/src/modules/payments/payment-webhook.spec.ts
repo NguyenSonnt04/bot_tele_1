@@ -10,7 +10,8 @@ function webhook(provider: 'THUEAPIBANK' | 'PAY2S') {
     bankCode: 'ACB', webhookSecretEncrypted: 'test-only',
   };
   const run = vi.fn().mockResolvedValue(undefined);
-  const db = { paymentChannel: { findFirst: vi.fn().mockResolvedValue(account) }, $transaction: run };
+  const db = { paymentChannel: { findFirst: vi.fn().mockResolvedValue(account) }, $transaction: run, $executeRaw: vi.fn(),
+    notificationRecipient: { findMany: vi.fn().mockResolvedValue([]) } };
   const service = new PaymentsService(db as never, { decrypt: () => 'test' } as never, {} as never, {} as never);
   const send = (transactions: unknown[]) => service.receive(provider, 1n, { token: 'test' },
     Buffer.from(JSON.stringify({ transactions })));
@@ -33,6 +34,25 @@ it('rejects calendar rollover in Pay2s timestamps without losing a valid leap da
   await expect(send([
     { ...row, transactionDate: '2025-02-29 11:30:00' },
     { ...row, id: 2, transactionDate: '2024-02-29 11:30:00' },
+  ])).rejects.toBeInstanceOf(BadRequestException);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it('prioritizes a temporary storage failure over a conflicting webhook reference', async () => {
+  const { run, send } = webhook('THUEAPIBANK');
+  const failure = new Error('Simulated transaction failure');
+  run.mockRejectedValueOnce(failure);
+  await expect(send([thueRow, { ...thueRow, amount: '10000' }, { ...thueRow, transactionID: 'FT-2' }]))
+    .rejects.toBe(failure);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it('rejects a future bank timestamp without dropping a valid neighboring receipt', async () => {
+  vi.useFakeTimers().setSystemTime(new Date('2026-12-20T17:00:00Z'));
+  const { run, send } = webhook('THUEAPIBANK');
+  await expect(send([
+    { ...thueRow, transactionDate: '21/12/2026 01:00:00' },
+    { ...thueRow, transactionID: 'FT-2', transactionDate: '21/12/2026 00:00:00' },
   ])).rejects.toBeInstanceOf(BadRequestException);
   expect(run).toHaveBeenCalledTimes(1);
 });

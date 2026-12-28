@@ -22,13 +22,16 @@ import {
 import { randomBytes } from 'crypto';
 import { AdminOrderStatus, readProductSettings, salePrice, saleTerms } from '@bot/shared';
 import { customerOrders } from './sales-filter';
+import { assertNotRefunding } from './pending-refund';
+import { fulfillmentPaid, uncertainDelivery } from './fulfillment-proof';
 import { appendAnswer, consumeFormCapacity, deliverySettings, deliveryStep, type DeliverySnapshot } from './order-form';
 import { OrderFilters, salesFilter } from './admin-status';
-import { queueShopNotice } from '../telegram/shop-notices';
+import { queueNewOrderNotice, queueShopNotice } from '../telegram/shop-notices';
 import { queuePaymentMessageCleanup } from '../telegram/payment-message';
 import { reserveMomoOffset } from '../payments/momo-amount';
+import { postWallet } from '../payments/wallet-ledger';
 import { BinanceMethod } from '../payments/binance-routes';
-import { checkAmbiguousBinanceReceiver } from '../payments/binance-conflicts';
+import { binancePending, checkBinanceClaim } from '../payments/binance-conflicts';
 import { binanceCredentials, binanceInvoice, binanceReference, claimBinanceReceipt, verifyBinanceDestination, verifyBinanceReference } from '../payments/binance-history';
 import { acbBankBin, binanceQuote, domesticProviders, formatUsdtAmount, invoiceDefault, isBinanceReady, momoAmountsEnabled, paymentSettings, PaymentSettings, QrMethod, qrMethodOf, thueApiBankAcbPolling, thueApiBankEnvSecret } from '../payments/payment-settings';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -45,6 +48,13 @@ function checkoutKeys(key: string) {
   const picker = /^tg:(\d+:\d+:\d+):checkout:msg:(\d+)$/.exec(key);
   return picker ? [key, ...['qr', 'bal', 'binance'].map(method =>
     `tg:${picker[1]}:${method}:msg:${picker[2]}`)] : [key];
+}
+
+function verifyCheckoutRetry(order: Order, input: { productId: bigint; quantity: number; quotedUnitPriceVnd?: bigint }) {
+  if (order.productId !== input.productId || order.quantity !== input.quantity ||
+      (input.quotedUnitPriceVnd !== undefined && order.unitPriceVnd !== input.quotedUnitPriceVnd)) {
+    throw new ConflictException('Phiên mua đã có đơn khác. Hãy kiểm tra lại sản phẩm, số lượng và giá.');
+  }
 }
 
 type SaleSnapshot = DeliverySnapshot & { testOnly?: boolean };
@@ -87,7 +97,7 @@ export class OrdersService {
     );
   }
 
-  async submitDeliveryAnswer(botId: bigint, botUserId: bigint, orderCode: string, answer: string, step?: number) {
+  async submitDeliveryAnswer(botId: bigint, botUserId: bigint, orderCode: string, answer: string, step?: number, english = false) {
     answer = answer.trim();
     if (!answer || answer.length > 1000) return false;
     return this.prisma.$transaction(async tx => {
@@ -97,6 +107,7 @@ export class OrdersService {
       if (!locked) return false;
       const order = await tx.order.findUnique({ where: { id: locked.id }, include: { supplierPurchase: true } });
       if (!order) return false;
+      if (order.paymentMethod === 'POINTS') await assertNotRefunding(tx, order.id);
       const current = deliveryStep(order);
       if (!current || current.step !== step) return false;
       const snapshot = order.productSnapshotJson as Prisma.JsonObject & DeliverySnapshot;
@@ -108,7 +119,7 @@ export class OrdersService {
           const updated = await tx.order.update({ where: { id: order.id }, data: {
             productSnapshotJson: { ...snapshot, formProgress: { step: step + 1, encrypted: this.crypto.encrypt(answer) } },
           } });
-          return deliveryStep(updated)!;
+          return deliveryStep(updated, english)!;
         }
       }
       const result = await tx.order.updateMany({ where: {
@@ -118,7 +129,7 @@ export class OrdersService {
       if (!orderForm && order.status === 'PAID' && waitingForAnswer(order)) {
         await this.queueFulfillment(tx, { ...order, deliveryAnswer: answer }, !!order.supplierPurchase);
       }
-      await queueShopNotice(tx, botId, 'forms', 'Khách đã gửi thông tin nhận hàng cho đơn ' + orderCode + '. Xem nội dung trong chi tiết đơn hàng.');
+      await queueShopNotice(tx, botId, 'forms', { formOrderId: order.id });
       return true;
     });
   }
@@ -135,8 +146,22 @@ export class OrdersService {
   }
 
   private generateOrderCode(botId: bigint): string {
-    const rand = randomBytes(3).toString('hex').toUpperCase();
-    return `NT${botId}${rand}`;
+    // Retain the NT prefix and fit the 25-character Telegram/form limit.
+    return `NT${String(botId).slice(-9)}${randomBytes(7).toString('hex').toUpperCase()}`;
+  }
+
+  private async createOrderTransaction<T>(run: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.prisma.$transaction(run);
+      } catch (error) {
+        // A unique violation aborts the transaction. Retry only a generated
+        // code collision, never a checkout key or any other constraint.
+        if (attempt >= 3 || !(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+        const target = error.meta?.target;
+        if (!Array.isArray(target) || target.length !== 1 || target[0] !== 'order_code') throw error;
+      }
+    }
   }
 
   async list(actorId: bigint, params: OrderFilters & {
@@ -287,14 +312,27 @@ export class OrdersService {
   }
 
   async recordStatus(orderId: bigint, actorId: bigint, previousStatus: OrderStatus, status: 'DELIVERED' | 'REFUNDED', expectedRefundVnd?: string) {
-    return this.prisma.$transaction(async tx => {
+    return this.prisma.$transaction(tx =>
+      this.recordStatusWithin(tx, orderId, actorId, previousStatus, status, expectedRefundVnd, false));
+  }
+
+  /** Internal wallet refund caller validates both actors and posts the credit in this transaction. */
+  async recordStatusWithin(tx: Prisma.TransactionClient, orderId: bigint, actorId: bigint, previousStatus: OrderStatus,
+    status: 'DELIVERED' | 'REFUNDED', expectedRefundVnd?: string, approvingWallet = true) {
       const order = await this.lockOrderForPayment(tx, orderId);
       if (!order) throw new NotFoundException('Không tìm thấy đơn hàng.');
       await assertBotAccess(tx, actorId, order.botId, accountingRoles);
+      if (order.paymentMethod === 'POINTS') {
+        if (status === 'REFUNDED' && !approvingWallet) throw new ConflictException('Đơn trả từ ví cần lập phiếu hoàn vào ví và duyệt độc lập.');
+        if (status === 'DELIVERED') await assertNotRefunding(tx, order.id);
+      }
       const partialVnd = await this.partialRefundAmount(tx, order);
       if ((status !== 'DELIVERED' && status !== 'REFUNDED') ||
           order.status !== previousStatus || !(await this.statusOptions(tx, order, partialVnd)).includes(status)) {
         throw new ConflictException('Trạng thái đơn đã thay đổi hoặc thao tác không còn hợp lệ.');
+      }
+      if (status === 'DELIVERED' && !await fulfillmentPaid(tx, order)) {
+        throw new ConflictException('Thiếu chứng từ thanh toán để xác nhận giao hàng.');
       }
       if (partialVnd > 0n) {
         // A further installment can arrive without changing the order status.
@@ -343,7 +381,6 @@ export class OrdersService {
         },
       } });
       return { status };
-    });
   }
 
   async getById(orderId: bigint, actorId: bigint) {
@@ -418,9 +455,11 @@ export class OrdersService {
       product: publicProduct,
       deliveryJob: latestDeliveryJob,
       canEditStatus, binanceReceipt: receipt?.transaction.providerTxId ?? null,
-      statusOptions: await this.statusOptions(this.prisma, order, partialVnd),
+      statusOptions: (await this.statusOptions(this.prisma, order, partialVnd))
+        .filter(option => order.paymentMethod !== 'POINTS' || option !== 'REFUNDED'),
       partialRefundVnd: partialVnd > 0n ? String(partialVnd) : null,
-      canRetryDelivery: canEditStatus && order.status === OrderStatus.PAID && !waitingForAnswer(order) && hasAllocatedGoods && !hasActiveDelivery,
+      canRetryDelivery: canEditStatus && order.status === OrderStatus.PAID && !waitingForAnswer(order) &&
+        hasAllocatedGoods && !hasActiveDelivery && latestDeliveryJob?.lastError !== uncertainDelivery,
       supplierPurchase: purchase && {
         ...purchase, needsReconciliation: Boolean(purchase.requestedAt && !purchase.upstreamOrderId && requiresOrderLookup(purchase.supplier)),
         canFetchDelivery: Boolean(purchase.upstreamOrderId && !soldCount && purchase.issue !== DUPLICATE_SUPPLIER_ITEMS &&
@@ -546,6 +585,7 @@ export class OrdersService {
     }
 
     const reuseOrder = (existing: Order) => {
+      verifyCheckoutRetry(existing, params);
       if (existing.paymentMethod === 'POINTS' || (params.qrMethod && !existing.paymentChannelId)) {
         throw new ConflictException('Bạn đã chọn phương thức khác. Hãy kiểm tra đơn đã tạo.');
       }
@@ -603,7 +643,7 @@ export class OrdersService {
     };
     const verified = params.binance ? await checkDestination(params.binance) : null;
 
-    return this.prisma.$transaction(async (tx) => {
+    return this.createOrderTransaction(async (tx) => {
       let paymentChannel: { id: bigint; memoPrefix: string; bankBin: string; accountNumber: string; provider: string } | undefined;
       let checkoutSettings: PaymentSettings | undefined;
       if (onlineCheckout) {
@@ -763,6 +803,8 @@ export class OrdersService {
             WHERE bot_id = ${params.botId}
               AND product_id = ${product.id}
               AND status = 'AVAILABLE'
+              AND order_id IS NULL AND partner_order_id IS NULL AND sold_at IS NULL
+              AND replaced_from_id IS NULL AND reserved_until IS NULL
             ORDER BY id ASC
             LIMIT ${quantity}
             FOR UPDATE SKIP LOCKED
@@ -784,6 +826,7 @@ export class OrdersService {
         }
       }
 
+      await queueNewOrderNotice(tx, order, product.name);
       return order;
     });
   }
@@ -818,7 +861,7 @@ export class OrdersService {
       }
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    return this.createOrderTransaction(async (tx) => {
       const [bot] = await tx.$queryRaw<{ settings: Prisma.JsonValue }[]>`
         SELECT payment_settings_json AS settings FROM bots WHERE id = ${params.botId} AND is_active FOR SHARE
       `;
@@ -840,6 +883,7 @@ export class OrdersService {
           where: { botId: params.botId, botUserId: params.botUserId, idempotencyKey: { in: checkoutKeys(params.idempotencyKey) } },
         });
         if (existing) {
+          verifyCheckoutRetry(existing, params);
           if (existing.paymentMethod !== 'POINTS' || existing.status !== 'PAID') {
             throw new ConflictException('Đơn đã được tạo. Vui lòng kiểm tra lịch sử đơn hàng.');
           }
@@ -916,6 +960,8 @@ export class OrdersService {
           WITH picked AS (
             SELECT id FROM product_accounts
             WHERE bot_id = ${params.botId} AND product_id = ${product.id} AND status = 'AVAILABLE'
+              AND order_id IS NULL AND partner_order_id IS NULL AND sold_at IS NULL
+              AND replaced_from_id IS NULL AND reserved_until IS NULL
             ORDER BY id ASC
             LIMIT ${quantity}
             FOR UPDATE SKIP LOCKED
@@ -936,7 +982,11 @@ export class OrdersService {
         data: { pointsBalance: { decrement: totalVnd } },
         select: { pointsBalance: true },
       });
+      await postWallet(tx, { botId: params.botId, userId: buyer.id, kind: 'TELEGRAM_PURCHASE',
+        delta: -totalVnd, after: updatedUser.pointsBalance, orderId: order.id,
+        key: `telegram/${order.id}`, reason: 'Mua hàng Telegram' });
 
+      await queueNewOrderNotice(tx, order, product.name);
       await this.queueFulfillment(tx, order, product.stockMode === StockMode.SUPPLIER_API);
 
       return { order, remainingBalance: updatedUser.pointsBalance };
@@ -957,7 +1007,7 @@ export class OrdersService {
     });
   }
 
-  async confirmBinancePayment(orderId: bigint, actorId: bigint, input: string, reviewedOrderCode?: string) {
+  async confirmBinancePayment(orderId: bigint, actorId: bigint, input: string, reviewedOrderCode?: string, senderEvidence?: string) {
     const original = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!original) throw new NotFoundException('Không tìm thấy đơn hàng.');
     await assertBotAccess(this.prisma, actorId, original.botId, accountingRoles);
@@ -971,7 +1021,7 @@ export class OrdersService {
     // External I/O outside the transaction. Recheck the locked order before committing the receipt.
     const bot = await this.prisma.bot.findUniqueOrThrow({ where: { id: original.botId }, select: { paymentSettingsJson: true } });
     const proof = await verifyBinanceReference(original, reference, binanceCredentials(original.botId, bot.paymentSettingsJson, this.crypto));
-    return this.prisma.$transaction(async tx => {
+    const confirmed = await this.prisma.$transaction(async tx => {
       const order = await this.lockOrderForPayment(tx, orderId);
       if (!order || order.botId !== original.botId || order.paymentMethod !== 'BINANCE_USDT' || order.paidAt
         || !['PENDING_PAYMENT', 'EXPIRED'].includes(order.status) || order.totalVnd !== original.totalVnd
@@ -981,7 +1031,10 @@ export class OrdersService {
         throw new ConflictException('Đơn vừa thay đổi hoặc giao dịch ngoài hạn thanh toán. Vui lòng kiểm tra lại.');
       }
       await assertBotAccess(tx, actorId, order.botId, accountingRoles);
-      await checkAmbiguousBinanceReceiver(tx, order, proof.occurredAt, reviewedOrderCode);
+      const evidence = await checkBinanceClaim(tx, { botId: order.botId, actorId, userId: order.botUserId,
+        orderId, orderCode: order.orderCode, invoice, reference, occurredAt: proof.occurredAt,
+        senderEvidence, reviewed: reviewedOrderCode });
+      if (evidence.pending) return null;
       const transaction = await claimBinanceReceipt(tx, order.botId, order.totalVnd, order.orderCode, invoice, reference, proof);
       const { providerTxId } = transaction;
       await tx.paymentAllocation.create({ data: { orderId, transactionId: transaction.id, allocatedVnd: order.totalVnd } });
@@ -999,11 +1052,13 @@ export class OrdersService {
             status: 'EXCEPTION', adminStatus: null, paidAt: proof.occurredAt, reservedUntil: null, paymentMessageId: null,
           },
         });
+        await this.recordUnissuedPool(tx, order);
         await queuePaymentMessageCleanup(tx, order, 'removeOnly');
         await tx.jobOutbox.create({ data: {
           botId: order.botId, jobType: 'PAYMENT_NOTICE',
           payloadJson: {
             botUserId: String(order.botUserId), helpOrderId: String(orderId), kind: 'BINANCE_REVIEW',
+            textEn: `We received ${invoice.usdtAmount} USDT for order ${order.orderCode}. Do not pay again. Check My Orders or contact support for an update.`,
             text: `Shop đã nhận ${invoice.usdtAmount} USDT cho đơn ${order.orderCode}. Không chuyển thêm tiền. Xem mục Đơn hàng hoặc liên hệ shop để kiểm tra tiến độ.`,
           },
         } });
@@ -1013,12 +1068,14 @@ export class OrdersService {
       await tx.auditLog.create({ data: {
         actorId, botId: order.botId, action: 'BINANCE_PAYMENT_CONFIRM', targetType: 'orders', targetId: String(orderId),
         metadataRedacted: {
-          providerTxId, verified: true, usdtAmount: invoice.usdtAmount, expired, needsReview: !result,
+          providerTxId, verified: true, usdtAmount: invoice.usdtAmount, expired, needsReview: !result, ...evidence,
           ...(reviewedOrderCode ? { reviewedOrderCode } : {}),
         },
       } });
       return result ?? { needsReview: true, deliveredCount: 0 };
     });
+    if (!confirmed) throw binancePending();
+    return confirmed;
   }
 
   async confirmManualPayment(orderId: bigint, actorId: bigint, note?: string) {
@@ -1048,6 +1105,18 @@ export class OrdersService {
     });
   }
 
+  // Only called by the payment writer, under the order lock, after the
+  // all-or-nothing stock UPDATE failed or the paid reservation expired.
+  async recordUnissuedPool(tx: Prisma.TransactionClient, order: Order) {
+    if ((order.productSnapshotJson as { stockMode?: string }).stockMode !== 'ACCOUNT_POOL' ||
+        order.deliveredAt || await tx.productAccount.count({ where: { orderId: order.id } })) return;
+    await tx.auditLog.create({ data: {
+      botId: order.botId, action: 'PAID_POOL_NOT_ISSUED', targetType: 'orders', targetId: String(order.id),
+      metadataRedacted: { productId: String(order.productId), quantity: order.quantity,
+        amountVnd: String(order.totalVnd), previousStatus: order.status },
+    } });
+  }
+
   /** Caller holds the order lock and commits the payment record with fulfillment. */
   async fulfillPaidOrder(
     tx: Prisma.TransactionClient,
@@ -1063,19 +1132,22 @@ export class OrdersService {
       || (stockMode === StockMode.ACCOUNT_POOL && snapshot.checkout?.reserveStock === false);
     if (needsStock) {
       const [product] = await tx.$queryRaw<{ id: bigint }[]>`
-        SELECT id FROM products WHERE id = ${order.productId} AND is_active AND NOT is_archived FOR UPDATE
+        SELECT id FROM products WHERE id = ${order.productId} AND bot_id = ${order.botId} AND is_active AND NOT is_archived
+          AND (${stockMode !== StockMode.ACCOUNT_POOL} OR stock_mode = 'ACCOUNT_POOL')
+        FOR UPDATE
       `;
       if (!product) return null;
     }
     let deliveredCount = 0;
     if (!order.supplierPurchase && stockMode === StockMode.ACCOUNT_POOL) {
       const eligible = needsStock
-        ? Prisma.sql`status = 'AVAILABLE' AND order_id IS NULL`
+        ? Prisma.sql`status = 'AVAILABLE' AND order_id IS NULL AND reserved_until IS NULL`
         : Prisma.sql`status = 'RESERVED' AND order_id = ${orderId}`;
       const sold = await tx.$queryRaw<{ id: bigint }[]>`
         WITH picked AS (
           SELECT id FROM product_accounts
           WHERE bot_id = ${order.botId} AND product_id = ${order.productId} AND ${eligible}
+            AND partner_order_id IS NULL AND sold_at IS NULL AND replaced_from_id IS NULL
           ORDER BY id
           LIMIT ${needsStock ? order.quantity : order.quantity + 1}
           FOR UPDATE ${needsStock ? Prisma.sql`SKIP LOCKED` : Prisma.empty}
@@ -1162,9 +1234,14 @@ export class OrdersService {
       if (order.status !== OrderStatus.PAID) {
         throw new ConflictException('Chỉ có thể gửi lại hàng cho đơn đã thanh toán nhưng chưa giao xong.');
       }
+      await assertNotRefunding(tx, orderId);
       if (waitingForAnswer(order)) throw new ConflictException('Đang chờ khách gửi thông tin nhận hàng.');
       if ((order.productSnapshotJson as SaleSnapshot).orderForm) throw new ConflictException('Shop xử lý và xác nhận giao đơn này thủ công.');
       const deliveryTypes = [DELIVER_SUPPLIER_ORDER, 'DELIVER_ORDER'];
+      if (await tx.jobOutbox.findFirst({ where: { botId: order.botId, jobType: { in: deliveryTypes },
+        lastError: uncertainDelivery, payloadJson: { path: ['orderId'], equals: String(orderId) } }, select: { id: true } })) {
+        throw new ConflictException(uncertainDelivery);
+      }
       const activeJob = await tx.jobOutbox.findFirst({
         where: {
           botId: order.botId,
@@ -1269,6 +1346,7 @@ export class OrdersService {
         !(await this.statusOptions(tx, order, 0n)).includes('REFUNDED')) {
         throw new ConflictException('Chỉ đổi hàng cho đơn trùng đã thanh toán và không còn tác vụ đang chạy.');
       }
+      await assertNotRefunding(tx, orderId);
       if (!supplierHasEnoughTime(expiresAt, purchase.minMinutes)) {
         throw new BadRequestException('Hàng đổi chưa có hạn sử dụng hợp lệ hoặc không đủ hạn.');
       }
@@ -1308,6 +1386,8 @@ export class OrdersService {
       await assertBotAccess(tx, actorId, order.botId, accountingRoles);
       const purchase = order.supplierPurchase;
       if (order.status !== 'PAID' || purchase?.status !== 'REVIEW') throw new ConflictException('Đơn này chưa thể thử lại.');
+      if (purchase.issue === uncertainDelivery) throw new ConflictException(uncertainDelivery);
+      await assertNotRefunding(tx, orderId);
       if (purchase.issue === DUPLICATE_SUPPLIER_ITEMS || (order._count.accounts &&
         !await safeSupplierDelivery(tx, order.id, order.quantity))) throw new ConflictException(DUPLICATE_SUPPLIER_ITEMS);
       const canDeliver = Boolean(purchase.upstreamOrderId && order._count.accounts === order.quantity);

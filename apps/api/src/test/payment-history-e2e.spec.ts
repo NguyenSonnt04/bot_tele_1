@@ -1,11 +1,8 @@
-import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
-import { config } from 'dotenv';
 import { afterAll, expect, it } from 'vitest';
 import { historyStart, pruneHistoryBatch } from '../modules/payments/payment-history';
 import { evidenceKey, reportsKey, reviewKey } from '../modules/payments/bank-reconciliation';
 
-config({ path: resolve(__dirname, '../../../../.env') });
 const db = new PrismaClient();
 afterAll(() => db.$disconnect());
 

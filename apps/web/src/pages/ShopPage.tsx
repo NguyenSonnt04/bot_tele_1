@@ -276,12 +276,12 @@ function Shop({ botId }: { botId: string }) {
     <header className="border-b border-border bg-background">
       <div className="mx-auto flex min-h-16 max-w-6xl items-center gap-3 px-4 sm:px-8">
         <Package className="size-5 text-primary" aria-hidden="true" />
-        <span className="text-lg font-semibold tracking-tight">{catalog.data?.name ?? 'Cửa hàng'}</span>
+        <span className="min-w-0 wrap-anywhere text-lg font-semibold tracking-tight">{catalog.data?.name ?? 'Cửa hàng'}</span>
       </div>
     </header>
     <main className="mx-auto max-w-6xl px-4 py-8 sm:px-8 sm:py-12">
       <div className="grid items-start gap-8 lg:grid-cols-[1.1fr_1fr] lg:gap-12">
-        <section aria-labelledby="shop-catalog">
+        <section className="min-w-0" aria-labelledby="shop-catalog">
           <h1 id="shop-catalog" className="mb-5 text-2xl font-semibold tracking-tight">Sản phẩm</h1>
           {catalog.isPending && <div className="h-24 animate-pulse rounded-md bg-muted motion-reduce:animate-none" aria-label="Đang tải sản phẩm" />}
           {catalog.isError && <p className="text-sm text-muted-foreground" role="status">{catalog.error.message}</p>}
@@ -338,6 +338,7 @@ function Shop({ botId }: { botId: string }) {
             {order.deliveryPrompt && ['PENDING_PAYMENT', 'PAID', 'DELIVERED'].includes(order.status) &&
               <form key={'delivery-' + order.orderCode + '-' + order.deliveryStep} className="mt-6 space-y-3 border-t border-border pt-4" onSubmit={event => {
                 event.preventDefault();
+                if (statusUnavailable || answer.isPending || cancel.isPending) return;
                 answer.mutate({
                   orderCode: order.orderCode, step: order.deliveryStep,
                   answer: String(new FormData(event.currentTarget).get('answer') ?? '').trim(),
@@ -345,11 +346,11 @@ function Shop({ botId }: { botId: string }) {
               }}>
                 <label className="block space-y-2 text-sm font-medium">
                   <span>{order.deliveryPrompt}</span>
-                  <Textarea name="answer" required maxLength={1000} />
+                  <Textarea name="answer" required maxLength={1000} disabled={statusUnavailable || answer.isPending || cancel.isPending} />
                 </label>
                 {answer.isError && answer.variables.orderCode === order.orderCode && answer.variables.step === order.deliveryStep &&
                   <p className="text-sm text-destructive" role="alert">{answer.error.message}</p>}
-                <Button variant="outline" disabled={answer.isPending}>Gửi thông tin nhận hàng</Button>
+                <Button variant="outline" disabled={statusUnavailable || answer.isPending || cancel.isPending}>Gửi thông tin nhận hàng</Button>
               </form>}
             {!order.deliveryPrompt && answer.isSuccess && answer.variables.orderCode === order.orderCode &&
               <p className="mt-4 text-sm text-muted-foreground" role="status">Đã gửi thông tin nhận hàng.</p>}
@@ -360,8 +361,8 @@ function Shop({ botId }: { botId: string }) {
             </div>
             {selected ? <>
               <div className="flex items-end justify-between gap-3 border-b border-border pb-4">
-                <div>
-                  <p className="mb-2 font-medium">{selected.name}</p>
+                <div className="min-w-0">
+                  <p className="mb-2 wrap-anywhere font-medium">{selected.name}</p>
                   <label className="grid gap-1 text-sm text-muted-foreground">Số lượng
                     <Input value={quantity} type="number" inputMode="numeric" min={selected.terms.minQuantity} max={selected.maxQuantity} required disabled={buy.isPending}
                       className="w-24" onChange={event => {

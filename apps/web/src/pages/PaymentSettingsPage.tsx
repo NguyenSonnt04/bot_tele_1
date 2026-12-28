@@ -19,6 +19,7 @@ const routeLabels = {
 };
 type Route = { method: keyof typeof routeLabels; enabled: boolean; destination: string };
 type Settings = {
+  autoCreditPaused: boolean;
   vietQrEnabled: boolean;
   walletEnabled: boolean;
   binanceEnabled: boolean;
@@ -172,6 +173,11 @@ function GeneralSettings({ botId, data, draft, change }: EditorProps) {
               <SettingsLink to={`/admin/payments/qr?bot_id=${botId}`}>Mẫu QR</SettingsLink>
             </div>
           </Method>
+        </div>
+        <div className="py-4 sm:py-5">
+          <Method icon={<ShieldCheck className="size-5" />} name="Tạm dừng ghi có tự động"
+            checked={draft.autoCreditPaused === true} onChange={checked => change('autoCreditPaused', checked)}
+            description="Vẫn tiếp nhận giao dịch nội địa để đối soát. Tạm dừng tự cộng ví và ghép đơn, không thay đổi phát hành QR." />
         </div>
         <div className="py-4 sm:py-5">
           <Method icon={<Wallet className={`size-5 ${accent}`} />} name="Số dư tài khoản"

@@ -11,17 +11,22 @@ function setup(status: OrderStatus) {
     $queryRaw: vi.fn().mockResolvedValue([{ id: 1n }]),
     adminUser: { findFirst: vi.fn().mockResolvedValue({ id: 2n }) },
     jobOutbox: { findFirst: vi.fn().mockResolvedValue(null) },
+    refund: { findFirst: vi.fn().mockResolvedValue(null) },
     auditLog: { create: vi.fn() },
     order: {
       findUnique: vi.fn().mockResolvedValue({
-        id: 1n, botId: 3n, status, totalVnd: 1000n, paidAt: new Date(),
+        id: 1n, botId: 3n, status, totalVnd: 1000n, paidAt: new Date(), paymentMethod: 'BANK_TRANSFER',
         productSnapshotJson: { warrantyHours: 48 }, product: {}, accounts: [],
         supplierPurchase: null, paymentChannelId: 9n, botUser: { telegramUserId: 4n },
       }),
       update: vi.fn(),
     },
     productAccount: { updateMany: vi.fn() },
-    paymentAllocation: { aggregate: vi.fn().mockResolvedValue({ _sum: { allocatedVnd: null } }) },
+    paymentAllocation: { aggregate: vi.fn().mockResolvedValue({ _sum: { allocatedVnd: null } }),
+      findMany: vi.fn().mockResolvedValue([{ allocatedVnd: 1000n, transaction: {
+        botId: 3n, amountVnd: 1000n, provider: 'BANK', direction: 'IN', matchStatus: 'MATCHED',
+        allocations: [{ allocatedVnd: 1000n }], rawPayloadJson: {}, walletDeposit: null,
+      } }]) },
   };
   const service = new OrdersService(db as never, {} as never, {} as never, { get: () => undefined } as never);
   return { db, service };
@@ -44,6 +49,13 @@ it('records an external refund once with an audit trail', async () => {
   db.order.findUnique.mockResolvedValue({ status: 'REFUNDED', botId: 3n });
   await expect(service.recordStatus(1n, 2n, 'DELIVERED', 'REFUNDED')).rejects.toThrow(ConflictException);
   expect(db.order.update).toHaveBeenCalledOnce();
+});
+
+it('blocks manual delivery when PAID has no underlying bank allocation', async () => {
+  const { db, service } = setup('PAID');
+  db.paymentAllocation.findMany.mockResolvedValue([]);
+  await expect(service.recordStatus(1n, 2n, 'PAID', 'DELIVERED')).rejects.toThrow(ConflictException);
+  expect(db.order.update).not.toHaveBeenCalled();
 });
 
 it('blocks active deliveries and starts warranty on manual delivery', async () => {

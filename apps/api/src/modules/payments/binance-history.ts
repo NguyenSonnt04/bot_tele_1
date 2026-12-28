@@ -44,6 +44,12 @@ export async function claimBinanceReceipt(
   tx: Prisma.TransactionClient, botId: bigint, amountVnd: bigint, transferContent: string,
   invoice: BinanceCheckoutSnapshot, reference: string, proof: { occurredAt: Date; depositId: string | null },
 ) {
+  if (proof.depositId) {
+    await tx.$queryRaw`SELECT 1::int FROM pg_advisory_xact_lock(hashtextextended(${'binance-deposit/' + proof.depositId}, 0))`;
+    if (await tx.paymentTransaction.findFirst({ where: {
+      provider: 'BINANCE', rawPayloadJson: { path: ['depositId'], equals: proof.depositId },
+    }, select: { id: true } })) throw new ConflictException('Khoản nhận Binance đã được sử dụng.');
+  }
   const [receipt] = await tx.paymentTransaction.createManyAndReturn({
     skipDuplicates: true,
     data: [{
@@ -96,17 +102,59 @@ export function matchBinanceEntry(order: InvoiceOrder, reference: string, rows: 
   return { occurredAt: new Date((uid ? row.transactionTime : row.insertTime)!), depositId: uid ? null : row.id! };
 }
 
+// Only adjust request signatures. Invoice deadlines and receipt checks use the original clock.
+let signingClock: { serverTime: number; sampledAt: number } | undefined;
+
+function signingTime() {
+  if (signingClock) {
+    const elapsed = performance.now() - signingClock.sampledAt;
+    if (elapsed >= 0 && elapsed < 300_000) return signingClock.serverTime + Math.floor(elapsed);
+  }
+  return Date.now();
+}
+
+const clockError = () => new ServiceUnavailableException(
+  'Binance (-1021) từ chối thời gian gửi yêu cầu. Đồng bộ đồng hồ máy chủ rồi thử lại.',
+);
+
+async function syncSigningClock(signal: AbortSignal) {
+  const response = await fetch('https://api.binance.com/api/v3/time', { redirect: 'error', signal, cache: 'no-store' });
+  if (!response.ok) throw clockError();
+  const serverTime = (await response.json())?.serverTime;
+  if (!Number.isSafeInteger(serverTime) || Math.abs(serverTime - Date.now()) > 300_000) throw clockError();
+  signingClock = { serverTime, sampledAt: performance.now() };
+}
+
+function binanceError(code: unknown, status: number) {
+  switch (code) {
+    case -1021: return clockError();
+    case -1022: return new BadRequestException('Binance (-1022) báo chữ ký không hợp lệ. Kiểm tra Secret Key có đúng cặp với API Key HMAC không.');
+    case -2014: return new BadRequestException('Binance (-2014) báo API Key sai định dạng. Hãy sao chép lại toàn bộ API Key.');
+    case -2015: return new BadRequestException('Binance (-2015) từ chối API Key, IP hoặc quyền truy cập. Kiểm tra khóa, quyền đọc và IP công khai của máy chủ.');
+  }
+  if (status === 429 || status === 418) return new ServiceUnavailableException('Binance đang giới hạn yêu cầu. Vui lòng thử lại sau.');
+  return new ServiceUnavailableException(`Không thể xác thực với Binance (HTTP ${status}). Vui lòng thử lại sau.`);
+}
+
 async function signedGet(credentials: BinanceCredentials, path: string, params: Record<string, string> = {}, timeoutMs = 8000) {
-  const query = new URLSearchParams({ ...params, timestamp: String(Date.now()), recvWindow: '5000' }).toString();
-  const signature = createHmac('sha256', credentials.secret).update(query).digest('hex');
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
-    const response = await fetch('https://api.binance.com' + path + '?' + query + '&signature=' + signature, {
-      headers: { 'X-MBX-APIKEY': credentials.key }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response.ok) throw new Error();
-    return await response.json();
-  } catch {
-    throw new ServiceUnavailableException('Không thể xác thực với Binance. Kiểm tra cặp khóa HMAC, quyền đọc, IP máy chủ và đồng hồ hệ thống.');
+    for (let attempt = 0; ; attempt++) {
+      const query = new URLSearchParams({ ...params, timestamp: String(signingTime()), recvWindow: '5000' }).toString();
+      const signature = createHmac('sha256', credentials.secret).update(query).digest('hex');
+      const response = await fetch('https://api.binance.com' + path + '?' + query + '&signature=' + signature, {
+        headers: { 'X-MBX-APIKEY': credentials.key }, redirect: 'error', signal,
+      });
+      if (response.ok) return await response.json();
+      // Never forward the upstream message, signed URL or headers to the caller.
+      const code = (await response.json().catch(() => null))?.code;
+      if (code !== -1021 || attempt !== 0) throw binanceError(code, response.status);
+      await syncSigningClock(signal);
+    }
+  } catch (error) {
+    if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) throw error;
+    if (signal.aborted) throw new ServiceUnavailableException('Binance phản hồi quá chậm. Vui lòng thử lại sau.');
+    throw new ServiceUnavailableException('Không thể kết nối hoặc đọc phản hồi từ Binance. Kiểm tra kết nối mạng của máy chủ.');
   }
 }
 

@@ -28,6 +28,8 @@ describe('Prepaid supplier orders', () => {
   const worker = new OutboxWorker(db, crypto, { getOrCreateBot: async () => telegram } as unknown as TelegramManagerService);
   const receipts = new Map<string, object>();
   const buyKeys: string[] = [];
+  const lookupKeys: string[] = [];
+  let lookupUnavailable = false;
   let cash = 10_000;
   let loseResponse = true;
   let failTelegram = true;
@@ -123,7 +125,16 @@ describe('Prepaid supplier orders', () => {
       expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fake-secret');
       if (url.pathname === '/api/balance') return Response.json({ walletId: 'fake-wallet', balanceVnd: cash });
       if (url.pathname === '/api/stock') return Response.json({ available: 3, unitCostVnd: 2400 });
+      if (url.pathname.startsWith('/api/orders/by-key/')) {
+        expect(init?.method).toBe('GET');
+        expect(init?.body).toBeUndefined();
+        const key = decodeURIComponent(url.pathname.split('/').at(-1)!);
+        lookupKeys.push(key);
+        const receipt = receipts.get(key);
+        return receipt && !lookupUnavailable ? Response.json(receipt) : new Response(null, { status: 404 });
+      }
       if (url.pathname !== '/api/orders') return new Response(null, { status: 404 });
+      expect(init?.method).toBe('POST');
       const order = JSON.parse(String(init?.body)) as { idempotencyKey: string; sku: string; quantity: number; maxTotalCostVnd: string; walletId: string };
       expect(order.maxTotalCostVnd).toBe(String(2500 * order.quantity));
       expect(order.walletId).toBe('fake-wallet');
@@ -132,7 +143,8 @@ describe('Prepaid supplier orders', () => {
       if (!receipt) {
         const costVnd = 2400 * order.quantity;
         cash -= costVnd;
-        receipt = { orderId: 'order-' + receipts.size, costVnd,
+        receipt = { orderId: 'order-' + receipts.size, costVnd, status: 'COMPLETED',
+          idempotencyKey: order.idempotencyKey, sku: order.sku, quantity: order.quantity,
           items: Array.from({ length: order.quantity }, (_, index) => ({
             content: `fixture-${order.sku}-${index}:license`,
             expiresAt: new Date(Date.now() + (order.sku === 'today' ? 30 : 120) * 60_000).toISOString(),
@@ -217,7 +229,8 @@ describe('Prepaid supplier orders', () => {
     await db.jobOutbox.updateMany({ where: { botId, jobType: SUPPLIER_PURCHASE }, data: { status: 'PROCESSING' } });
     await due(SUPPLIER_PURCHASE, 'PROCESSING');
     await Promise.all([purchasing.poll(), otherWorker.poll()]);
-    expect(buyKeys).toEqual([buyKeys[0], buyKeys[0]]);
+    expect(buyKeys).toHaveLength(1);
+    expect(lookupKeys).toEqual([buyKeys[0]]);
     expect(receipts.size).toBe(1);
     expect(cash).toBe(5200);
     expect(await adminApi.balance(String(supplierId), { id: adminId })).toEqual({ balanceVnd: 5200n, low: true });
@@ -235,7 +248,8 @@ describe('Prepaid supplier orders', () => {
     expect(detail.accounts).toHaveLength(2);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain('fixture-fresh-1:license');
-    expect(buyKeys).toHaveLength(2);
+    expect(buyKeys).toHaveLength(1);
+    expect(lookupKeys).toHaveLength(1);
   });
 
   it('blocks checkout on insufficient wallet funds and withholds paid items that are too close to expiry', async () => {
@@ -251,6 +265,37 @@ describe('Prepaid supplier orders', () => {
     expect(detail.accounts).toHaveLength(0);
     await expect(orders.retrySupplierOrder(order.id, adminId)).rejects.toThrow('Đối soát');
     expect(sent).toHaveLength(1);
+  });
+
+  it('holds an uncertain debit when lookup is unavailable and admin retry also reads only', async () => {
+    const before = { cash, buys: buyKeys.length, lookups: lookupKeys.length };
+    const order = await checkout('legacy', 1);
+    lookupUnavailable = true;
+    loseResponse = true;
+    try {
+      await orders.confirmManualPayment(order.id, adminId);
+      await due(SUPPLIER_PURCHASE);
+      await purchasing.poll();
+      await due(SUPPLIER_PURCHASE);
+      await purchasing.poll();
+      const review = async () => {
+        const detail = await orders.getById(order.id, adminId);
+        expect(detail.status).toBe('PAID');
+        expect(detail.supplierPurchase).toMatchObject({ status: 'REVIEW', issue: expect.stringContaining('đối soát') });
+        expect(detail.accounts).toHaveLength(0);
+      };
+      await review();
+      await orders.retrySupplierOrder(order.id, adminId);
+      await due(SUPPLIER_PURCHASE);
+      await purchasing.poll();
+      await review();
+      expect(buyKeys).toHaveLength(before.buys + 1);
+      expect(lookupKeys.slice(before.lookups)).toEqual([buyKeys[before.buys], buyKeys[before.buys]]);
+      expect(cash).toBe(before.cash - 2400);
+    } finally {
+      lookupUnavailable = false;
+      loseResponse = false;
+    }
   });
 
   it('only accepts a configured shop name for new connections', async () => {

@@ -93,9 +93,10 @@ export class ShopService {
     buyerId: bigint,
     tokenHash: string,
     fallback?: { code: string | null; discoverAfter?: Date },
+    requested?: { productId: bigint; quantity: number; qrMethod: QrMethod; quotedUnitPriceVnd?: bigint },
   ) {
     const select = {
-      orderCode: true, status: true, quantity: true, totalVnd: true, reservedUntil: true,
+      orderCode: true, status: true, productId: true, quantity: true, unitPriceVnd: true, totalVnd: true, reservedUntil: true,
       productSnapshotJson: true, deliveryAnswer: true,
       paymentChannel: { select: { bankBin: true, bankCode: true, accountNumber: true, accountHolder: true } },
       allocations: { select: { allocatedVnd: true } },
@@ -128,6 +129,11 @@ export class ShopService {
       if (code) order = await this.prisma.order.findFirst({ where: { ...owner, orderCode: code }, select });
     }
     if (!order || !order.paymentChannel) return null;
+    if (requested && (order.productId !== requested.productId || order.quantity !== requested.quantity
+      || qrMethodOf(order.productSnapshotJson) !== requested.qrMethod
+      || (requested.quotedUnitPriceVnd !== undefined && order.unitPriceVnd !== requested.quotedUnitPriceVnd))) {
+      throw new ConflictException('Phiên này đã có đơn khác. Kiểm tra đơn đã tạo trước khi thanh toán.');
+    }
     const { name } = order.productSnapshotJson as { name?: string };
     const question = deliveryStep(order);
     const { paidVnd, dueVnd, payable, transferContent, qrTemplate, momoOffsetVnd } = vietQrPaymentDetails(order);
@@ -161,13 +167,9 @@ export class ShopService {
     const session = await this.checkout(botId, authorization);
     const buyer = session.botUser;
     if (!buyer || buyer.isBlocked) throw new ConflictException('Vui lòng xác nhận tài khoản nhận hàng trong Telegram.');
-    const existing = await this.order(botId, buyer.id, session.tokenHash);
-    if (existing) {
-      if (qrMethod && existing.qrMethod !== qrMethod) {
-        throw new ConflictException('Phiên này đã có QR khác. Kiểm tra đơn đã tạo trước khi thanh toán.');
-      }
-      return existing;
-    }
+    const requested = { productId, quantity, qrMethod: qrMethod ?? 'BANKING', quotedUnitPriceVnd };
+    const existing = await this.order(botId, buyer.id, session.tokenHash, undefined, requested);
+    if (existing) return existing;
     const shop = await this.shop(botId);
     if (!shop.vietQrEnabled) throw new ConflictException('Thanh toán VietQR đang tạm dừng.');
     const product = await this.prisma.product.findFirst({ where: { ...sellable, id: productId, botId }, select: { id: true } });
@@ -176,7 +178,8 @@ export class ShopService {
       botId, botUserId: buyer.id, productId, quantity, paymentChannelId: shop.channel.id, qrMethod, quotedUnitPriceVnd,
       idempotencyKey: `shop:${session.tokenHash}`,
     });
-    return this.order(botId, buyer.id, session.tokenHash);
+    // A different selection can win the race between the pre-check and reservation.
+    return this.order(botId, buyer.id, session.tokenHash, undefined, requested);
   }
 
   async cancel(botId: bigint, authorization: string | undefined, code: string) {

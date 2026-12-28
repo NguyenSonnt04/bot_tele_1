@@ -5,7 +5,7 @@ import { ChevronLeft, ChevronRight, LoaderCircle, RefreshCw } from 'lucide-react
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { botInput } from '../components/bot-control-styles';
-import { apiFetch } from '../lib/api';
+import { ApiError, apiFetch } from '../lib/api';
 
 type Id = string | number;
 type Deposit = {
@@ -22,6 +22,11 @@ export function BinanceDepositReview({ botId }: { botId: string }) {
   const [cursors, setCursors] = useState<Id[]>([]);
   const [selected, setSelected] = useState<Deposit>();
   const [telegramId, setTelegramId] = useState('');
+  const [senderEvidence, setSenderEvidence] = useState('');
+  const [ambiguous, setAmbiguous] = useState(false);
+  const [reviewedId, setReviewedId] = useState('');
+  const valid = selected && telegramId.trim() === String(selected.user.telegramUserId)
+    && senderEvidence.trim().length >= 10 && (!ambiguous || reviewedId.trim() === String(selected.id));
   const cursor = cursors.at(-1);
   const path = '/admin/payments/binance/deposits';
   const key = ['binance-deposits', botId];
@@ -33,8 +38,12 @@ export function BinanceDepositReview({ botId }: { botId: string }) {
   });
   const confirm = useMutation({
     mutationFn: (row: Deposit) => apiFetch(path + '/' + row.id + '/confirm?bot_id=' + botId, {
-      method: 'POST', body: JSON.stringify({ telegramUserId: telegramId.trim(), reference: row.reference }),
+      method: 'POST', body: JSON.stringify({ telegramUserId: telegramId.trim(), reference: row.reference,
+        senderEvidence: senderEvidence.trim(), reviewedDepositId: ambiguous ? reviewedId.trim() : undefined }),
     }),
+    onError: error => {
+      if (error instanceof ApiError && error.code === 'BINANCE_AMBIGUOUS_RECEIPT') setAmbiguous(true);
+    },
     onSuccess: () => {
       setSelected(undefined);
       setCursors([]);
@@ -66,7 +75,7 @@ export function BinanceDepositReview({ botId }: { botId: string }) {
             <p className="text-muted-foreground">Telegram {row.user.telegramUserId} {row.user.username && '· @' + row.user.username} · {time.format(new Date(row.createdAt))}</p>
           </div>
           <Button size="toolbar" variant="toolbarSecondary" onClick={() => {
-            confirm.reset(); setTelegramId(''); setSelected(row);
+            confirm.reset(); setTelegramId(''); setSenderEvidence(''); setReviewedId(''); setAmbiguous(false); setSelected(row);
           }}>Đối soát</Button>
         </li>)}
       </ul>
@@ -76,7 +85,7 @@ export function BinanceDepositReview({ botId }: { botId: string }) {
       </div>}
     </> : <form className="mt-3 grid min-w-0 gap-3 leading-5 wrap-anywhere" onSubmit={event => {
       event.preventDefault();
-      if (!confirm.isPending && telegramId.trim() === String(selected.user.telegramUserId)) confirm.mutate(selected);
+      if (!confirm.isPending && valid) confirm.mutate(selected);
     }}>
       <div>
         <p className="font-semibold">#{selected.id} · Telegram {selected.user.telegramUserId} · {selected.binanceJson.usdtAmount} USDT → {formatVnd(selected.amountVnd)}</p>
@@ -85,13 +94,22 @@ export function BinanceDepositReview({ botId }: { botId: string }) {
         <p className="text-muted-foreground">{time.format(new Date(selected.createdAt))} – {time.format(new Date(selected.expiresAt))} (GMT+7)</p>
       </div>
       <p>Đối chiếu người chuyển với khách trước khi cộng ví. Mã giao dịch công khai có thể do người khác gửi.</p>
+      <label className="grid min-w-0 gap-1 font-semibold">Mã chứng từ xác minh người chuyển
+        <Input value={senderEvidence} className={botInput} autoComplete="off" required minLength={10} maxLength={300}
+          placeholder="Mã hồ sơ độc lập, không nhập khóa hoặc mật khẩu"
+          disabled={confirm.isPending} onChange={e => setSenderEvidence(e.target.value)} />
+      </label>
+      {ambiguous && <label className="grid min-w-0 gap-1 font-semibold">Mã yêu cầu nạp đã đối chiếu
+        <Input value={reviewedId} className={botInput} inputMode="numeric" autoComplete="off" required
+          disabled={confirm.isPending} onChange={e => setReviewedId(e.target.value)} />
+      </label>}
       <div className="flex flex-wrap items-end gap-2">
         <label className="grid min-w-0 gap-1 font-semibold">Nhập lại ID Telegram đã xác minh
           <Input value={telegramId} className={botInput} inputMode="numeric" autoComplete="off" required
             disabled={confirm.isPending} onChange={e => setTelegramId(e.target.value)} />
         </label>
         <Button size="toolbar" variant="toolbarPrimary" type="submit"
-          disabled={confirm.isPending || telegramId.trim() !== String(selected.user.telegramUserId)}>
+          disabled={confirm.isPending || !valid}>
           {confirm.isPending && <LoaderCircle className="motion-safe:animate-spin" />}Kiểm tra Binance và cộng ví
         </Button>
         <Button type="button" variant="ghost" size="toolbar" disabled={confirm.isPending}

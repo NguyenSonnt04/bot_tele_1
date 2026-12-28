@@ -61,7 +61,15 @@ describe('Supplier credentials are exclusive even across products', () => {
     } });
     const sku = apiFormat === 'ROBOTICVN' ? 'prod:var' : '42';
     const key = randomUUID();
+    const channel = await db.paymentChannel.create({ data: {
+      botId, provider: 'BANK', bankBin: '970416', bankCode: 'ACB', accountNumber: '99' + product.id, accountHolder: 'QA',
+    } });
     const order = await db.order.create({ data: {
+      paymentChannelId: channel.id,
+      allocations: { create: { allocatedVnd: items.length * 5000, transaction: { create: {
+        botId, channelId: channel.id, provider: 'BANK', providerTxId: randomUUID(), matchStatus: 'MATCHED',
+        amountVnd: items.length * 5000, occurredAt: new Date(), transferContent: 'QA', rawPayloadJson: {},
+      } } } },
       botId, botUserId: userId, productId: product.id, quantity: items.length, unitPriceVnd: 5000, totalVnd: items.length * 5000,
       productSnapshotJson: { name: product.name, stockMode: product.stockMode }, status: 'PAID', paidAt: new Date(), orderCode: key,
       supplierPurchase: { create: { supplierId: supplier.id, sku, requestKey: key, maxCostVnd: 3000, minMinutes: 0 } },

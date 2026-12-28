@@ -86,6 +86,24 @@ class MatchTransferDto {
   reason: string;
 }
 
+class CreditReceiptDto {
+  @Matches(/^[1-9]\d{0,15}$/)
+  telegramUserId: string;
+
+  @Matches(/^[1-9]\d{0,18}$/)
+  amountVnd: string;
+
+  @Matches(/^(0|[1-9]\d{0,18})$/)
+  expectedBalance: string;
+
+  @Matches(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i)
+  requestId: string;
+
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString() @MinLength(10) @MaxLength(500)
+  reason: string;
+}
+
 class ReviewTransferDto {
   @IsIn(['INDEPENDENT', 'DUPLICATE'])
   decision: 'INDEPENDENT' | 'DUPLICATE';
@@ -136,6 +154,12 @@ class OrderAnswerDto {
 }
 
 class ConfirmDepositDto {
+  @IsOptional() @IsString() @MaxLength(300)
+  senderEvidence?: string;
+
+  @IsOptional() @Matches(/^[1-9]\d{0,18}$/)
+  reviewedDepositId?: string;
+
   @Matches(/^[1-9]\d{0,15}$/)
   telegramUserId: string;
 
@@ -154,6 +178,11 @@ class BinanceCredentialsDto {
 }
 
 class PaymentSettingsDto implements Partial<PaymentSettings> {
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key])
+  @IsBoolean()
+  autoCreditPaused?: boolean;
+
   @ValidateIf((_, value) => value !== undefined)
   @Transform(({ obj, key }) => obj[key])
   @IsBoolean()
@@ -226,7 +255,8 @@ export class PaymentsController {
   @HttpCode(200)
   confirmDeposit(@Query('bot_id') botId: string, @Param('id') id: string, @Body() body: ConfirmDepositDto,
     @CurrentAdmin() admin: { id: bigint }) {
-    return this.payments.confirmBinanceDeposit(parseId(botId), admin.id, parseId(id), body.telegramUserId, body.reference);
+    return this.payments.confirmBinanceDeposit(parseId(botId), admin.id, parseId(id), body.telegramUserId, body.reference,
+      body.senderEvidence, body.reviewedDepositId);
   }
 
   @Post('binance/credentials')
@@ -300,6 +330,13 @@ export class PaymentsController {
   matchTarget(@Query('bot_id') botId: string, @Query('orderCode') code: string, @CurrentAdmin() admin: { id: bigint }) {
     if (typeof code !== 'string' || !/^[A-Z0-9]{3,25}$/.test(code)) throw new BadRequestException('Mã đơn không hợp lệ.');
     return this.payments.matchTarget(parseId(botId), admin.id, code);
+  }
+
+  @Post('transactions/:id/credit-wallet')
+  @Header('Cache-Control', 'no-store')
+  creditWallet(@Param('id') id: string, @Query('bot_id') botId: string, @Body() body: CreditReceiptDto,
+    @CurrentAdmin() admin: { id: bigint }) {
+    return this.payments.creditReceipt(parseId(botId), parseId(id), admin.id, body);
   }
 
   @Post('transactions/:id/match')

@@ -6,6 +6,7 @@ import { binanceCredentials, binanceReference, verifyBinanceDestination } from '
 import type { BinanceMethod } from './binance-routes';
 import { BinanceCheckoutSnapshot, binanceQuote, formatUsdtAmount, invoiceDefault, isBinanceReady, paymentSettings, validDepositAmount } from './payment-settings';
 import { queueShopNotice } from '../telegram/shop-notices';
+import { lockBinanceReference } from './binance-conflicts';
 
 export function depositOptions(botId: bigint, saved: Prisma.JsonValue, crypto: CryptoService) {
   const settings = paymentSettings(saved, invoiceDefault(process.env.ORDER_RESERVE_MINUTES));
@@ -68,6 +69,7 @@ export async function submitDepositReference(
     if (!deposit || !invoice?.method) return false;
     const reference = binanceReference(invoice.method, input);
     if (reference === deposit.reference) return true;
+    await lockBinanceReference(tx, reference);
     const updated = await tx.walletDeposit.updateMany({ where: { ...where, reference: deposit.reference }, data: { reference } });
     if (!updated.count) return false;
     if (!deposit.reference) await queueShopNotice(tx, botId, 'orders',

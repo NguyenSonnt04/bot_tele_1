@@ -1,7 +1,8 @@
-import { config as loadEnv } from 'dotenv';
-import { resolve } from 'path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { fork } from 'node:child_process';
+import { resolve } from 'node:path';
 import { ConfigService } from '@nestjs/config';
+import { HttpError } from 'grammy';
 import { AccountStatus, OrderStatus, StockMode } from '@prisma/client';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { CryptoService } from '../common/crypto/crypto.service';
@@ -12,9 +13,6 @@ import { OrdersService } from '../modules/orders/orders.service';
 import { TicketsService } from '../modules/tickets/tickets.service';
 import { OutboxWorker } from '../modules/telegram/outbox.worker';
 import { TelegramManagerService } from '../modules/telegram/telegram-manager.service';
-
-loadEnv({ path: resolve(__dirname, '../../../../.env') });
-loadEnv();
 
 describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E', () => {
   const prisma = new PrismaService();
@@ -274,6 +272,77 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
     await expect(add('NOTE\nline b')).resolves.toMatchObject({ added: 1 });
   });
 
+  it('rejects duplicate shared stock when switching to private inventory, including concurrent switches', async () => {
+    const shared = () => prisma.product.create({ data: {
+      botId: testBotId, name: 'Shared', priceVnd: 10000, stockMode: 'INFINITE',
+    } });
+    const activate = (id: bigint) => productsService.update(id, { stockMode: 'ACCOUNT_POOL' }, adminId);
+    const first = await shared();
+    const second = await shared();
+    const key = 'switch-' + first.id;
+    await accountsService.addSingle(first.id, { credential: key }, adminId);
+    await accountsService.addSingle(second.id, { credential: key }, adminId);
+    const results = await Promise.allSettled([activate(first.id), activate(second.id)]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find(r => r.status === 'rejected')).toMatchObject({ reason: { status: 409 } });
+    const third = await shared();
+    await accountsService.addSingle(third.id, { credential: key + '-local\nA' }, adminId);
+    await accountsService.addSingle(third.id, { credential: key + '-local\nB' }, adminId);
+    await expect(activate(third.id)).rejects.toMatchObject({ status: 409 });
+    expect((await prisma.product.findUniqueOrThrow({ where: { id: third.id } })).stockMode).toBe('INFINITE');
+  });
+
+  it('omits encrypted shared content from product mutation responses', async () => {
+    const product = await productsService.create({
+      botId: Number(testBotId), name: 'Shared response', priceVnd: 10000, stockMode: 'INFINITE', infiniteContent: 'fixture',
+    }, adminId);
+    expect(product).not.toHaveProperty('infiniteContentEncrypted');
+    expect(await productsService.update(product.id, { infiniteContent: 'new fixture' }, adminId))
+      .not.toHaveProperty('infiniteContentEncrypted');
+    expect((await productsService.getById(product.id, adminId)).infiniteContent).toBe('new fixture');
+  });
+
+  it('does not allocate shared inventory for an old unreserved pool invoice', async () => {
+    const product = await prisma.product.create({ data: {
+      botId: testBotId, name: 'Changed mode', priceVnd: 10000, stockMode: 'INFINITE',
+    } });
+    await accountsService.addSingle(product.id, { credential: 'shared-' + product.id }, adminId);
+    const order = await prisma.order.create({ data: {
+      botId: testBotId, botUserId: testUserId, productId: product.id, orderCode: 'OLD' + product.id,
+      quantity: 1, totalVnd: 10000, unitPriceVnd: 10000, status: 'PENDING_PAYMENT',
+      productSnapshotJson: { stockMode: 'ACCOUNT_POOL', checkout: { reserveStock: false } },
+    } });
+    await expect(ordersService.confirmManualPayment(order.id, adminId)).rejects.toMatchObject({ status: 409 });
+    expect(await prisma.productAccount.count({ where: { productId: product.id, status: 'AVAILABLE' } })).toBe(1);
+    expect(await prisma.productAccount.count({ where: { orderId: order.id } })).toBe(0);
+  });
+
+  it('retries only a colliding order code without charging or allocating twice', async () => {
+    const product = await prisma.product.create({ data: { botId: testBotId, name: 'Retry', priceVnd: 10000 } });
+    const user = await prisma.botUser.create({ data: { botId: testBotId, telegramUserId: 9939281n, pointsBalance: 30000 } });
+    await accountsService.addBulk(product.id, { rawText: [1, 2, 3].map(i => 'retry-' + product.id + '-' + i).join('\n') }, adminId);
+    const params = { botId: testBotId, botUserId: user.id, productId: product.id, quantity: 1, quotedUnitPriceVnd: 10000n };
+    const first = await ordersService.createAndPayWithBalance({ ...params, idempotencyKey: 'collision-a' });
+    const generator = vi.spyOn(ordersService as unknown as { generateOrderCode(botId: bigint): string }, 'generateOrderCode')
+      .mockReturnValueOnce(first.order.orderCode);
+    try {
+      const buy = () => ordersService.createAndPayWithBalance({ ...params, idempotencyKey: 'collision-b' });
+      const second = await buy();
+      expect((await buy()).order.id).toBe(second.order.id);
+      await expect(ordersService.createAndPayWithBalance({ ...params, idempotencyKey: 'collision-b', quantity: 2 }))
+        .rejects.toMatchObject({ status: 409 });
+      await expect(ordersService.createAndPayWithBalance({ ...params, idempotencyKey: 'collision-b', quotedUnitPriceVnd: 5000n }))
+        .rejects.toMatchObject({ status: 409 });
+      expect(second.order.orderCode).not.toBe(first.order.orderCode);
+      expect(generator).toHaveBeenCalledTimes(2);
+      expect((await prisma.botUser.findUniqueOrThrow({ where: { id: user.id } })).pointsBalance).toBe(10000n);
+      expect(await prisma.productAccount.count({ where: { productId: product.id, status: 'SOLD' } })).toBe(2);
+      expect(await prisma.order.count({ where: { productId: product.id } })).toBe(2);
+    } finally {
+      generator.mockRestore();
+    }
+  });
+
   it('keeps legacy test reservations out of fulfillment and releases all held items on cancel', async () => {
     const p = await prisma.product.create({ data: { botId: testBotId, name: 'Hold only', priceVnd: 10000 } });
     await accountsService.addBulk(p.id, { rawText: 'hold-only@example.com:key', checkDuplicate: true }, adminId);
@@ -292,6 +361,152 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
     await expect(ordersService.confirmManualPayment(order.id, adminId)).rejects.toThrow('Đơn thử');
     await ordersService.cancelOrder(order.id, adminId);
     expect((await prisma.product.findUniqueOrThrow({ where: { id: p.id } })).availableCount).toBe(1);
+  });
+
+  it.each(['lost lease', 'transport timeout', 'process kill'])('does not resend credentials after an ambiguous Telegram result (%s)', async scenario => {
+    const botId = testBotId;
+    const product = await prisma.product.create({ data: { botId, name: 'Delivery recovery', priceVnd: 10000 } });
+    await accountsService.addSingle(product.id, { credential: 'recovery-' + product.id }, adminId);
+    const order = await ordersService.createAndReserve({
+      botId, botUserId: testUserId, productId: product.id, quantity: 1,
+    });
+    await ordersService.confirmManualPayment(order.id, adminId, 'E2E recovery');
+    const readJob = () => prisma.jobOutbox.findFirstOrThrow({
+      where: { botId, jobType: 'DELIVER_ORDER', payloadJson: { path: ['orderId'], equals: String(order.id) } },
+    });
+    const initial = await readJob();
+    const sendMessage = vi.fn(async () => {
+      if (scenario === 'transport timeout') throw new HttpError('timeout', new Error('no response'));
+      // Simulate a successful send whose worker can no longer commit the DONE transition.
+      await prisma.jobOutbox.update({ where: { id: initial.id }, data: { nextRunAt: new Date(0) } });
+    });
+    const manager = { getOrCreateBot: async () => ({ api: { sendMessage } }) } as unknown as TelegramManagerService;
+    const worker = new OutboxWorker(prisma, crypto, manager);
+    if (scenario === 'process kill') {
+      const child = fork(resolve(__dirname, 'delivery-crash-child.cjs'),
+        [String(initial.id), String(botId), String(product.id)],
+        { execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+      await new Promise<void>((done, fail) => {
+        let accepted = false;
+        const timer = setTimeout(() => child.kill('SIGKILL'), 15000);
+        child.once('message', message => {
+          accepted = message === 'received';
+          child.kill('SIGKILL');
+        });
+        child.once('error', error => { clearTimeout(timer); fail(error); });
+        child.once('exit', code => {
+          clearTimeout(timer);
+          if (accepted) done();
+          else fail(new Error('Delivery child stopped before mock receipt, exit ' + code));
+        });
+      });
+      expect(await readJob()).toMatchObject({ status: 'PROCESSING', attempts: 1 });
+      await prisma.jobOutbox.update({ where: { id: initial.id }, data: { nextRunAt: new Date(0) } });
+    } else {
+      await worker['processOne'](initial);
+    }
+    const recovered = await readJob();
+    if (scenario !== 'transport timeout') {
+      expect(recovered.status).toBe('PROCESSING');
+      const restarted = new OutboxWorker(prisma, crypto, manager);
+      await Promise.all([worker['processOne'](recovered), restarted['processOne'](recovered)]);
+    }
+    expect(sendMessage).toHaveBeenCalledTimes(scenario === 'process kill' ? 0 : 1);
+    expect(await readJob()).toMatchObject({ status: 'FAILED', lastError: expect.stringContaining('Kiểm tra trước khi gửi lại') });
+    await expect(ordersService.retryDelivery(order.id, adminId)).rejects.toMatchObject({ status: 409 });
+    expect(await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).toMatchObject({ status: 'PAID', deliveredAt: null });
+    expect(await prisma.productAccount.findMany({ where: { productId: product.id } })).toMatchObject([
+      { orderId: order.id, status: 'SOLD' },
+    ]);
+  }, 25000);
+
+  it('refuses an available row with prior issue evidence without touching money or stock', async () => {
+    const botId = testBotId;
+    const product = await prisma.product.create({ data: { botId, name: 'Old sale', priceVnd: 10000n } });
+    const user = await prisma.botUser.create({ data: { botId, telegramUserId: 8999000017n, pointsBalance: 10000n } });
+    await accountsService.addSingle(product.id, { credential: 'old-sale-' + product.id }, adminId);
+    const soldAt = new Date();
+    await prisma.productAccount.updateMany({ where: { productId: product.id }, data: { soldAt } });
+    const params = { botId, botUserId: user.id, productId: product.id, quantity: 1, quotedUnitPriceVnd: 10000n };
+    await expect(ordersService.createAndPayWithBalance(params)).rejects.toMatchObject({ status: 409 });
+    await expect(ordersService.createAndReserve(params)).rejects.toMatchObject({ status: 409 });
+    expect((await prisma.botUser.findUniqueOrThrow({ where: { id: user.id } })).pointsBalance).toBe(10000n);
+    expect(await prisma.order.count({ where: { productId: product.id } })).toBe(0);
+    expect(await prisma.productAccount.findFirstOrThrow({ where: { productId: product.id } }))
+      .toMatchObject({ orderId: null, soldAt });
+  });
+
+  it.each(['one wallet', 'last item', 'process crash'] as const)('preserves money and stock at checkout (%s)', async scenario => {
+    const botId = testBotId;
+    const product = await prisma.product.create({ data: { botId, name: scenario, priceVnd: 100000n } });
+    const stock = scenario === 'one wallet' ? 20 : 1;
+    await accountsService.addBulk(product.id, {
+      rawText: Array.from({ length: stock }, (_, i) => 'money-race-' + product.id + '-' + i).join('\n'),
+    }, adminId);
+    const buyers = await prisma.botUser.createManyAndReturn({ data: Array.from({ length: scenario === 'last item' ? 2 : 1 },
+      (_, i) => ({ botId, telegramUserId: 8100000000n + product.id * 10n + BigInt(i), pointsBalance: 100000n })) });
+    const productId = product.id;
+    const buy = (botUserId: bigint, idempotencyKey: string) => ordersService.createAndPayWithBalance({
+      botId, botUserId, productId, quantity: 1, quotedUnitPriceVnd: 100000n, idempotencyKey,
+    });
+    const debits = () => prisma.$queryRaw<{ order_id: bigint; delta_vnd: bigint }[]>`
+      SELECT order_id, delta_vnd FROM wallet_ledger WHERE bot_id = ${botId}
+      AND bot_user_id = ANY(${buyers.map(buyer => buyer.id)}::bigint[]) AND kind = 'TELEGRAM_PURCHASE'`;
+    if (scenario === 'process crash') {
+      const child = fork(resolve(__dirname, 'checkout-crash-child.cjs'), [String(botId), String(buyers[0].id), String(productId)],
+        { execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+      await new Promise<void>((done, fail) => {
+        let debited = false;
+        const timer = setTimeout(() => child.kill('SIGKILL'), 15000);
+        child.once('message', message => { debited = message === 'debited'; child.kill('SIGKILL'); });
+        child.once('error', error => { clearTimeout(timer); fail(error); });
+        child.once('exit', code => {
+          clearTimeout(timer);
+          if (debited) done();
+          else fail(new Error('Payment child stopped before the uncommitted debit, exit ' + code));
+        });
+      });
+      expect(await debits()).toEqual([]);
+      expect(await prisma.order.count({ where: { productId } })).toBe(0);
+      expect(await prisma.productAccount.count({ where: { productId, status: 'AVAILABLE' } })).toBe(1);
+      expect(await prisma.botUser.findUniqueOrThrow({ where: { id: buyers[0].id } })).toMatchObject({ pointsBalance: 100000n });
+    }
+    const results = await Promise.allSettled(Array.from({ length: scenario === 'one wallet' ? 20 : buyers.length },
+      (_, i) => buy(buyers[i % buyers.length].id, scenario === 'process crash' ? 'crash-checkout-' + productId : 'race-' + productId + '-' + i)));
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    for (const result of results) if (result.status === 'rejected') expect(result.reason).toMatchObject({ status: 409 });
+    const [paid] = await prisma.order.findMany({ where: { productId } });
+    expect(paid.status).toBe('PAID');
+    expect(await prisma.order.count({ where: { productId } })).toBe(1);
+    expect(await debits()).toEqual([{ order_id: paid.id, delta_vnd: -100000n }]);
+    expect(await prisma.productAccount.count({ where: { productId, orderId: paid.id, status: 'SOLD' } })).toBe(1);
+    expect(await prisma.productAccount.count({ where: { productId, status: 'AVAILABLE' } })).toBe(stock - 1);
+    for (const buyer of buyers) {
+      expect((await prisma.botUser.findUniqueOrThrow({ where: { id: buyer.id } })).pointsBalance)
+        .toBe(paid.botUserId === buyer.id ? 0n : 100000n);
+    }
+    expect(await prisma.jobOutbox.count({ where: { botId, jobType: 'DELIVER_ORDER',
+      payloadJson: { path: ['orderId'], equals: String(paid.id) } } })).toBe(1);
+    await expect(ordersService.recordStatus(paid.id, adminId, 'PAID', 'REFUNDED')).rejects.toMatchObject({ status: 409 });
+  }, 30000);
+
+  it('prevents concurrent delivery by two different jobs for the same order', async () => {
+    const botId = testBotId;
+    const product = await prisma.product.create({ data: { botId, name: 'Competing jobs', priceVnd: 10000 } });
+    await accountsService.addSingle(product.id, { credential: 'double-job-' + product.id }, adminId);
+    const order = await ordersService.createAndReserve({ botId, botUserId: testUserId, productId: product.id, quantity: 1 });
+    await ordersService.confirmManualPayment(order.id, adminId, 'E2E duplicate jobs');
+    const initial = await prisma.jobOutbox.findFirstOrThrow({ where: { botId, jobType: 'DELIVER_ORDER',
+      payloadJson: { path: ['orderId'], equals: String(order.id) } } });
+    const clone = await prisma.jobOutbox.create({ data: { botId, jobType: initial.jobType,
+      payloadJson: initial.payloadJson as Record<string, string>, nextRunAt: new Date(0) } });
+    const sendMessage = vi.fn(async () => {});
+    const manager = { getOrCreateBot: async () => ({ api: { sendMessage } }) } as unknown as TelegramManagerService;
+    const run = (job: typeof initial) => new OutboxWorker(prisma, crypto, manager)['processOne'](job);
+    await Promise.all([run(initial), run(clone)]);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).toMatchObject({ status: 'DELIVERED' });
+    expect(await prisma.productAccount.count({ where: { orderId: order.id, status: 'SOLD' } })).toBe(1);
   });
 
   it('reserves the last private account for just one of 100 distinct customers', async () => {
@@ -401,6 +616,10 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
       idempotencyKey: firstOrder.idempotencyKey!,
     });
     expect(retried.id).toBe(firstOrder.id);
+    await expect(ordersService.createAndReserve({
+      botId: testBotId, botUserId: testUserId, productId: k03ProductId, quantity: 1,
+      idempotencyKey: firstOrder.idempotencyKey!,
+    })).rejects.toMatchObject({ status: 409 });
 
     // Cancel 1 order -> releases 1 account back to AVAILABLE
     const cancelRes = await ordersService.cancelOrder(firstOrder.id, adminId);
@@ -432,7 +651,7 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
     expect(confirmRes.deliveredCount).toBe(1);
 
     const outboxJob = await prisma.jobOutbox.findFirstOrThrow({
-      where: { botId: testBotId, jobType: 'DELIVER_ORDER' },
+      where: { botId: testBotId, jobType: 'DELIVER_ORDER', payloadJson: { path: ['orderId'], equals: String(thirdOrder.id) } },
     });
     const sendMessage = vi.fn(async () => {
       expect(await prisma.order.findUniqueOrThrow({ where: { id: thirdOrder.id } }))
@@ -521,6 +740,11 @@ describe('P0 Inventory, Concurrency (K02), Bulk Import (K03) & Warranty 1-1 E2E'
     await prisma.productAccount.update({ where: { id: soldAcc.id }, data: { soldAt: new Date(now - 240_000) } });
     await prisma.ticketMessage.updateMany({ where: { ticketId: ticket.id }, data: { createdAt: new Date(now - 120_000) } });
     await setExpiry(new Date(now - 60_000));
+    // The paid snapshot alone must not authorize a swap from a now shared pool.
+    await prisma.product.update({ where: { id: thirdOrder.productId }, data: { stockMode: 'INFINITE' } });
+    await expect(swap(soldAcc.id)).rejects.toMatchObject({ status: 409 });
+    expect(await prisma.productAccount.count({ where: { replacedFromId: soldAcc.id } })).toBe(0);
+    await prisma.product.update({ where: { id: thirdOrder.productId }, data: { stockMode: 'ACCOUNT_POOL' } });
     const swaps = await Promise.allSettled([swap(soldAcc.id), swap(soldAcc.id)]);
     expect(swaps.filter(s => s.status === 'fulfilled')).toHaveLength(1);
     expect(await prisma.productAccount.count({ where: { replacedFromId: soldAcc.id } })).toBe(1);

@@ -176,6 +176,53 @@ it('rejects malformed privilege flags instead of assuming read-only access', asy
   await expect(checkBinancePermissions(keys)).rejects.toThrow('quyền đọc');
 });
 
+it.each([-1022, -2014, -2015])('reports Binance code %i without leaking upstream details or retrying', async code => {
+  const mock = vi.fn(async () => Response.json({ code, msg: keys.secret }, { status: 401 }));
+  vi.stubGlobal('fetch', mock);
+  const error = await checkBinancePermissions(keys).catch(e => e);
+  expect(error.message).toContain(String(code));
+  expect(error.message).not.toContain(keys.secret);
+  expect(mock).toHaveBeenCalledTimes(1);
+});
+
+it('re-signs once using public Binance time within the same timeout and reuses the clock', async () => {
+  const serverTime = Date.now() + 13_800;
+  const mock = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ enableReading: true }))
+    .mockResolvedValueOnce(Response.json({ code: -1021 }, { status: 400 }))
+    .mockResolvedValueOnce(Response.json({ serverTime }));
+  vi.stubGlobal('fetch', mock);
+  await checkBinancePermissions(keys);
+  await checkBinancePermissions(keys);
+  expect(mock).toHaveBeenCalledTimes(4);
+  const [first, sync, retry, next] = mock.mock.calls;
+  expect(sync[0]).toBe('https://api.binance.com/api/v3/time');
+  expect(sync[1].headers).toBeUndefined();
+  expect(sync[1].signal).toBe(first[1].signal);
+  expect(retry[1].signal).toBe(first[1].signal);
+  expect(retry[0]).not.toBe(first[0]);
+  for (const [url] of [retry, next]) {
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/sapi/v1/account/apiRestrictions');
+    expect(Number(parsed.searchParams.get('timestamp'))).toBeGreaterThanOrEqual(serverTime);
+    expect(parsed.searchParams.get('recvWindow')).toBe('5000');
+    const [payload, signature] = parsed.search.slice(1).split('&signature=');
+    expect(signature).toBe(createHmac('sha256', keys.secret).update(payload).digest('hex'));
+  }
+});
+
+it('stops after a second timestamp rejection and rejects invalid clock samples', async () => {
+  const rejected = () => Response.json({ code: -1021 }, { status: 400 });
+  const mock = vi.fn(async () => rejected())
+    .mockResolvedValueOnce(rejected()).mockResolvedValueOnce(Response.json({ serverTime: Date.now() }))
+    .mockResolvedValueOnce(rejected()).mockResolvedValueOnce(rejected())
+    .mockResolvedValueOnce(Response.json({ serverTime: 'invalid' }));
+  vi.stubGlobal('fetch', mock);
+  await expect(checkBinancePermissions(keys)).rejects.toThrow('-1021');
+  expect(mock).toHaveBeenCalledTimes(3);
+  await expect(checkBinancePermissions(keys)).rejects.toThrow('-1021');
+  expect(mock).toHaveBeenCalledTimes(5);
+});
+
 it('verifies the configured UID against the receiving account and ignores trading flags for the account itself', async () => {
   const route = { method: 'UID' as const, enabled: true, destination: '12345678' };
   const mock = vi.fn(async (_url: string) => Response.json({ uid: 12345678, canDeposit: true, canTrade: true }));

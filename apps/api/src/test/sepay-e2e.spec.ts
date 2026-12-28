@@ -6,11 +6,9 @@ import { NestFactory } from '@nestjs/core';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { reserveMomoOffset } from '../modules/payments/momo-amount';
 import * as bcrypt from 'bcryptjs';
-import { config } from 'dotenv';
 import type { Update } from 'grammy/types';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-config({ path: resolve(__dirname, '../../../../.env') });
 const loadApi = createRequire(resolve(__dirname, '../../dist/src/app.module.js'));
 
 function mockBinanceWallet(url: string, addresses: Record<string, string>) {
@@ -64,10 +62,11 @@ describe('VietQR web checkout with SePay', () => {
   let orders: import('../modules/orders/orders.service').OrdersService;
   let deliver: (id: bigint) => Promise<void>;
 
-  async function request(path: string, method = 'GET', body?: unknown, token?: string) {
+  async function request(path: string, method = 'GET', body?: unknown, token?: string, idempotencyKey?: string) {
     const response = await fetch(`${baseUrl}/api/${path}`, {
       method, headers: {
         ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        ...(idempotencyKey !== undefined ? { 'Idempotency-Key': idempotencyKey } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -207,7 +206,7 @@ describe('VietQR web checkout with SePay', () => {
     expect(detail.body.tokens[0]).not.toHaveProperty('tokenHash');
     expect(detail.body.tokens[0]).not.toHaveProperty('tokenEncrypted');
     const path = `admin/partner-api/${linked.partnerId}/wallet-adjustments`;
-    const credit = { direction: 'CREDIT', amountVnd: 12000, expectedBalanceVnd: 50000, requestId: randomUUID(), note: 'Bổ sung' };
+    const credit = { direction: 'CREDIT', amountVnd: 12000, expectedBalanceVnd: 50000, requestId: randomUUID(), note: 'Bổ sung', evidence: 'QA-01' };
     const post = (body: object) => request(path, 'POST', body, adminToken);
     expect((await request(path, 'POST', credit)).status).toBe(401);
     for (const change of [
@@ -220,7 +219,7 @@ describe('VietQR web checkout with SePay', () => {
     for (const result of results) expect(result).toMatchObject({ status: 201, body: { walletBalanceVnd: 62000, sharedWallet: true } });
     expect((await post({ ...credit, requestId: randomUUID() })).status).toBe(409);
     expect((await post({ ...credit, amountVnd: 1000 })).status).toBe(409);
-    const debit = { direction: 'DEBIT', amountVnd: 62000, expectedBalanceVnd: 62000, requestId: randomUUID(), note: 'Thu hồi' };
+    const debit = { direction: 'DEBIT', amountVnd: 62000, expectedBalanceVnd: 62000, requestId: randomUUID(), note: 'Thu hồi', evidence: 'QA-02' };
     expect((await post({ ...debit, amountVnd: 62001 })).status).toBe(409);
     expect(await post(debit)).toMatchObject({ status: 201, body: { walletBalanceVnd: 0 } });
     expect((await request(detailPath, 'GET', undefined, adminToken)).body).toMatchObject({
@@ -260,6 +259,40 @@ describe('VietQR web checkout with SePay', () => {
     expect((await get(history + '&tab=orders')).body.orders).toEqual([]);
     expect((await get(history + '&tab=other')).status).toBe(400);
   });
+
+  it('requires stable admin top-up keys and credits only once across 100 mixed header and body submissions', async () => {
+    const partner = await prisma.partnerAccount.create({ data: { botId, name: 'Retry ' + randomUUID() } });
+    onTestFinished(async () => {
+      await prisma.partnerAccount.delete({ where: { id: partner.id } });
+    });
+    const path = `admin/partner-api/${partner.id}/topup`;
+    const post = (body: object, key?: string) => request(path, 'POST', body, adminToken, key);
+    const requestId = randomUUID();
+    const base = { amountVnd: 3000, note: 'Nạp ví', expectedBalanceVnd: 0, evidence: 'QA-03' };
+    const keyed = { ...base, requestId };
+    expect((await request(path, 'POST', keyed)).status).toBe(401);
+    for (const change of [{}, { requestId: '' }, { requestId: null }, { requestId: true }, { requestId: 'bad' },
+      { requestId, amountVnd: true }, { requestId, amountVnd: '3000' }, { requestId, note: false }]) {
+      expect((await post({ ...base, ...change })).status).toBe(400);
+    }
+    expect((await post(base, 'invalid')).status).toBe(400);
+    expect((await post(keyed, randomUUID())).status).toBe(400);
+    const where = { partnerId: partner.id };
+    expect(await prisma.partnerWalletEntry.count({ where })).toBe(0);
+    for (let batch = 0; batch < 10; batch++) {
+      const replies = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+        i % 2 ? post(base, requestId.toUpperCase()) : post(keyed)));
+      for (const reply of replies) expect(reply).toMatchObject({ status: 201, body: { walletBalanceVnd: 3000 } });
+    }
+    expect((await post(keyed, requestId.toUpperCase())).status).toBe(201);
+    expect((await post({ ...keyed, amountVnd: 4000 })).status).toBe(409);
+    expect((await post({ ...keyed, note: 'Khác' })).status).toBe(409);
+    expect(await prisma.partnerWalletEntry.findMany({ where })).toMatchObject([{ amountVnd: 3000n, balanceAfterVnd: 3000n }]);
+    expect(await prisma.auditLog.count({ where: { botId, targetId: String(partner.id), action: 'PARTNER_WALLET_TOPUP' } })).toBe(1);
+    expect((await prisma.partnerAccount.findUniqueOrThrow({ where: { id: partner.id } })).walletBalanceVnd).toBe(3000n);
+    expect((await post({ ...base, requestId: randomUUID() })).status).toBe(409);
+    expect(await post({ ...base, expectedBalanceVnd: 3000, requestId: randomUUID() })).toMatchObject({ status: 201, body: { walletBalanceVnd: 6000 } });
+  }, 30000);
 
   async function telegramStart(id: number, url: string) {
     const payload = new URL(url).searchParams.get('start');
@@ -384,18 +417,37 @@ describe('VietQR web checkout with SePay', () => {
     expect(markups.get(receipts.at(-1)!.text)?.inline_keyboard[0][0].callback_data).toBe('prod:' + item.id);
     const order = (quantity: number, quoted = '70000') => request(path + '/checkout', 'POST',
       { productId: String(item.id), quantity, quotedUnitPriceVnd: quoted }, session.token);
+    const orderRecipient = await prisma.notificationRecipient.create({ data: {
+      botId, chatId: '-10000114', chatType: 'supergroup', title: 'Orders', orders: false, newOrders: true,
+    } });
     expect((await order(1)).status).toBe(400);
     expect((await order(5, '80000')).status).toBe(409);
     const created = await order(5);
     expect(created.body.totalVnd).toBe(350000);
+    expect((await order(5)).body.orderCode).toBe(created.body.orderCode);
+    expect((await order(6)).status).toBe(409);
+    expect((await order(5, '80000')).status).toBe(409);
+    expect((await request(path + '/checkout', 'POST', {
+      productId: String(productId), quantity: 5,
+    }, session.token)).status).toBe(409);
     const cancel = (orderCode: string) => request(path + '/checkout/cancel', 'POST', { orderCode }, session.token);
     expect((await cancel('WRONG123')).status).toBe(409);
     expect((await cancel(created.body.orderCode)).status).toBe(201);
     expect((await request(path + '/checkout', 'GET', undefined, session.token)).body.order.status).toBe('CANCELLED');
-    const params = { botId, botUserId: user.id, productId: item.id, quantity: 3, quotedUnitPriceVnd: 75000n };
+    const params = { botId, botUserId: user.id, productId: item.id, quantity: 3, quotedUnitPriceVnd: 75000n, idempotencyKey: 'sale-wallet' };
     await expect(orders.createAndPayWithBalance({ ...params, quantity: 1 })).rejects.toThrow('tối thiểu');
     const { order: paid, remainingBalance } = await orders.createAndPayWithBalance(params);
     expect(remainingBalance).toBe(775000n);
+    expect((await orders.createAndPayWithBalance(params)).order.id).toBe(paid.id);
+    const orderNotices = await prisma.jobOutbox.findMany({ where: {
+      botId, jobType: 'SHOP_NOTICE', payloadJson: { path: ['recipientId'], equals: String(orderRecipient.id) },
+    }, orderBy: { id: 'asc' } });
+    expect(orderNotices.map(job => job.payloadJson)).toEqual([
+      expect.objectContaining({ topic: 'newOrders', text: expect.stringContaining('#' + created.body.orderCode) }),
+      expect.objectContaining({ topic: 'newOrders', text: expect.stringContaining('#' + paid.orderCode) }),
+    ]);
+    expect((orderNotices[1].payloadJson as { text: string }).text).toContain('💰 Tổng tiền: <b>225,000 VNĐ</b>');
+    await prisma.notificationRecipient.delete({ where: { id: orderRecipient.id } });
     const deliveries = () => prisma.jobOutbox.count({ where: {
       botId, jobType: 'DELIVER_ORDER', payloadJson: { path: ['orderId'], equals: String(paid.id) },
     } });
@@ -483,6 +535,11 @@ describe('VietQR web checkout with SePay', () => {
 
     const invoice = await tap(buyer, `buy:${productId}:1:qr`);
     const order = await prisma.order.findFirstOrThrow({ where: { botId, botUser: { telegramUserId: buyer } } });
+    // Do not strand a shared stock unit if an earlier image assertion fails.
+    onTestFinished(async () => {
+      const latest = await prisma.order.findUnique({ where: { id: order.id } });
+      if (latest?.status === 'PENDING_PAYMENT') await orders.cancelOrder(order.id);
+    });
     expect(order).toMatchObject({ paymentChannelId: channelId, quantity: 1, totalVnd: 15000n, status: 'PENDING_PAYMENT' });
     expect(invoice?.text).toContain('15,000');
     expect(invoice?.text).toContain(order.orderCode);
@@ -751,6 +808,87 @@ describe('VietQR web checkout with SePay', () => {
     await prisma.product.update({ where: { id: item.id }, data: { isActive: false } });
   });
 
+  it('routes English USD deposits to Binance only, with a locked rate and a verified wallet credit', async () => {
+    const buyer = 80771941;
+    const original = await prisma.bot.findUniqueOrThrow({ where: { id: botId } });
+    const uid = '99887711';
+    const reference = 'USD_' + randomUUID().toUpperCase();
+    const localFetch = globalThis.fetch;
+    vi.stubEnv('BINANCE_API_KEY_' + botId, 'test-read-only');
+    vi.stubEnv('BINANCE_API_SECRET_' + botId, 'test-secret');
+    vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
+      if (!String(url).startsWith('https://api.binance.com/')) return localFetch(url, options);
+      if (String(url).includes('/api/v3/account?')) return Response.json({ uid, canDeposit: true });
+      if (String(url).includes('/pay/transactions?')) return Response.json({ code: '000000', data: [{
+        orderType: 'PAY', currency: 'USDT', amount: '7.50', transactionId: reference, transactionTime: Date.now(),
+        receiverInfo: { binanceId: uid },
+      }] });
+      throw new Error('Unexpected Binance request');
+    });
+    onTestFinished(async () => {
+      vi.unstubAllGlobals();
+      await prisma.bot.update({ where: { id: botId }, data: { paymentSettingsJson: original.paymentSettingsJson ?? Prisma.JsonNull } });
+    });
+    const configure = (rate: number | null) => prisma.bot.update({ where: { id: botId }, data: { paymentSettingsJson: {
+      vietQrEnabled: true, binanceEnabled: !!rate, usdtRateVnd: rate,
+      binanceRoutes: [{ method: 'UID', destination: uid, enabled: true },
+        { method: 'BSC', destination: '0x' + 'c'.repeat(40), enabled: true }],
+    } } });
+    await configure(null);
+    await tap(buyer, 'language:en');
+    const unavailable = await tap(buyer, 'menu:deposit');
+    expect(unavailable.text).toContain('USDT deposits are temporarily unavailable');
+    expect(unavailable.text).not.toContain('VND');
+    await configure(25000);
+    const menu = await tap(buyer, 'menu:deposit');
+    expect(menu.text).toContain('1 USDT = 25,000 VND');
+    expect(menu.text).toContain('$0.04');
+    const buttons = menu.reply_markup.inline_keyboard.flat();
+    expect(buttons.map(b => b.text)).toEqual(['$1', '$5', '$10', '$20', '❌ Cancel']);
+    const methods = await tap(buyer, buttons[1].callback_data!);
+    expect(methods.text).toContain('5.00 USDT');
+    expect(methods.reply_markup.inline_keyboard.flat().map(b => b.callback_data)).toEqual([
+      'deposit:usd:UID:5.00:25000', 'deposit:usd:BSC:5.00:25000', 'menu:deposit', 'deposit:cancel',
+    ]);
+    const beforePhotos = photos.length;
+    expect((await tap(buyer, 'deposit:pay:qr:50000')).text).toContain('Deposit via Binance');
+    expect(photos).toHaveLength(beforePhotos);
+    await configure(25123);
+    expect((await sendText(buyer, '7.50'))?.text).toContain('exchange rate changed');
+    expect((await tap(buyer, 'deposit:usd:UID:5.00:25000')).text).toContain('exchange rate changed');
+    const buyerKey = { botId_telegramUserId: { botId, telegramUserId: BigInt(buyer) } };
+    const botUserId = (await prisma.botUser.findUniqueOrThrow({ where: buyerKey })).id;
+    expect(await prisma.walletDeposit.count({ where: { botUserId } })).toBe(0);
+    await prisma.botUser.update({ where: buyerKey, data: { adminBlocked: true } });
+    await tap(buyer, 'deposit:usd:UID:5.00:25123');
+    expect(alerts.at(-1)?.text).toContain('Deposits unavailable');
+    expect(await prisma.walletDeposit.count({ where: { botUserId } })).toBe(0);
+    await prisma.botUser.update({ where: buyerKey, data: { adminBlocked: false } });
+    expect((await sendText(buyer, '💳 Deposit'))?.text).toContain('Deposit via Binance');
+    expect((await sendText(buyer, '1.000'))?.text).toContain('Invalid amount');
+    const custom = await sendText(buyer, '7.50');
+    expect(custom?.text).toContain('188,422 VND');
+    const pay = markups.get(custom!.text)!.inline_keyboard[0][0].callback_data!;
+    await tap(buyer, 'language:vi');
+    expect((await tap(buyer, pay)).text).toContain('Nạp tiền vào tài khoản');
+    await tap(buyer, 'language:en');
+    await tap(buyer, pay);
+    expect(receipts.at(-1)?.text).toContain('7.50</code> USDT');
+    expect(receipts.at(-1)?.text).toContain(uid);
+    const deposit = await prisma.walletDeposit.findFirstOrThrow({ where: { botUserId } });
+    expect(deposit).toMatchObject({ amountVnd: 188422n, binanceJson: { usdtAmount: '7.50', usdtRateVnd: 25123 } });
+    await tap(buyer, 'deposit:ref:' + deposit.id);
+    expect((await sendText(buyer, reference))?.text).toContain('Reference received');
+    await configure(27000);
+    const confirmation = await request('admin/payments/binance/deposits/' + deposit.id + '/confirm?bot_id=' + botId,
+      'POST', { telegramUserId: String(buyer), reference, senderEvidence: 'TEST-WALLET-' + randomUUID() }, adminToken);
+    expect(confirmation.status).toBe(200);
+    expect((await prisma.botUser.findUniqueOrThrow({ where: buyerKey })).pointsBalance).toBe(188422n);
+    const notice = await prisma.jobOutbox.findFirstOrThrow({ where: { botId, jobType: 'PAYMENT_NOTICE',
+      payloadJson: { path: ['botUserId'], equals: String(botUserId) } } });
+    expect(notice.payloadJson).toMatchObject({ text: expect.stringContaining('Balance: ≈ $7.50 at the deposit rate') });
+  }, 20000);
+
   it('offers VietQR or Binance wallet deposits and verifies a submitted receipt exactly once', async () => {
     const buyer = 80771234;
     const original = await prisma.bot.findUniqueOrThrow({ where: { id: botId } });
@@ -783,6 +921,14 @@ describe('VietQR web checkout with SePay', () => {
     const buttons = async (data: string) => (await tap(buyer, data))?.reply_markup.inline_keyboard.flat().map(b => b.callback_data);
     expect(await buttons('menu:deposit')).toEqual(['deposit:amount:10000', 'deposit:amount:50000', 'deposit:amount:100000', 'deposit:amount:500000', 'deposit:cancel']);
     const beforePhotos = photos.length;
+    const buyerKey = { botId_telegramUserId: { botId, telegramUserId: BigInt(buyer) } };
+    await prisma.botUser.update({ where: buyerKey, data: { adminBlocked: true } });
+    try {
+      await tap(buyer, 'deposit:pay:qr:50000');
+      expect(photos).toHaveLength(beforePhotos);
+    } finally {
+      await prisma.botUser.update({ where: buyerKey, data: { adminBlocked: false } });
+    }
     await tap(buyer, 'deposit:amount:50000');
     expect(edits.at(-1)?.text).toContain('Chọn phương thức nạp tiền');
     expect(edits.at(-1)?.reply_markup.inline_keyboard.flat().map(b => b.callback_data))
@@ -823,6 +969,12 @@ describe('VietQR web checkout with SePay', () => {
     expect(receipts.at(-1)?.text).toContain(uid);
     expect(await prisma.walletDeposit.count({ where: { botUserId } })).toBe(3);
     const deposit = await prisma.walletDeposit.findFirstOrThrow({ where: { botUserId }, orderBy: { id: 'desc' } });
+    const destination = await prisma.notificationRecipient.create({ data: {
+      botId, chatId: '-10000111', chatType: 'supergroup', title: 'Wallet', threadId: 87, orders: false, deposits: true,
+    } });
+    const depositJobs = () => prisma.jobOutbox.findMany({ where: {
+      botId, jobType: 'SHOP_NOTICE', payloadJson: { path: ['recipientId'], equals: String(destination.id) },
+    } });
     await tap(buyer + 1, 'deposit:ref:' + deposit.id);
     expect(alerts.at(-1)?.show_alert).toBe(true);
     await tap(buyer, 'deposit:ref:' + deposit.id);
@@ -831,8 +983,9 @@ describe('VietQR web checkout with SePay', () => {
     const path = 'admin/payments/binance/deposits';
     const list = await request(path + '?bot_id=' + botId, 'GET', undefined, adminToken);
     expect(list.body.items[0]).toMatchObject({ reference, amountVnd: 50000, user: { telegramUserId: buyer } });
-    const confirm = (telegramUserId = buyer) => request(path + '/' + deposit.id + '/confirm?bot_id=' + botId,
-      'POST', { telegramUserId: String(telegramUserId), reference }, adminToken);
+    const senderEvidence = 'TEST-WALLET-' + randomUUID();
+    const confirm = (telegramUserId = buyer, reviewedDepositId?: string) => request(path + '/' + deposit.id + '/confirm?bot_id=' + botId,
+      'POST', { telegramUserId: String(telegramUserId), reference, senderEvidence, reviewedDepositId }, adminToken);
     expect((await confirm(buyer + 1)).status).toBe(409);
     expect((await confirm()).status).toBe(409);
     expect((await user()).pointsBalance).toBe(0n);
@@ -844,10 +997,26 @@ describe('VietQR web checkout with SePay', () => {
     await config({ usdtRateVnd: 28000 });
     received = '2.00';
     const confirmOrder = (reviewedOrderCode?: string) => request(`admin/orders/${order.id}/confirm-binance`, 'POST',
-      { reference, reviewedOrderCode }, adminToken);
+      { reference, reviewedOrderCode, senderEvidence }, adminToken);
     expect((await confirmOrder()).body.code).toBe('BINANCE_AMBIGUOUS_RECEIPT');
-    const results = await Promise.all([confirm(), confirm()]);
+    expect((await confirm()).body.code).toBe('BINANCE_AMBIGUOUS_RECEIPT');
+    const checker = await prisma.adminUser.findFirstOrThrow({ where: { isActive: true, isSuperAdmin: true } });
+    const service = app.get(loadApi('./modules/payments/payments.service').PaymentsService);
+    await expect(service.confirmBinanceDeposit(botId, checker.id, deposit.id, String(buyer), reference,
+      senderEvidence, String(deposit.id))).rejects.toMatchObject({ response: { code: 'BINANCE_SECOND_REVIEW' } });
+    expect((await user()).pointsBalance).toBe(0n);
+    expect(await depositJobs()).toHaveLength(0);
+    const results = await Promise.all([confirm(buyer, String(deposit.id)), confirm(buyer, String(deposit.id))]);
     expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    const jobs = await depositJobs();
+    expect(jobs).toHaveLength(1);
+    await processJob(jobs[0]);
+    expect(receipts.at(-1)).toMatchObject({
+      chat_id: destination.chatId, message_thread_id: 87, parse_mode: 'HTML',
+      text: expect.stringContaining('USER NẠP TIỀN THÀNH CÔNG</b> #DEP' + deposit.id),
+    });
+    expect(receipts.at(-1)?.text).toContain('Số dư trước: 0 VNĐ\nSố dư sau: <b>50,000 VNĐ</b>');
+    await prisma.notificationRecipient.delete({ where: { id: destination.id } });
     expect((await confirmOrder(order.orderCode)).status).toBe(409);
     expect(await prisma.paymentAllocation.count({ where: { orderId: order.id } })).toBe(0);
     expect((await user()).pointsBalance).toBe(50000n);
@@ -983,7 +1152,8 @@ describe('VietQR web checkout with SePay', () => {
         orderType: 'C2C', receiverInfo: { binanceId: '99887766' }, transactionTime: Date.now() }] });
     });
     try {
-      const confirm = await request(`admin/orders/${binanceOrder.id}/confirm-binance`, 'POST', { reference }, adminToken);
+      const confirm = await request(`admin/orders/${binanceOrder.id}/confirm-binance`, 'POST',
+        { reference, senderEvidence: 'TEST-CHECKOUT-' + randomUUID() }, adminToken);
       expect(confirm.status).toBe(201);
       const cleanup = await prisma.jobOutbox.findFirstOrThrow({ where: {
         botId, jobType: 'ORDER_PAYMENT_UI', payloadJson: { path: ['orderId'], equals: String(binanceOrder.id) },
@@ -1106,7 +1276,9 @@ describe('VietQR web checkout with SePay', () => {
       expect(saved.body.binanceVerify).toBe(true);
       // Existing unpaid invoices that used to allow manual settlement must also call Binance.
       await prisma.$executeRaw`UPDATE orders SET product_snapshot_json = jsonb_set(product_snapshot_json, '{checkout,binance,verify}', 'false'::jsonb) WHERE id = ${row.id}`;
-      const confirm = (reviewedOrderCode?: string) => request(`admin/orders/${row.id}/confirm-binance`, 'POST', { reference, reviewedOrderCode }, adminToken);
+      const senderEvidence = 'TEST-CHAIN-' + randomUUID();
+      const confirm = (reviewedOrderCode?: string) => request(`admin/orders/${row.id}/confirm-binance`, 'POST',
+        { reference, reviewedOrderCode, senderEvidence }, adminToken);
       expect((await confirm()).status).toBe(409);
       expect(await prisma.paymentAllocation.count({ where: { orderId: row.id } })).toBe(0);
       amount = '1.10000000';
@@ -1117,6 +1289,10 @@ describe('VietQR web checkout with SePay', () => {
       expect(await prisma.paymentAllocation.count({ where: { orderId: { in: [row.id, other.id] } } })).toBe(0);
       expect((await request(`admin/orders/${other.id}/cancel`, 'POST', {}, adminToken)).status).toBe(201);
       expect((await confirm()).body.code).toBe('BINANCE_AMBIGUOUS_RECEIPT');
+      const checker = await prisma.adminUser.findFirstOrThrow({ where: { isActive: true, isSuperAdmin: true } });
+      await expect(orders.confirmBinancePayment(row.id, checker.id, reference, row.orderCode, senderEvidence))
+        .rejects.toMatchObject({ response: { code: 'BINANCE_SECOND_REVIEW' } });
+      expect(await prisma.paymentAllocation.count({ where: { orderId: row.id } })).toBe(0);
       const responses = await Promise.all([confirm(row.orderCode), confirm(row.orderCode)]);
       expect(responses.map(r => r.status).sort()).toEqual([201, 409]);
       expect((await request(`admin/orders/${other.id}/confirm-binance`, 'POST', { reference, reviewedOrderCode: other.orderCode }, adminToken)).status).toBe(409);
@@ -1179,7 +1355,8 @@ describe('VietQR web checkout with SePay', () => {
         }, adminToken)).status).toBe(200);
         const row = await orders.createAndReserve({ botId, botUserId: user.id, productId: item.id, quantity: 1, binance: 'UID' });
         const path = 'admin/orders/' + row.id;
-        const confirm = () => request(path + '/confirm-binance', 'POST', { reference }, adminToken);
+        const confirm = () => request(path + '/confirm-binance', 'POST',
+          { reference, senderEvidence: 'TEST-FULFILL-' + scenario }, adminToken);
         const retry = () => request(path + '/retry-payment-delivery', 'POST', undefined, adminToken);
         const jobs = () => prisma.jobOutbox.count({ where: {
           botId, jobType: { in: ['DELIVER_ORDER', 'SUPPLIER_PURCHASE', 'DELIVER_SUPPLIER_ORDER'] },
@@ -1568,6 +1745,9 @@ describe('VietQR web checkout with SePay', () => {
       await thueWebhook({ ...momo, transactionID: 'EXPIRED-' + ref, amount: '50002' });
       expect((await prisma.walletDeposit.findUniqueOrThrow({ where: { id: other.id } })).transactionId).toBeNull();
       const topup = { ...momo, transactionID: 'TOPUP-' + ref, amount: '50001' };
+      const walletRecipient = await prisma.notificationRecipient.create({ data: {
+        botId, chatId: '-10000112', chatType: 'supergroup', title: 'Wallet', orders: false, deposits: true,
+      } });
       await Promise.all([thueWebhook(topup), thueWebhook(topup)]);
       const replay = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
         Response.json({ status: 'success', transactions: [topup] }));
@@ -1579,6 +1759,12 @@ describe('VietQR web checkout with SePay', () => {
       expect(await apiBalance()).toBe(Number(before.pointsBalance + 50001n));
       const credited = await prisma.walletDeposit.findUniqueOrThrow({ where: { id: pending.id } });
       expect(credited.transactionId).toBeTruthy();
+      const shopDeposits = () => prisma.jobOutbox.findMany({ where: {
+        botId, jobType: 'SHOP_NOTICE', payloadJson: { path: ['recipientId'], equals: String(walletRecipient.id) },
+      }, orderBy: { id: 'asc' } });
+      expect((await shopDeposits()).map(job => job.payloadJson)).toEqual([
+        expect.objectContaining({ topic: 'deposits', text: expect.stringContaining('#DEP' + pending.id) }),
+      ]);
       await prisma.walletDeposit.update({ where: { id: other.id }, data: { createdAt: abandoned } });
       await legacyDeposit(80770108);
       const latestDeposit = () => prisma.walletDeposit.findFirstOrThrow({
@@ -1603,6 +1789,12 @@ describe('VietQR web checkout with SePay', () => {
       await thueWebhook({ ...direct, transactionID: 'OUT-' + ref, type: 'OUT' });
       expect((await wallet()).pointsBalance).toBe(before.pointsBalance + 60001n);
       expect(await apiBalance()).toBe(Number(before.pointsBalance + 60001n));
+      const directDeposit = await prisma.walletDeposit.findFirstOrThrow({
+        where: { botUserId: before.id, amountVnd: 10000n, transactionId: { not: null } }, orderBy: { id: 'desc' },
+      });
+      const directNotices = (await shopDeposits()).filter(job => (job.payloadJson as { text: string }).text.includes('#DEP' + directDeposit.id + '\n'));
+      expect(directNotices).toHaveLength(1);
+      await prisma.notificationRecipient.delete({ where: { id: walletRecipient.id } });
 
       // One buyer cannot monopolize all amounts by abandoning checkouts.
       for (let i = 0; i < 5; i++) {
@@ -1683,6 +1875,7 @@ describe('VietQR web checkout with SePay', () => {
       const admin = await request(`admin/orders/${banking.row.id}`, 'GET', undefined, adminToken);
       expect(admin.body.productSnapshotJson.checkout).toMatchObject({ qrMethod: 'BANKING' });
       const momo = await purchase(80770126, 1, item.id, '', 'MOMO');
+      expect((await request(momo.path, 'POST', { productId: String(item.id), quantity: 1 }, momo.token)).status).toBe(409);
       const details = await request(`admin/orders/${momo.row.id}`, 'GET', undefined, adminToken);
       expect(details.body.productSnapshotJson.checkout).toMatchObject({
         qrMethod: 'MOMO', momoOffsetVnd: Number(momo.row.totalVnd - 15000n),
@@ -2563,6 +2756,7 @@ describe('VietQR web checkout with SePay', () => {
       expect((await request(path, 'GET', undefined, token)).body.order.orderCode).toBe(tgOrder.orderCode);
       expect((await request(path + '?currentOnly=1', 'GET', undefined, token)).body.order).toBeNull();
       const answer = 'buyer@example.org';
+      await prisma.notificationRecipient.update({ where: { id: recipient.id }, data: { includeFormAnswer: true } });
       const sendAnswer = (orderCode?: string) => request(path + '/delivery-answer', 'POST', { orderCode, answer }, token);
       expect((await sendAnswer()).status).toBe(400);
       expect((await sendAnswer(nextInvoice.orderCode)).status).toBe(409);
@@ -2571,6 +2765,15 @@ describe('VietQR web checkout with SePay', () => {
       expect((await sendAnswer(tgOrder.orderCode)).status).toBe(409);
       expect((await prisma.order.findUniqueOrThrow({ where: { id: tgOrder.id } })).deliveryAnswer).toBe(answer);
       expect((await prisma.order.findUniqueOrThrow({ where: { id: nextInvoice.id } })).deliveryAnswer).toBeNull();
+      const formJobs = await prisma.jobOutbox.findMany({ where: {
+        botId, jobType: 'SHOP_NOTICE', payloadJson: { path: ['formOrderId'], equals: String(tgOrder.id) },
+      } });
+      expect(formJobs).toHaveLength(1);
+      expect(formJobs[0].payloadJson).toMatchObject({ includeAnswer: true, topic: 'forms' });
+      await prisma.notificationRecipient.update({ where: { id: recipient.id }, data: { includeFormAnswer: false } });
+      await processJob(formJobs[0]);
+      expect(receipts.at(-1)?.text).toContain('✅ <b>Khách đã gửi đủ thông tin</b>\nĐơn <b>#' + tgOrder.orderCode + '</b>');
+      expect(receipts.at(-1)?.text).not.toContain(answer);
 
       expect((await sepay(ref + '63', 15000, tgOrder.orderCode)).status).toBe(200);
       const afterPay = await request(`shop/${botId}/checkout`, 'GET', undefined, sessionRes.body.token);
@@ -2690,6 +2893,11 @@ describe('VietQR web checkout with SePay', () => {
       const tgUser = await prisma.botUser.findUniqueOrThrow({ where: { botId_telegramUserId: { botId, telegramUserId: splitBuyer } } });
       const overCostOrder = await prisma.order.create({ data: {
         botId, botUserId: tgUser.id, productId: supProduct.id, orderCode: 'NTOVC' + ref.slice(-8),
+        paymentChannelId: channelId,
+        allocations: { create: { allocatedVnd: 15000n, transaction: { create: {
+          botId, channelId, provider: 'SEPAY', providerTxId: randomUUID(), matchStatus: 'MATCHED',
+          amountVnd: 15000n, occurredAt: new Date(), transferContent: 'QA', rawPayloadJson: {},
+        } } } },
         productSnapshotJson: { name: supProduct.name, priceVnd: 15000, stockMode: 'SUPPLIER_API' },
         quantity: 1, unitPriceVnd: 15000n, totalVnd: 15000n, status: 'PAID', paidAt: new Date(),
         supplierPurchase: { create: {

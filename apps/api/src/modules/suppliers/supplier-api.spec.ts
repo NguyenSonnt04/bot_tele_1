@@ -20,6 +20,53 @@ afterEach(() => {
 });
 
 describe('Supplier API formats', () => {
+  it('holds a successful-looking generic receipt with contradictory order data', async () => {
+    const request = vi.spyOn(http, 'requestPublicSupplier');
+    const shop = { ...connection, endpoint: 'https://shop.example.com/api', apiFormat: 'GENERIC' as const };
+    const receipt = { orderId: 'upstream-1', costVnd: 4800, items: completed.items.map(content => ({ content })) };
+    for (const mismatch of [
+      { success: false }, { status: 'FAILED' }, { currency: 'USD' }, { sku: 'wrong' }, { quantity: 1 }, { idempotencyKey: 'other' },
+      { customerReference: 'other' }, { walletId: 'other' }, { items: receipt.items.map(item => ({ ...item, sku: 'other' })) },
+    ]) {
+      request.mockResolvedValueOnce({ ...receipt, ...mismatch });
+      expect(await api.buy(shop, input)).toMatchObject({
+        upstreamOrderId: 'upstream-1', costVnd: 4800n, canSaveItems: false, issue: expect.any(String),
+      });
+    }
+    request.mockResolvedValueOnce(receipt);
+    expect(await api.buy(shop, input)).toMatchObject({ canSaveItems: true, issue: null });
+  });
+
+  it('never releases a different Nastele product even when the number of accounts matches', async () => {
+    const request = vi.spyOn(http, 'requestPublicSupplier');
+    const shop = { ...connection, endpoint: 'https://shop.example.com/api', apiFormat: 'NASTELE' as const };
+    for (const row of [{ productId: 43, quantity: 2 }, { productId: 42, quantity: 3 }, { qty: 3 }, { status: 'CANCELLED' }]) {
+      request.mockResolvedValueOnce({ success: true, data: {
+        orderId: 123, totalAmount: 4800, items: [{ ...row, accounts: completed.items }],
+      } });
+      expect(await api.buy(shop, { ...input, sku: '42' })).toMatchObject({
+        upstreamOrderId: '123', costVnd: 4800n, canSaveItems: false, issue: expect.any(String),
+      });
+    }
+  });
+
+  it('holds explicit Nastele failures inside a successful envelope and preserves optional metadata', async () => {
+    const request = vi.spyOn(http, 'requestPublicSupplier');
+    const shop = { ...connection, endpoint: 'https://shop.example.com/api', apiFormat: 'NASTELE' as const };
+    const data = { orderId: 123, totalAmount: 4800, items: [{ productId: 42, qty: 2, accounts: completed.items }] };
+    for (const patch of [{ status: 'FAILED' }, { status: 'cancelled' }, { status: 'pending' }, { currency: 'USD' },
+      { qty: 1 }, { quantity: 1 }, { productId: 43 }, { success: false }]) {
+      request.mockResolvedValueOnce({ success: true, data: { ...data, ...patch } });
+      expect(await api.buy(shop, { ...input, sku: '42' })).toMatchObject({
+        upstreamOrderId: '123', costVnd: 4800n, items: [], canSaveItems: false, issue: expect.any(String),
+      });
+    }
+    for (const patch of [{}, { qty: 2, currency: 'VND', status: 'completed' }, { status: 'delivered' }]) {
+      request.mockResolvedValueOnce({ success: true, data: { ...data, ...patch } });
+      expect(await api.buy(shop, { ...input, sku: '42' })).toMatchObject({ issue: null, canSaveItems: true });
+    }
+  });
+
   it('uses the selected API format while retaining DNS checks on custom shops', async () => {
     const request = vi.spyOn(http, 'requestPublicSupplier')
       .mockResolvedValueOnce({ success: true, data: { balance: '12000', currency: 'VND' } })
@@ -42,13 +89,46 @@ describe('Supplier API formats', () => {
     await expect(api.wallet(connection)).rejects.toThrow(/^Shop nguồn từ chối API key\. Kiểm tra lại shop và API key\.$/);
   });
 
-  it('only resubmits after a missing order and reuses the same request_id', async () => {
+  it('does not treat a missing Clonzen order as permission to buy again', async () => {
     const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(Response.json({ success: true, data: completed }));
     vi.stubGlobal('fetch', fetch);
-    expect(await api.buy(connection, input, true)).toMatchObject({ costVnd: 4800n, issue: null });
+    await expect(api.buy(connection, input, true)).rejects.toThrow('đối soát');
     expect(fetch.mock.calls[0][0]).toBe(CLONZEN_ENDPOINT + '/orders/req-1');
-    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ product_id: 'sp_a', quantity: 2, request_id: 'req-1' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1].method).toBe('GET');
+  });
+
+  it.each(['GENERIC', 'PARTNER'] as const)('recovers %s only via a matching, read-only lookup', async apiFormat => {
+    const request = vi.spyOn(http, 'requestPublicSupplier');
+    const shop = { ...connection, endpoint: 'https://shop.example.com/api', apiFormat };
+    const receipt = {
+      orderId: 'original', status: 'COMPLETED', costVnd: 4800, sku: input.sku, quantity: 2,
+      idempotencyKey: input.requestKey, items: completed.items.map(content => ({ content })),
+    };
+    request.mockResolvedValueOnce(receipt);
+    expect(await api.buy(shop, input, true)).toMatchObject({ upstreamOrderId: 'original', issue: null, canSaveItems: true });
+    for (const patch of [{ idempotencyKey: 'other' }, { sku: 'other' }, { quantity: 1 },
+      { idempotencyKey: undefined }, { sku: undefined }, { quantity: undefined }, { status: undefined }]) {
+      request.mockResolvedValueOnce({ ...receipt, ...patch });
+      await expect(api.buy(shop, input, true)).rejects.toThrow('đối soát');
+    }
+    for (const status of [404, 405, 501]) {
+      request.mockRejectedValueOnce(new http.SupplierHttpError(status));
+      await expect(api.buy(shop, input, true)).rejects.toThrow('đối soát');
+    }
+    expect(request).toHaveBeenCalledTimes(11);
+    for (const [url, , body] of request.mock.calls) {
+      expect(url.pathname).toBe('/api/orders/by-key/req-1');
+      expect(body).toBeUndefined();
+    }
+  });
+
+  it('refuses a direct Nastele retry without dispatching a request', async () => {
+    const request = vi.spyOn(http, 'requestPublicSupplier');
+    const shop = { ...connection, endpoint: 'https://shop.example.com/api', apiFormat: 'NASTELE' as const };
+    await expect(api.buy(shop, { ...input, sku: '42' }, true)).rejects.toThrow('đối soát');
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('does not post again on lookup failure', async () => {
