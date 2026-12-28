@@ -11,6 +11,7 @@ const money = (value: number) => ({ oneOf: [integer(value), { type: 'string', pa
 const sku = { ...text('123'), pattern: '^[1-9][0-9]{0,17}$', description: 'Trường id của sản phẩm.' };
 const walletId = { ...text('9'), description: 'Mã ví trả về từ GET /balance.' };
 const orderCode = text('PA9ABCDEF123456');
+const idempotencyKey = { ...text('shop-2026-001'), pattern: '^[a-zA-Z0-9_.:-]{1,150}$', description: 'Mã duy nhất cho mỗi đơn của ví.' };
 const parameter = (name: string, schema: object, location = 'path') => ({ name, in: location, required: true, schema });
 const error = (description: string) => ({ description, content: json(ref('Error')) });
 function responses(schema: object, description: string, purchase = false) {
@@ -32,7 +33,7 @@ export function partnerOpenApiSpec() {
         'Trong chat riêng với bot, chọn **API → Sao chép key**. Chọn **Authorize**, dán key vào bearerAuth (không thêm chữ Bearer) hoặc dùng X-Api-Key.',
         '1. Gọi **GET /balance** để lấy walletId. Key tạo trong Telegram dùng chung ví với bot. Chọn **Nạp tiền** trong bot để nạp ví. Mua qua API hoặc Telegram đều trừ vào số dư này. Key do shop cấp cho tài khoản không liên kết Telegram dùng ví riêng. Mọi số tiền đều tính bằng VND nguyên.',
         '2. Gọi **GET /products** để lấy id làm sku. Kiểm tra số lượng và giá trước khi mua.',
-        '3. **POST /orders trừ tiền thật và xuất hàng ngay.** Mỗi đơn cần một idempotencyKey riêng. Nếu mất phản hồi, gửi lại nguyên yêu cầu với cùng mã.',
+        '3. **POST /orders trừ tiền thật và xuất hàng ngay.** Mỗi đơn cần một idempotencyKey riêng. Nếu mất phản hồi, tra cứu bằng **GET /orders/by-key/{idempotencyKey}**. Khi chưa xác minh được đơn, hãy đối soát với shop trước khi mua tiếp.',
         '4. Dùng orderId để tra cứu đơn. Giữ bí mật API Key và nội dung items. Đổi key trong bot sẽ vô hiệu hóa key cũ.',
       ].join('\n\n'),
     },
@@ -54,13 +55,14 @@ export function partnerOpenApiSpec() {
           earliestExpiresAt: { type: 'string', format: 'date-time', nullable: true, example: null } }),
         OrderRequest: object({
           sku, walletId, quantity: { ...integer(1), minimum: 1, maximum: 100000 },
-          idempotencyKey: { ...text('shop-2026-001'), pattern: '^[a-zA-Z0-9_.:-]{1,150}$', description: 'Mã duy nhất cho mỗi đơn của ví.' },
+          idempotencyKey,
           maxTotalCostVnd: { ...money(50000), description: 'Tổng tiền tối đa cho cả đơn, phải lớn hơn 0.' },
           customerReference: { ...text('DH-001'), maxLength: 150 },
           minRemainingMinutes: { type: 'integer', enum: [0], default: 0, description: 'Kho hiện chưa có hạn dùng từng món.' },
         }, ['sku', 'quantity', 'walletId', 'idempotencyKey', 'maxTotalCostVnd']),
         Order: object({ orderId: orderCode, costVnd: money(50000), status: text('COMPLETED'),
           items: array(object({ content: text('Nội dung giao hàng mẫu'), expiresAt: { type: 'string', format: 'date-time', nullable: true, example: null } })) }),
+        OrderByKey: { allOf: [ref('Order'), object({ idempotencyKey, sku, quantity: integer(1) })] },
         Error: object({ statusCode: integer(401), message: text('API token không hợp lệ.'), error: text('Unauthorized') }),
       },
     },
@@ -73,8 +75,14 @@ export function partnerOpenApiSpec() {
       '/stock': { get: { tags: ['Sản phẩm'], operationId: 'getStock', summary: 'Kiểm tra tồn kho và đơn giá',
         parameters: [parameter('sku', sku, 'query')], responses: responses(ref('Stock'), 'Tồn kho tại thời điểm truy vấn, chưa giữ hàng') } },
       '/orders': { post: { tags: ['Đơn hàng'], operationId: 'createOrder', summary: 'Mua hàng và trừ tiền thật',
-        description: 'Khi thử lại, giữ nguyên nội dung và idempotencyKey để nhận lại đơn gốc mà không bị trừ tiền lần nữa.',
+        description: 'Yêu cầu trùng cùng khóa và nội dung sẽ trả đơn gốc. Nếu mất phản hồi, hãy tra cứu bằng GET /orders/by-key/{idempotencyKey}.',
         requestBody: { required: true, content: json(ref('OrderRequest')) }, responses: responses(ref('Order'), 'Đơn đã giao hoặc đơn gốc khi gửi lại', true) } },
+      '/orders/by-key/{idempotencyKey}': { get: { tags: ['Đơn hàng'], operationId: 'getOrderByKey',
+        summary: 'Tra cứu đơn của ví hiện tại sau khi mất phản hồi mua hàng',
+        description: 'Chỉ đọc. Đối chiếu idempotencyKey, sku, quantity và trạng thái COMPLETED trước khi cấp hàng. HTTP 404 chưa chứng minh ví chưa bị trừ.',
+        parameters: [parameter('idempotencyKey', idempotencyKey)], responses: {
+          ...responses(ref('OrderByKey'), 'Đơn đã giao của ví hiện tại'), '409': error('Đơn chưa hoàn tất hoặc chưa đủ hàng. Cần đối soát.'),
+        } } },
       '/orders/{orderCode}': { get: { tags: ['Đơn hàng'], operationId: 'getOrder', summary: 'Tra cứu hàng đã giao bằng orderId',
         parameters: [parameter('orderCode', orderCode)], responses: responses(ref('Order'), 'Đơn của ví hiện tại') } },
     },

@@ -24,26 +24,41 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { PartnerService } from './partner.service';
 
+// Preserve JSON values before implicit conversion (e.g. true must never become 1 VND).
+const RawJsonValue = () => Transform(({ obj, key }) => obj[key], { toClassOnly: true });
+
 class CreatePartnerDto {
   @IsString() @MinLength(1) @MaxLength(100)
   name!: string;
 
-  @IsOptional() @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER)
+  @RawJsonValue() @IsOptional() @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER)
   initialBalanceVnd?: number;
 }
 
 class TopUpDto {
-  @IsInt() @Min(1) @Max(Number.MAX_SAFE_INTEGER)
+  @RawJsonValue() @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER)
+  expectedBalanceVnd!: number;
+
+  @RawJsonValue() @IsString() @MinLength(3) @MaxLength(100)
+  evidence!: string;
+
+  @RawJsonValue() @IsInt() @Min(1) @Max(Number.MAX_SAFE_INTEGER)
   amountVnd!: number;
 
-  @IsOptional() @IsString() @MaxLength(200)
-  note?: string;
+  @RawJsonValue() @IsOptional() @IsUUID('4')
+  requestId?: string;
+
+  @RawJsonValue() @IsString() @MinLength(1) @MaxLength(200)
+  note!: string;
 }
 
-// Keep JSON types intact despite the global implicit conversion (e.g. true must never become 1 VND).
-const RawJsonValue = () => Transform(({ obj, key }) => obj[key], { toClassOnly: true });
-
 class WalletAdjustmentDto {
+  @RawJsonValue() @IsString() @MinLength(3) @MaxLength(100)
+  evidence!: string;
+
+  @RawJsonValue() @IsOptional() @IsIn(['ADJUSTMENT', 'GIFT'])
+  kind?: 'ADJUSTMENT' | 'GIFT';
+
   @RawJsonValue()
   @IsIn(['CREDIT', 'DEBIT'])
   direction!: 'CREDIT' | 'DEBIT';
@@ -66,7 +81,7 @@ class WalletAdjustmentDto {
 }
 
 class ActiveDto {
-  @IsBoolean()
+  @RawJsonValue() @IsBoolean()
   isActive!: boolean;
 }
 
@@ -139,6 +154,12 @@ export class PartnerController {
     return this.partners.order(await this.principal(authorization, apiKey), body);
   }
 
+  @Get('orders/by-key/:idempotencyKey')
+  @Header('Cache-Control', 'private, no-store')
+  async orderByKey(@Param('idempotencyKey') key: string, @Headers('authorization') authorization?: string, @Headers('x-api-key') apiKey?: string) {
+    return this.partners.getOrderByKey(await this.principal(authorization, apiKey), key);
+  }
+
   @Get('orders/:orderCode')
   @Header('Cache-Control', 'private, no-store')
   async orderStatus(@Param('orderCode') orderCode: string, @Headers('authorization') authorization?: string, @Headers('x-api-key') apiKey?: string) {
@@ -203,12 +224,21 @@ export class PartnerAdminController {
   }
 
   @Post(':id/topup')
-  async topup(@Param('id') id: string, @Body() body: TopUpDto, @CurrentAdmin() admin: { id: bigint }) {
+  async topup(@Param('id') id: string, @Body() body: TopUpDto, @CurrentAdmin() admin: { id: bigint },
+    @Headers('idempotency-key') headerKey?: string) {
+    // Older integrations can add a stable key without changing the JSON payload.
+    const requestId = body.requestId ?? headerKey;
+    if (!requestId || body.requestId === null) {
+      throw new BadRequestException('Cần requestId hoặc Idempotency-Key là UUID v4. Dùng lại cùng mã khi thử lại khoản nạp.');
+    }
+    if (headerKey !== undefined && headerKey.toLowerCase() !== requestId.toLowerCase()) {
+      throw new BadRequestException('Idempotency-Key và requestId phải trùng nhau.');
+    }
     const amount = BigInt(body.amountVnd);
     const row = await this.db.partnerAccount.findUnique({ where: { id: parseId(id) }, select: { botId: true } });
     if (!row) throw new BadRequestException('Không tìm thấy đối tác.');
     await assertBotAccess(this.db, admin.id, row.botId, ['OWNER']);
-    return this.partners.topUp(parseId(id), admin.id, amount, body.note);
+    return this.partners.topUp(parseId(id), admin.id, amount, body.note, requestId, BigInt(body.expectedBalanceVnd), body.evidence);
   }
 
   @Get(':id/orders')
@@ -227,6 +257,7 @@ export class PartnerAdminController {
     await assertBotAccess(this.db, admin.id, row.botId, ['OWNER']);
     return this.partners.adjustWallet(partnerId, admin.id, {
       direction: body.direction, amountVnd: BigInt(body.amountVnd), note: body.note,
+      evidence: body.evidence, kind: body.kind,
       expectedBalanceVnd: BigInt(body.expectedBalanceVnd), requestId: body.requestId.toLowerCase(),
     });
   }

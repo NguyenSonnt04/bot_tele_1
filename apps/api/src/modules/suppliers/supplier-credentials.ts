@@ -17,16 +17,39 @@ export const privateInventory: Prisma.ProductAccountWhereInput = {
 // stable order before reading inventory so overlapping batches cannot race.
 export async function lockCredentialHashes(tx: Prisma.TransactionClient, hashes: string[]) {
   if (!hashes.length) return;
+  await lockBuckets(tx, Prisma.sql`SELECT unnest(${hashes}::text[])`);
+}
+
+async function lockBuckets(tx: Prisma.TransactionClient, source: Prisma.Sql) {
   await tx.$queryRaw`
     SELECT 1::int AS locked FROM (
       SELECT pg_advisory_xact_lock(713029, bucket)
       FROM (
         SELECT DISTINCT hashtext(h) & 511 AS bucket
-        FROM unnest(${hashes}::text[]) AS u(h)
+        FROM (${source}) AS u(h)
         ORDER BY bucket
       ) buckets
     ) locks
   `;
+}
+
+// Caller holds the product lock. A mode change does not fire the account
+// triggers. Lock the same buckets as imports and check in a fresh statement
+// so a concurrent switch or purchase committed while waiting is visible.
+export async function hasConflictingSharedStock(tx: Prisma.TransactionClient, productId: bigint) {
+  await lockBuckets(tx, Prisma.sql`
+    SELECT credential_hash::text FROM product_accounts
+    WHERE product_id = ${productId} AND status = 'AVAILABLE' AND sold_at IS NULL
+  `);
+  const [conflict] = await tx.$queryRaw<{ found: number }[]>`
+    SELECT 1 AS found FROM product_accounts incoming
+    JOIN product_accounts other ON other.credential_hash = incoming.credential_hash AND other.id <> incoming.id
+    JOIN products p ON p.id = other.product_id
+    WHERE incoming.product_id = ${productId} AND incoming.status = 'AVAILABLE' AND incoming.sold_at IS NULL
+      AND (other.product_id = ${productId} OR p.stock_mode <> 'INFINITE' OR other.status <> 'AVAILABLE' OR other.sold_at IS NOT NULL)
+    LIMIT 1
+  `;
+  return Boolean(conflict);
 }
 
 export async function conflictsWithInventory(

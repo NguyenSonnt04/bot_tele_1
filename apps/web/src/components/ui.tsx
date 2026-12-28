@@ -318,6 +318,15 @@ export function PageHeader({
   );
 }
 
+export function QueryFailure({ error, retry, busy }: { error: Error; retry: () => void; busy: boolean }) {
+  return <div className="flex flex-wrap items-center gap-3 py-3 text-sm">
+    <p role="alert" className="wrap-anywhere text-destructive">{error.message}</p>
+    <Button type="button" variant="toolbarSecondary" size="toolbar" disabled={busy} onClick={retry}>
+      {busy ? 'Đang tải…' : 'Thử lại'}
+    </Button>
+  </div>;
+}
+
 export function NoticeBanner({
   message,
   tone = 'info',
@@ -336,6 +345,7 @@ export function NoticeBanner({
 
   return (
     <div
+      role={tone === 'error' ? 'alert' : 'status'}
       className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-sm font-medium ${styles}`}
     >
       <span>{message}</span>

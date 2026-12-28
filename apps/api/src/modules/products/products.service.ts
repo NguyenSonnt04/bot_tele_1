@@ -1,6 +1,7 @@
 import { assertBotAccess, hasBotAccess, inventoryRoles } from '../../common/guards/bot-access';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   Optional,
@@ -17,6 +18,7 @@ import { PlanService } from '../../common/plan/plan.service';
 import { BotUiConfig, ProductSettings, readProductSettings, validateProductSettings } from '@bot/shared';
 import { supplierFormat, nasteleProductId } from '../suppliers/supplier-api';
 import { roboticSku } from '../suppliers/roboticvn';
+import { hasConflictingSharedStock } from '../suppliers/supplier-credentials';
 
 type SupplierMapping = {
   supplierId?: number | null;
@@ -245,7 +247,8 @@ export class ProductsService {
       },
     });
 
-    return created;
+    const { infiniteContentEncrypted: _hidden, ...result } = created;
+    return result;
   }
 
   async update(
@@ -341,6 +344,9 @@ export class ProductsService {
       const [current] = await tx.$queryRaw<{ stockMode: StockMode }[]>`SELECT stock_mode AS "stockMode" FROM products WHERE id = ${id} FOR UPDATE`;
       if (!current) throw new NotFoundException('Không tìm thấy sản phẩm');
       if (current.stockMode !== existing.stockMode) throw new BadRequestException('Loại kho đã thay đổi. Tải lại sản phẩm.');
+      if (current.stockMode === 'INFINITE' && stockMode === 'ACCOUNT_POOL' && await hasConflictingSharedStock(tx, id)) {
+        throw new ConflictException('Kho có tài khoản trùng. Hãy kiểm tra trước khi chuyển sang kho bán riêng.');
+      }
       if (dto.settingsJson) {
         const latest = await tx.product.findUniqueOrThrow({ where: { id }, select: { settingsJson: true } });
         const expected = dto.previousFormRemaining === undefined
@@ -367,7 +373,8 @@ export class ProductsService {
       targetId: id,
     });
 
-    return updated;
+    const { infiniteContentEncrypted: _hidden, ...result } = updated;
+    return result;
   }
 
   async reorder(botId: bigint, orderedIds: number[], actorId: bigint) {

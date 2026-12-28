@@ -76,7 +76,9 @@ describe('Telegram partner API v2', () => {
     }
     const doc = await (await fetch(base + '/openapi.json')).json();
     expect(doc.servers[0].url).toBe('/api/v2');
-    expect(Object.keys(doc.paths)).toHaveLength(6);
+    expect(Object.keys(doc.paths)).toHaveLength(7);
+    expect(doc.paths['/orders/by-key/{idempotencyKey}'].get.operationId).toBe('getOrderByKey');
+    expect((await fetch(base + '/orders/by-key/one')).status).toBe(401);
     expect((await fetch(base + '/balance')).status).toBe(401);
   });
 
@@ -128,11 +130,30 @@ describe('Telegram partner API v2', () => {
     expect(await api.balance(conn)).toBe(30000n);
     expect((await api.catalog(conn))[0]).toMatchObject({ sku: String(product.id), stock: 1 });
     const body = { sku: String(product.id), quantity: 1, walletId: String(partnerId), maxTotalCostVnd: 10000, idempotencyKey: 'one' };
+    const destination = await db.notificationRecipient.create({ data: {
+      botId, chatId: '-10000113', title: 'API', chatType: 'supergroup', newOrders: true, orders: false,
+    } });
     const responses = await Promise.all([request(token, '/orders', body), request(token, '/orders', body)]);
     expect(responses.map(r => r.status)).toEqual([201, 201]);
     const [a, b] = await Promise.all(responses.map(r => r.json()));
     expect(a).toEqual(b);
     expect(a.items[0].content).toBe(content);
+    const lookup = await request(token, '/orders/by-key/one');
+    expect(lookup.status).toBe(200);
+    expect(lookup.headers.get('cache-control')).toContain('no-store');
+    expect(await lookup.json()).toEqual({ ...a, idempotencyKey: 'one', sku: String(product.id), quantity: 1 });
+    expect((await request(token, '/orders/by-key/missing')).status).toBe(404);
+    expect((await request(key(await tap(82731678)), '/orders/by-key/one')).status).toBe(404);
+    const recovered = await api.buy(conn, {
+      sku: String(product.id), quantity: 1, requestKey: 'one', orderCode: 'local', minMinutes: 0, maxCostVnd: 10000n,
+    }, true);
+    expect(recovered).toMatchObject({ upstreamOrderId: a.orderId, costVnd: 10000n, canSaveItems: true, issue: null });
+    const notices = await db.jobOutbox.findMany({ where: { botId, jobType: 'SHOP_NOTICE' } });
+    expect(notices.map(job => job.payloadJson)).toEqual([
+      expect.objectContaining({ topic: 'newOrders', text: expect.stringContaining('#' + a.orderId) }),
+    ]);
+    expect(JSON.stringify(notices[0].payloadJson)).not.toContain(content);
+    await db.notificationRecipient.delete({ where: { id: destination.id } });
     expect((await request(token, '/orders', { ...body, quantity: 2 })).status).toBe(409);
     expect((await request(token, '/orders', { ...body, idempotencyKey: 'two' })).status).toBe(409);
     expect(await api.balance(conn)).toBe(20000n);
@@ -154,22 +175,45 @@ describe('Telegram partner API v2', () => {
     expect(rotated[0]?.token).toBe(rotated[1]?.token);
     expect(await db.partnerApiToken.count({ where: { partnerId, isActive: true } })).toBe(1);
     expect(await (await request(rotated[0]!.token, '/orders/' + a.orderId)).json()).toEqual(a);
+    const issued = await db.productAccount.findFirstOrThrow({ where: { botId, productId: product.id, status: 'SOLD' } });
+    await db.productAccount.update({ where: { id: issued.id }, data: { status: 'DEFECTIVE' } });
+    for (const response of [
+      await request(rotated[0]!.token, '/orders/' + a.orderId),
+      await request(rotated[0]!.token, '/orders/by-key/one'),
+      await request(rotated[0]!.token, '/orders', body),
+    ]) {
+      expect(response.status).toBe(409);
+      expect(await response.text()).not.toContain(content);
+    }
+    expect(await db.partnerWalletEntry.count({ where: { partnerId, kind: 'DEBIT' } })).toBe(1);
+    expect((await db.botUser.findUniqueOrThrow({ where: { id: user.id } })).pointsBalance).toBe(20000n);
     await db.partnerAccount.update({ where: { id: partnerId }, data: { isActive: false } });
     expect(await partners.telegramCredentials(botId, user.id)).toBeNull();
   }, 15000);
 
   it('credits the shared wallet on admin top-up and keeps manual partners independent', async () => {
-    const admin = await db.adminUser.create({ data: { username: randomUUID(), passwordHash: 'unused' } });
+    const admin = await db.adminUser.create({ data: { username: randomUUID(), passwordHash: 'unused',
+      permissions: { create: { botId, role: 'OWNER' } } } });
     try {
       const user = await db.botUser.create({ data: { botId, telegramUserId: 82731679, pointsBalance: 4000 } });
       const linked = (await partners.telegramCredentials(botId, user.id))!;
       const manual = await partners.createPartner(botId, 'Manual', admin.id, 12000n);
-      expect(await partners.topUp(linked.partnerId, admin.id, 6000n)).toMatchObject({ walletBalanceVnd: 10000n, sharedWallet: true });
-      expect(await partners.topUp(manual.partner.id, admin.id, 3000n)).toMatchObject({ walletBalanceVnd: 15000n, sharedWallet: false });
+      await expect(partners.topUp(linked.partnerId, admin.id, 6000n, undefined, '')).rejects.toMatchObject({ status: 400 });
+      expect(await partners.topUp(linked.partnerId, admin.id, 6000n, 'Test credit', randomUUID(), 4000n, 'QA-01')).toMatchObject({ walletBalanceVnd: 10000n, sharedWallet: true });
+      expect(await partners.topUp(manual.partner.id, admin.id, 3000n, 'Test credit', randomUUID(), 12000n, 'QA-02')).toMatchObject({ walletBalanceVnd: 15000n, sharedWallet: false });
       expect((await request(linked.token, '/balance').then(r => r.json())).balanceVnd).toBe(10000);
       expect((await request(manual.token, '/balance').then(r => r.json())).balanceVnd).toBe(15000);
       expect((await db.botUser.findUniqueOrThrow({ where: { id: user.id } })).pointsBalance).toBe(10000n);
       expect((await db.partnerAccount.findUniqueOrThrow({ where: { id: linked.partnerId } })).walletBalanceVnd).toBe(0n);
+      const requestId = randomUUID();
+      const credit = (amount = 2000n) => partners.topUp(linked.partnerId, admin.id, amount, 'Retry', requestId, 10000n, 'QA-03');
+      const credits = await Promise.all([credit(), credit()]);
+      expect(credits.map(row => row.walletBalanceVnd)).toEqual([12000n, 12000n]);
+      await expect(credit(3000n)).rejects.toMatchObject({ status: 409 });
+      const debit = { direction: 'DEBIT' as const, amountVnd: 2000n, note: 'Adjustment', requestId: randomUUID(), expectedBalanceVnd: 12000n, evidence: 'QA-04' };
+      await Promise.all([partners.adjustWallet(linked.partnerId, admin.id, debit), partners.adjustWallet(linked.partnerId, admin.id, debit)]);
+      expect((await credit()).walletBalanceVnd).toBe(10000n);
+      expect(await db.partnerWalletEntry.count({ where: { partnerId: linked.partnerId } })).toBe(3);
     } finally {
       await db.adminUser.delete({ where: { id: admin.id } });
     }

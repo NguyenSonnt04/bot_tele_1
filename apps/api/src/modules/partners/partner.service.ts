@@ -6,12 +6,18 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Prisma, StockMode } from '@prisma/client';
+import { isUUID } from 'class-validator';
 import { randomBytes } from 'node:crypto';
 import { salePrice, saleTerms } from '@bot/shared';
 import { AuditService } from '../../common/audit/audit.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { invoiceDefault, paymentSettings } from '../payments/payment-settings';
+import { queueNewOrderNotice } from '../telegram/shop-notices';
+import { postWallet } from '../payments/wallet-ledger';
+import { conflictsWithInventory } from '../suppliers/supplier-credentials';
+import { assertNoReceiptForAdjustment } from '../payments/bank-reconciliation';
+import { assertBotAccess } from '../../common/guards/bot-access';
 
 const tokenPattern = /^botp_[A-Za-z0-9_-]{43}$/;
 const keyPattern = /^[\w.:-]{1,150}$/;
@@ -268,13 +274,12 @@ export class PartnerService {
       })) throw new UnauthorizedException('API token không còn hiệu lực.');
       const existing = await tx.partnerOrder.findUnique({
         where: { partnerId_idempotencyKey: { partnerId: partner.id, idempotencyKey: requestKey } },
-        include: { accounts: { orderBy: { id: 'asc' }, select: { credentialEncrypted: true } } },
       });
       if (existing) {
         if (existing.sku !== sku || existing.quantity !== qty || existing.customerReference !== customerReference || existing.totalVnd > maxCost) {
           throw new ConflictException('idempotencyKey đã được dùng cho yêu cầu khác.');
         }
-        return this.formatOrder(existing, this.crypto);
+        return this.issuedOrder(tx, partner, existing.id);
       }
 
       if (partner.botUserId !== null && !paymentSettings(bot.settings, invoiceDefault()).walletEnabled) {
@@ -296,6 +301,8 @@ export class PartnerService {
       const picked = await tx.$queryRaw<{ id: bigint }[]>(Prisma.sql`
         SELECT id FROM product_accounts
         WHERE bot_id = ${partner.botId} AND product_id = ${product.id} AND status = 'AVAILABLE'
+          AND order_id IS NULL AND partner_order_id IS NULL AND sold_at IS NULL
+          AND replaced_from_id IS NULL AND reserved_until IS NULL
         ORDER BY id ASC LIMIT ${qty} FOR UPDATE SKIP LOCKED
       `);
       if (picked.length < qty) throw new ConflictException('Tồn kho không đủ.');
@@ -310,26 +317,61 @@ export class PartnerService {
         status: 'SOLD', partnerOrderId: order.id, soldAt: new Date(), reservedUntil: null,
       } });
       const balanceAfterVnd = await this.changeBalance(tx, partner, -totalVnd);
+      await postWallet(tx, { botId: partner.botId, userId: partner.botUserId, partnerId: partner.id,
+        kind: 'PARTNER_PURCHASE', partnerOrderId: order.id, delta: -totalVnd, after: balanceAfterVnd,
+        key: `partner/${partner.id}/${requestKey}`, reason: 'Mua hàng API đối tác' });
       await tx.partnerWalletEntry.create({ data: {
         partnerId: partner.id, orderId: order.id, kind: 'DEBIT', amountVnd: -totalVnd,
         balanceAfterVnd, reference: orderCode, note: `Mua ${qty} sản phẩm ${sku}`,
       } });
-      const accounts = await tx.productAccount.findMany({ where: { id: { in: accountIds }, partnerOrderId: order.id }, orderBy: { id: 'asc' }, select: { credentialEncrypted: true } });
-      if (accounts.length !== qty) throw new ConflictException('Không thể xác nhận đủ hàng đã cấp.');
-      return this.formatOrder({ ...order, accounts }, this.crypto);
+      await queueNewOrderNotice(tx, {
+        ...order, botId: partner.botId, botUserId: partner.botUserId, partnerName: partner.name,
+      }, product.name);
+      return this.issuedOrder(tx, partner, order.id);
     });
   }
 
-  async getOrder(partner: PartnerPrincipal, orderCode: string) {
-    const order = await this.db.partnerOrder.findFirst({ where: { partnerId: partner.id, orderCode }, include: { accounts: { orderBy: { id: 'asc' }, select: { credentialEncrypted: true } } } });
+  async getOrderByKey(partner: PartnerPrincipal, idempotencyKey: string) {
+    if (!keyPattern.test(idempotencyKey)) throw new BadRequestException('Mã yêu cầu không hợp lệ.');
+    const order = await this.db.partnerOrder.findUnique({
+      where: { partnerId_idempotencyKey: { partnerId: partner.id, idempotencyKey } },
+      select: { id: true, sku: true, quantity: true, idempotencyKey: true },
+    });
     if (!order) throw new NotFoundException('Không tìm thấy đơn API.');
-    return this.formatOrder(order, this.crypto);
+    return {
+      ...await this.issuedOrder(this.db, partner, order.id),
+      idempotencyKey: order.idempotencyKey, sku: order.sku, quantity: order.quantity,
+    };
   }
 
-  private formatOrder(order: { orderCode: string; status: string; quantity: number; totalVnd: bigint; accounts: { credentialEncrypted: string }[] }, crypto: CryptoService) {
+  async getOrder(partner: PartnerPrincipal, orderCode: string) {
+    const order = await this.db.partnerOrder.findFirst({ where: { partnerId: partner.id, orderCode }, select: { id: true } });
+    if (!order) throw new NotFoundException('Không tìm thấy đơn API.');
+    return this.issuedOrder(this.db, partner, order.id);
+  }
+
+  // Apply the same proof and ownership checks before every disclosure. A
+  // retry must not decrypt an incomplete, quarantined or cross-shop batch.
+  private async issuedOrder(tx: Prisma.TransactionClient, partner: PartnerPrincipal, id: bigint) {
+    const order = await tx.partnerOrder.findFirst({
+      where: { id, partnerId: partner.id, partner: { botId: partner.botId, isActive: true },
+        product: { botId: partner.botId } },
+      include: { ledger: { select: { kind: true, amountVnd: true, partnerId: true } },
+        accounts: { orderBy: { id: 'asc' }, select: { id: true, productId: true, botId: true, orderId: true,
+          soldAt: true, replacedFromId: true, status: true, credentialHash: true, credentialEncrypted: true } } },
+    });
+    if (!order) throw new NotFoundException('Không tìm thấy đơn API.');
+    if (order.status !== 'COMPLETED' || order.quantity <= 0 || order.totalVnd <= 0n ||
+        order.totalVnd !== order.unitPriceVnd * BigInt(order.quantity) || order.ledger?.partnerId !== partner.id ||
+        order.ledger.kind !== 'DEBIT' || order.ledger.amountVnd !== -order.totalVnd ||
+        order.accounts.length !== order.quantity || order.accounts.some(a => a.botId !== partner.botId ||
+          a.productId !== order.productId || a.orderId || a.replacedFromId || !a.soldAt || a.status !== 'SOLD') ||
+        await conflictsWithInventory(tx, order.accounts.map(a => a.credentialHash), order.accounts.map(a => a.id))) {
+      throw new ConflictException('Đơn API thiếu chứng từ ghi nợ hoặc hàng đã cấp không khớp. Cần đối soát.');
+    }
     return {
       orderId: order.orderCode, costVnd: order.totalVnd, status: order.status,
-      items: order.accounts.map(account => ({ content: crypto.decrypt(account.credentialEncrypted), expiresAt: null })),
+      items: order.accounts.map(account => ({ content: this.crypto.decrypt(account.credentialEncrypted), expiresAt: null })),
     };
   }
 
@@ -338,7 +380,11 @@ export class PartnerService {
     if (!clean || clean.length > 100) throw new BadRequestException('Tên đối tác không hợp lệ.');
     if (initialBalanceVnd < 0n || initialBalanceVnd > BigInt(Number.MAX_SAFE_INTEGER)) throw new BadRequestException('Số dư khởi tạo không hợp lệ.');
     const partner = await this.db.$transaction(async tx => {
+      await assertBotAccess(tx, actorId, botId, ['OWNER']);
       const created = await tx.partnerAccount.create({ data: { botId, name: clean, walletBalanceVnd: initialBalanceVnd }, include: { botUser: linkedUser } });
+      if (initialBalanceVnd > 0n) await postWallet(tx, { botId, partnerId: created.id, kind: 'OPENING', actorId,
+        delta: initialBalanceVnd, after: initialBalanceVnd, key: `partner-opening/${created.id}`,
+        reason: 'Số dư khởi tạo đối tác', evidence: `PARTNER_CREATE/${created.id}` });
       const apiToken = await this.issueToken(tx, created.id, false);
       if (initialBalanceVnd > 0n) await tx.partnerWalletEntry.create({ data: {
         partnerId: created.id, kind: 'TOPUP', amountVnd: initialBalanceVnd, balanceAfterVnd: initialBalanceVnd,
@@ -397,12 +443,15 @@ export class PartnerService {
     });
   }
 
-  topUp(id: bigint, actorId: bigint, amountVnd: bigint, note?: string) {
-    return this.applyAdjustment(id, actorId, amountVnd, note?.trim() || null);
+  topUp(id: bigint, actorId: bigint, amountVnd: bigint, note: string | undefined, requestId: string,
+    expectedBalanceVnd?: bigint, evidence?: string) {
+    return this.applyAdjustment(id, actorId, amountVnd, note?.trim() || null,
+      { direction: 'CREDIT', requestId, expectedBalanceVnd, evidence });
   }
 
   adjustWallet(id: bigint, actorId: bigint, input: {
     direction: 'CREDIT' | 'DEBIT'; amountVnd: bigint; note: string; expectedBalanceVnd: bigint; requestId: string;
+    kind?: 'GIFT' | 'ADJUSTMENT'; evidence: string;
   }) {
     const note = input.note.trim();
     if (!note || note.length > 200) throw new BadRequestException('Nhập lý do điều chỉnh từ 1 đến 200 ký tự.');
@@ -410,31 +459,52 @@ export class PartnerService {
   }
 
   private async applyAdjustment(id: bigint, actorId: bigint, amountVnd: bigint, note: string | null,
-    adjustment?: { direction: 'CREDIT' | 'DEBIT'; expectedBalanceVnd: bigint; requestId: string }) {
+    adjustment: { direction: 'CREDIT' | 'DEBIT'; expectedBalanceVnd?: bigint; requestId: string;
+      kind?: 'GIFT' | 'ADJUSTMENT'; evidence?: string }) {
     const limit = BigInt(Number.MAX_SAFE_INTEGER);
     if (amountVnd <= 0n || amountVnd > limit) throw new BadRequestException('Số tiền không hợp lệ.');
-    const delta = adjustment?.direction === 'DEBIT' ? -amountVnd : amountVnd;
-    const reference = adjustment ? `admin:${actorId}:${adjustment.requestId}` : null;
+    if (!isUUID(adjustment.requestId, '4')) throw new BadRequestException('Mã yêu cầu điều chỉnh ví phải là UUID v4.');
+    const delta = adjustment.direction === 'DEBIT' ? -amountVnd : amountVnd;
+    const evidence = adjustment.evidence?.trim(), kind = adjustment.kind ?? 'ADJUSTMENT';
+    if (adjustment.expectedBalanceVnd === undefined || adjustment.expectedBalanceVnd < 0n ||
+      !note || note.length > 200 || !evidence || evidence.length < 3 || evidence.length > 100 ||
+      /[\p{C}]/u.test(note + evidence) || (kind !== 'ADJUSTMENT' && !(kind === 'GIFT' && delta > 0n))) {
+      throw new BadRequestException('Cần số dư dự kiến, lý do và mã chứng từ điều chỉnh hợp lệ.');
+    }
+    const key = 'admin/' + adjustment.requestId.toLowerCase();
+    const reference = `admin:${actorId}:${adjustment.requestId.toLowerCase()}`;
     return this.db.$transaction(async tx => {
       const owner = await tx.partnerAccount.findUnique({ where: { id, isActive: true }, select: { id: true, botId: true, botUserId: true } });
       if (!owner) throw new NotFoundException('Không tìm thấy đối tác.');
+      await assertBotAccess(tx, actorId, owner.botId, ['OWNER']);
+      // Match bot deletion lock order before touching either kind of wallet.
+      await tx.$queryRaw`SELECT id FROM bots WHERE id = ${owner.botId} FOR KEY SHARE`;
       const before = await this.lockWallet(tx, owner);
-      if (adjustment) {
-        // The wallet lock serializes retries even when other transactions restore the original balance.
-        const previous = await tx.partnerWalletEntry.findFirst({ where: { partnerId: id, reference } });
-        if (previous) {
-          if (previous.amountVnd !== delta || previous.note !== note || previous.balanceAfterVnd !== adjustment.expectedBalanceVnd + delta) {
-            throw new ConflictException('Mã yêu cầu đã được sử dụng. Vui lòng mở lại hộp điều chỉnh.');
-          }
-          return this.adminPartner(await tx.partnerAccount.findUniqueOrThrow({ where: { id }, include: { botUser: linkedUser } }));
+      // The wallet lock serializes retries even when other transactions restore the original balance.
+      const previous = await tx.partnerWalletEntry.findFirst({ where: { partnerId: id, reference } });
+      if (previous) {
+        const [posting] = await tx.$queryRaw<{ evidence: string; kind: string }[]>`
+          SELECT evidence, kind FROM wallet_ledger WHERE bot_id = ${owner.botId} AND request_key = ${key}`;
+        if (posting && (posting.evidence !== evidence || posting.kind !== kind)) {
+          throw new ConflictException('Chứng từ của yêu cầu đã thay đổi.');
         }
-        if (before !== adjustment.expectedBalanceVnd) {
-          throw new ConflictException('Số dư đã thay đổi. Vui lòng mở lại hộp điều chỉnh để kiểm tra.');
+        if (previous.amountVnd !== delta || previous.note !== note ||
+            (adjustment.expectedBalanceVnd !== undefined && previous.balanceAfterVnd !== adjustment.expectedBalanceVnd + delta)) {
+          throw new ConflictException('Mã yêu cầu đã được sử dụng. Kiểm tra lịch sử ví trước khi tạo yêu cầu mới.');
         }
+        return this.adminPartner(await tx.partnerAccount.findUniqueOrThrow({ where: { id }, include: { botUser: linkedUser } }));
+      }
+      if (adjustment.expectedBalanceVnd !== undefined && before !== adjustment.expectedBalanceVnd) {
+        throw new ConflictException('Số dư đã thay đổi. Vui lòng mở lại hộp điều chỉnh để kiểm tra.');
       }
       if (before + delta < 0n) throw new ConflictException('Số tiền trừ vượt quá số dư ví.');
       if (before + delta > limit) throw new ConflictException('Số dư sau khi cộng vượt giới hạn cho phép.');
+      if (delta > 0n && owner.botUserId !== null) {
+        await assertNoReceiptForAdjustment(tx, owner.botId, owner.botUserId, delta, evidence);
+      }
       const balanceAfterVnd = await this.changeBalance(tx, owner, delta);
+      await postWallet(tx, { botId: owner.botId, userId: owner.botUserId, partnerId: id, kind, actorId,
+        key, reason: note, evidence, delta, after: balanceAfterVnd });
       const entry = await tx.partnerWalletEntry.create({ data: {
         partnerId: id, kind: delta < 0n ? 'ADJUSTMENT' : 'TOPUP', amountVnd: delta, balanceAfterVnd, note, reference,
       } });

@@ -43,6 +43,22 @@ class UpdateUserDto {
   @Transform(({ obj, key }) => obj[key])
   @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER)
   expectedBalance?: number;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key]) @IsString()
+  requestId?: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key]) @IsString()
+  kind?: 'ADJUSTMENT' | 'GIFT';
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key]) @IsString()
+  reason?: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(({ obj, key }) => obj[key]) @IsString()
+  evidence?: string;
 }
 
 class ImportUsersJsonDto {

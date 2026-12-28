@@ -1,7 +1,7 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { PaymentProvider, Prisma } from '@prisma/client';
 import { normalizeBankRef, transactionBankRefs } from './bank-reference';
-import { domesticProviders } from './payment-settings';
+import { domesticProviders, topupMemos } from './payment-settings';
 
 type Account = { bankBin: string; accountNumber: string };
 type Movement = {
@@ -16,6 +16,13 @@ export const pendingTopupKey = '__botdeskPendingTopupV1';
 export const reviewKey = '__botdeskBankReviewV1';
 export const evidenceKey = '__botdeskBankEvidenceV1';
 export const reportsKey = '__botdeskBankReportsV1';
+
+// Outgoing UNC references may also contain slashes. Never accept placeholders
+// or references made up entirely of separators and zeroes.
+export function validRefundReference(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9._/-]{3,100}$/.test(value)
+    && /[A-Z1-9]/i.test(value) && !!normalizeBankRef(value.replaceAll('/', '-')) && value.toUpperCase() !== 'N/A';
+}
 const maxAliases = 32;
 const trimChars = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
 
@@ -26,10 +33,72 @@ export function storedRefs(row: Pick<Movement, 'provider' | 'providerTxId' | 'ra
 }
 
 export type BankReview = {
+  sourceMismatch?: boolean;
+  unlinkedCredit?: boolean;
   state: 'PENDING' | 'INDEPENDENT' | 'DUPLICATE';
   candidateIds: string[]; reason: string;
   code: string; dayOnly: boolean; hasBankTime: boolean;
 };
+
+// Both sides serialize on bot_users before examining the other side. Do not
+// lock a receipt here: reconciliation holds the bank account lock first.
+export async function assertNoReceiptForAdjustment(
+  tx: Prisma.TransactionClient, botId: bigint, userId: bigint, delta: bigint, evidence: string,
+) {
+  if (delta <= 0n) return;
+  const [receipt] = await tx.$queryRaw<{ id: bigint }[]>`
+    SELECT t.id FROM payment_transactions t
+    JOIN bot_users u ON u.id = ${userId} AND u.bot_id = t.bot_id
+    LEFT JOIN wallet_deposits d ON d.transaction_id = t.id
+    WHERE t.bot_id = ${botId} AND t.direction = 'IN'
+      AND t.provider IN ('BANK','SEPAY','PAY2S','THUEAPIBANK')
+      AND (
+        upper(${evidence}) IN (upper(t.provider_tx_id), upper(split_part(t.provider_tx_id, ':', 3)),
+          upper(t.raw_payload_json->>'referenceCode'), upper(t.raw_payload_json->>'referenceNumber'),
+          upper(t.raw_payload_json->>'transactionNumber'), 'PAYMENT_TRANSACTIONS/' || t.id)
+        OR (t.raw_payload_json->${aliasKey}::text) ? upper(${evidence})
+        OR (t.amount_vnd = ${delta} AND t.created_at >= (clock_timestamp() AT TIME ZONE 'UTC') - interval '24 hours'
+          AND (d.bot_user_id = u.id OR upper(t.transfer_content) ~
+            ('(^|[^A-Z0-9_])NAP[[:space:]]*' || u.telegram_user_id || '([^A-Z0-9_]|$)')))
+      ) LIMIT 1`;
+  if (receipt) throw new ConflictException('Có biên lai hoặc khoản nạp cùng khách, số tiền và thời gian. Đối chiếu trong Thanh toán trước khi điều chỉnh.');
+}
+
+// Unknown historical credits are grounds for a hold only. Never silently
+// attach them to a receipt, reverse a balance, or infer two transfers are one.
+export async function possibleUnlinkedCredit(
+  tx: Prisma.TransactionClient, receipt: Movement & { botId: bigint; createdAt: Date; occurredAt: Date },
+  target: { userId: bigint } | { telegramUserId: bigint },
+) {
+  const { botId, amountVnd } = receipt;
+  const [user] = await tx.$queryRaw<{ id: bigint }[]>`
+    SELECT id FROM bot_users WHERE bot_id = ${botId}
+      AND ${'userId' in target ? Prisma.sql`id = ${target.userId}` : Prisma.sql`telegram_user_id = ${target.telegramUserId}`}
+    FOR UPDATE`;
+  if (!user) return false;
+  const refs = [...storedRefs(receipt), receipt.providerTxId.toUpperCase()];
+  const [candidate] = await tx.$queryRaw<{ found: boolean }[]>`
+    SELECT EXISTS(
+      SELECT 1 FROM wallet_ledger l WHERE l.bot_id = ${botId} AND l.bot_user_id = ${user.id}
+        AND l.kind IN ('ADJUSTMENT','GIFT') AND l.delta_vnd > 0
+        AND (upper(l.evidence) = ANY(${refs}::text[]) OR (l.delta_vnd = ${amountVnd} AND
+          (l.created_at BETWEEN ${receipt.createdAt}::timestamp - interval '24 hours' AND ${receipt.createdAt}::timestamp + interval '24 hours'
+          OR l.created_at BETWEEN ${receipt.occurredAt}::timestamp - interval '24 hours' AND ${receipt.occurredAt}::timestamp + interval '24 hours')))
+      UNION ALL SELECT 1 FROM audit_logs a WHERE a.bot_id = ${botId} AND a.action = 'BOT_USER_UPDATE'
+        AND a.target_type = 'bot_users' AND a.target_id = ${String(user.id)}
+        AND (a.created_at BETWEEN ${receipt.createdAt}::timestamp - interval '24 hours' AND ${receipt.createdAt}::timestamp + interval '24 hours'
+          OR a.created_at BETWEEN ${receipt.occurredAt}::timestamp - interval '24 hours' AND ${receipt.occurredAt}::timestamp + interval '24 hours')
+        AND CASE WHEN a.metadata_redacted->>'pointsBalance' ~ '^[0-9]{1,19}$'
+          AND a.metadata_redacted->>'expectedBalance' ~ '^[0-9]{1,19}$'
+          THEN (a.metadata_redacted->>'pointsBalance')::numeric - (a.metadata_redacted->>'expectedBalance')::numeric = ${amountVnd}
+          ELSE false END
+      UNION ALL SELECT 1 FROM partner_wallet_entries e JOIN partner_accounts p ON p.id = e.partner_id
+        WHERE p.bot_id = ${botId} AND p.bot_user_id = ${user.id} AND e.kind = 'TOPUP' AND e.amount_vnd = ${amountVnd}
+        AND (e.created_at BETWEEN ${receipt.createdAt}::timestamp - interval '24 hours' AND ${receipt.createdAt}::timestamp + interval '24 hours'
+          OR e.created_at BETWEEN ${receipt.occurredAt}::timestamp - interval '24 hours' AND ${receipt.occurredAt}::timestamp + interval '24 hours')
+    ) AS found`;
+  return candidate.found;
+}
 
 export function bankReview(payload: unknown): BankReview | undefined {
   const review = (payload as Record<string, unknown> | null)?.[reviewKey] as BankReview | undefined;
@@ -52,7 +121,7 @@ export function transferCodes(content: string, code: unknown) {
 function identifiers(content: string, code: unknown) {
   const keys = new Set([...transferCodes(content, code)].filter(key =>
     /^[A-Z]{2,5}[A-F0-9]{14}$/.test(key) || (key.length >= 6 && key.length <= 25 && /\d/.test(key))));
-  for (const memo of content.matchAll(/\bNAP\s*([1-9]\d{0,15})\b/gi)) keys.add('NAP' + memo[1]);
+  for (const id of topupMemos(content)) keys.add('NAP' + id);
   return keys;
 }
 
@@ -112,6 +181,23 @@ export async function lockBankAccount(tx: Prisma.TransactionClient, account: Acc
   // locking individual rows, including when manually reconciling an old transfer.
   const key = `payment_tx:${direction}:${account.bankBin}:${account.accountNumber.toUpperCase()}`;
   await tx.$queryRaw`SELECT 1::int AS locked FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+}
+
+// Use one lock order for matching, duplicate review and refunds. A webhook
+// processing this account must finish before we inspect the receipt again.
+export async function lockIncomingReceipt(tx: Prisma.TransactionClient, botId: bigint, id: bigint) {
+  const source = await tx.paymentTransaction.findFirst({
+    where: { id, botId, direction: 'IN', provider: { in: [...domesticProviders] } },
+    select: { channel: { select: { id: true, provider: true, botId: true, bankBin: true, accountNumber: true } } },
+  });
+  if (source?.channel?.botId !== botId) throw new NotFoundException('Không tìm thấy tài khoản nhận tiền.');
+  await lockBankAccount(tx, source.channel, 'IN');
+  const [locked] = await tx.$queryRaw<{ id: bigint }[]>`
+    SELECT id FROM payment_transactions WHERE id = ${id} AND bot_id = ${botId} AND channel_id = ${source.channel.id}
+      AND provider::text IN (${Prisma.join(domesticProviders)}) AND direction = 'IN' FOR UPDATE
+  `;
+  if (!locked) throw new NotFoundException('Không tìm thấy giao dịch tiền vào.');
+  return source.channel;
 }
 
 export async function relatedBankTransfers(

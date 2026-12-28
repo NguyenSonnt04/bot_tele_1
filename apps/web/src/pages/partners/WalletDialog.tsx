@@ -4,6 +4,7 @@ import { formatVnd } from '@bot/shared';
 import { apiFetch } from '@/lib/api';
 import { botInput } from '@/components/bot-control-styles';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { Directory, Partner, PartnerDetail } from './partner-ui';
@@ -18,6 +19,8 @@ export function WalletDialog({ selection, onClose, onSuccess }: {
   const qc = useQueryClient();
   const [requestId] = useState(() => crypto.randomUUID());
   const [amount, setAmount] = useState('');
+  const [evidence, setEvidence] = useState('');
+  const [gift, setGift] = useState(false);
   const [note, setNote] = useState('');
   const before = BigInt(partner.walletBalanceVnd);
   const digits = amount.trim();
@@ -26,12 +29,13 @@ export function WalletDialog({ selection, onClose, onSuccess }: {
   const limit = BigInt(Number.MAX_SAFE_INTEGER);
   const error = !digits ? '' : value < 1n || value > limit ? 'Nhập số tiền nguyên dương bằng đồng.'
     : after < 0n ? 'Số tiền trừ vượt quá số dư ví.' : after > limit ? 'Số dư vượt giới hạn cho phép.' : '';
-  const valid = !error && value > 0n && before <= limit && !!note.trim();
+  const valid = !error && value > 0n && before <= limit && !!note.trim() && evidence.trim().length >= 3;
   const adjust = useMutation({
     retry: false,
     mutationFn: () => apiFetch<{ id: number; walletBalanceVnd: number | string }>(`/admin/partner-api/${partner.id}/wallet-adjustments`, {
       method: 'POST',
-      body: JSON.stringify({ direction, amountVnd: Number(value), expectedBalanceVnd: Number(before), note: note.trim(), requestId }),
+      body: JSON.stringify({ direction, amountVnd: Number(value), expectedBalanceVnd: Number(before), note: note.trim(), requestId,
+        evidence: evidence.trim(), kind: gift ? 'GIFT' : 'ADJUSTMENT' }),
     }),
     onSuccess: updated => {
       qc.setQueriesData<Directory>({ queryKey: ['partner-api', botId, 'dashboard'] }, current => current && ({
@@ -64,8 +68,15 @@ export function WalletDialog({ selection, onClose, onSuccess }: {
         {error && <p role="alert" id="amount-error" className="-mt-2 text-xs text-destructive">{error}</p>}
         <label className="grid gap-1.5 text-sm font-medium">Lý do điều chỉnh
           <Input className={botInput} required maxLength={200} value={note} disabled={adjust.isPending}
-            onChange={event => setNote(event.target.value)} placeholder={subtract ? 'Ví dụ, thu hồi khoản nạp nhầm' : 'Ví dụ, bổ sung tiền chuyển khoản'} />
+            onChange={event => setNote(event.target.value)} placeholder="Mô tả sai lệch hoặc chương trình tặng tiền" />
         </label>
+        <label className="grid gap-1.5 text-sm font-medium">Mã chứng từ
+          <Input className={botInput} required maxLength={100} value={evidence} disabled={adjust.isPending}
+            onChange={event => setEvidence(event.target.value)} />
+        </label>
+        {!subtract && <label className="flex gap-2 text-sm"><Checkbox checked={gift} disabled={adjust.isPending}
+          onCheckedChange={v => setGift(v === true)} />Tặng tiền</label>}
+        <p className="text-xs text-muted-foreground">Với khoản chuyển ngân hàng, hãy chọn biên lai trong lịch sử thanh toán nội địa.</p>
         <dl className="grid gap-2.5 rounded-xl bg-muted/60 px-4 py-3 text-sm tabular-nums" aria-live="polite">
           <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Số dư hiện tại</dt><dd>{formatVnd(before)}</dd></div>
           <div className="flex justify-between gap-2"><dt>{subtract ? 'Trừ tiền' : 'Cộng tiền'}</dt>

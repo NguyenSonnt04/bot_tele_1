@@ -23,9 +23,15 @@ export function thueApiBankAcbPolling() {
 
 export type QrMethod = 'BANKING' | 'MOMO';
 
+export function topupMemos(content: string) {
+  return Array.from(content.matchAll(/\bNAP\s*([1-9]\d{0,15})\b/gi), match => match[1]);
+}
+
+export const minimumDepositVnd = 1_000;
+
 export function validDepositAmount(amount: number) {
   // VietQR has room for 13 digits.
-  return Number.isSafeInteger(amount) && amount >= 1_000 && amount <= 9_999_999_999_999;
+  return Number.isSafeInteger(amount) && amount >= minimumDepositVnd && amount <= 9_999_999_999_999;
 }
 
 export function parseDepositAmount(text: string) {
@@ -62,6 +68,7 @@ export const qrTemplates = ['qronly', 'compact', 'standard'] as const;
 type QrTemplate = typeof qrTemplates[number];
 
 export type PaymentSettings = {
+  autoCreditPaused?: boolean;
   vietQrEnabled: boolean;
   walletEnabled: boolean;
   binanceEnabled: boolean;
@@ -100,11 +107,33 @@ export function isBinanceReady(settings: PaymentSettings): boolean {
   );
 }
 
-export function formatUsdtAmount(totalVnd: bigint, usdtRateVnd: number): string {
+function usdtCents(totalVnd: bigint, usdtRateVnd: number) {
   // Round up once, in integer hundredths of a USDT.
   const rate = BigInt(usdtRateVnd);
-  const cents = (totalVnd * 100n + rate - 1n) / rate;
+  return (totalVnd * 100n + rate - 1n) / rate;
+}
+
+export function formatUsdtAmount(totalVnd: bigint, usdtRateVnd: number): string {
+  const cents = usdtCents(totalVnd, usdtRateVnd);
   return `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
+}
+
+// A balance is an estimate, unlike a payment request which must round up.
+export function formatUsdBalance(balanceVnd: bigint, usdtRateVnd: number): string {
+  const rate = BigInt(usdtRateVnd);
+  const cents = (balanceVnd * 100n + rate / 2n) / rate;
+  return `$${(cents / 100n).toLocaleString('en-US')}.${String(cents % 100n).padStart(2, '0')}`;
+}
+
+export function parseUsdDepositVnd(text: string, rate: number): number | undefined {
+  if (!Number.isSafeInteger(rate) || rate <= 0) return;
+  const match = /^\$?(\d{1,13})(?:\.(\d{1,2}))?(?:\s*USDT?)?$/i.exec(text.trim());
+  if (!match) return;
+  const cents = BigInt(match[1]) * 100n + BigInt((match[2] ?? '').padEnd(2, '0'));
+  // Credit whole VND only. The existing Binance quote must request exactly the entered cents.
+  const vnd = cents * BigInt(rate) / 100n;
+  if (!validDepositAmount(Number(vnd)) || usdtCents(vnd, rate) !== cents) return;
+  return Number(vnd);
 }
 
 export function binanceQuote(route: BinanceRoute, totalVnd: bigint, rate: number, name: string, expiresAt: Date) {
@@ -126,6 +155,7 @@ export function invoiceDefault(value?: string) {
 export function paymentSettings(value: Prisma.JsonValue, defaultMinutes: number): PaymentSettings {
   const saved = value as Partial<PaymentSettings> | null;
   return {
+    autoCreditPaused: saved?.autoCreditPaused === true,
     vietQrEnabled: saved?.vietQrEnabled ?? true,
     walletEnabled: saved?.walletEnabled ?? true,
     binanceEnabled: saved?.binanceEnabled === true && Array.isArray(saved.binanceRoutes),
@@ -160,7 +190,10 @@ export function vietQrPaymentDetails(order: {
     paidVnd, dueVnd,
     momoOffsetVnd: checkout?.momoOffsetVnd ?? 0,
     payable: order.status === 'PENDING_PAYMENT' && dueVnd > 0n && !!order.reservedUntil && order.reservedUntil > new Date(),
-    transferContent: checkout?.transferNote ? `${order.orderCode} ${checkout.transferNote}` : order.orderCode,
+    // Legacy configurations can contain a wallet instruction. Never put two
+    // different payment targets in a newly rendered order QR.
+    transferContent: checkout?.transferNote && !topupMemos(checkout.transferNote).length
+      ? `${order.orderCode} ${checkout.transferNote}` : order.orderCode,
     qrTemplate: checkout?.qrTemplate ?? 'qronly',
   };
 }

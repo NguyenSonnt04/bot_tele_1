@@ -23,6 +23,7 @@ import {
   Modal,
   NoticeBanner,
   PageHeader,
+  QueryFailure,
   SurfaceCard,
   ToggleSwitch,
 } from '../components/ui';
@@ -77,29 +78,6 @@ interface UserDetail {
   }[];
 }
 
-const TOTAL_USERS_CACHE_PREFIX = 'users_total_bot_';
-
-function readCachedBotUsersTotal(botId: string): number | null {
-  if (!botId) return null;
-  try {
-    const raw = sessionStorage.getItem(`${TOTAL_USERS_CACHE_PREFIX}${botId}`);
-    if (raw === null) return null;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeCachedBotUsersTotal(botId: string, total: number): void {
-  if (!botId || !Number.isFinite(total) || total < 0) return;
-  try {
-    sessionStorage.setItem(`${TOTAL_USERS_CACHE_PREFIX}${botId}`, String(total));
-  } catch {
-    // Ignore storage errors in restricted browsing modes
-  }
-}
-
 function PriceGroupEditor({ user, pending, save }: { user: UserDetail; pending: boolean; save: (name: string) => void }) {
   const groups = user.priceGroups ?? [];
   const current = user.groupId == null ? 'default' : String(user.groupId);
@@ -126,12 +104,19 @@ function PriceGroupEditor({ user, pending, save }: { user: UserDetail; pending: 
   </section>;
 }
 
+type BalanceChange = { pointsBalance: number; expectedBalance: number; requestId: string;
+  kind: 'ADJUSTMENT' | 'GIFT'; reason: string; evidence: string };
+
 function BalanceEditor({ balance, pending, save }: {
   balance: number;
   pending: boolean;
-  save: (amount: number) => void;
+  save: (change: BalanceChange) => void;
 }) {
   const [draft, setDraft] = useState(String(balance));
+  const [reason, setReason] = useState('');
+  const [evidence, setEvidence] = useState('');
+  const [kind, setKind] = useState<BalanceChange['kind']>('ADJUSTMENT');
+  const [requestId] = useState(() => crypto.randomUUID());
   const amount = Number(draft);
   const valid = /^\d+$/.test(draft) && Number.isSafeInteger(amount) && Number.isSafeInteger(balance);
   return (
@@ -140,10 +125,25 @@ function BalanceEditor({ balance, pending, save }: {
         <Input className={botInput} inputMode="numeric" aria-label="Số dư mới" value={draft} disabled={pending}
           onChange={event => setDraft(event.target.value)} aria-invalid={!valid} />
         <Button size="toolbar" variant="toolbarPrimary" type="button"
-          disabled={pending || !valid || amount === balance} onClick={() => save(amount)}>
+          disabled={pending || !valid || amount === balance || reason.trim().length < 5 || evidence.trim().length < 3 || (amount < balance && kind === 'GIFT')}
+          onClick={() => save({ pointsBalance: amount, expectedBalance: balance, requestId, kind,
+            reason: reason.trim(), evidence: evidence.trim() })}>
           Lưu
         </Button>
       </div>
+      {amount !== balance && <div className="grid gap-2 text-xs">
+        <p className="text-muted-foreground">Để nạp từ ngân hàng, chọn biên lai trong Lịch sử giao dịch. Chỉ dùng mục này cho sai lệch hoặc quà tặng.</p>
+        <Select value={kind} disabled={pending} onValueChange={v => setKind(v as BalanceChange['kind'])}>
+          <SelectTrigger aria-label="Loại điều chỉnh"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectItem value="ADJUSTMENT">Điều chỉnh sai lệch</SelectItem>
+            <SelectItem value="GIFT" disabled={amount < balance}>Tặng tiền</SelectItem></SelectContent>
+        </Select>
+        <label>Lý do điều chỉnh<Input className={botInput} disabled={pending} value={reason} maxLength={500}
+          placeholder="Ít nhất 5 ký tự" onChange={event => setReason(event.target.value)} /></label>
+        <label>Mã chứng từ<Input className={botInput} disabled={pending} value={evidence} maxLength={100}
+          placeholder="Chỉ nhập mã tham chiếu" onChange={event => setEvidence(event.target.value)} /></label>
+        {valid && <p>{formatVnd(balance)} → {formatVnd(amount)}</p>}
+      </div>}
       {!valid && <p className="text-xs text-destructive">Nhập số nguyên từ 0 đến {Number.MAX_SAFE_INTEGER}.</p>}
     </>
   );
@@ -184,7 +184,7 @@ export function UsersPage() {
     null,
   );
 
-  const { data, isLoading, isFetching, isPlaceholderData, refetch } = useQuery({
+  const { data, isLoading, isFetching, isPlaceholderData, refetch, error } = useQuery({
     queryKey: ['users', botId, filters, page],
     queryFn: () => {
       const qs = new URLSearchParams({
@@ -204,17 +204,11 @@ export function UsersPage() {
       previousQuery?.queryKey[1] === botId ? previousData : undefined,
   });
 
-  const cachedTotal = useMemo(() => readCachedBotUsersTotal(botId), [botId]);
-  const displayedTotal = data?.totalAllForBot ?? cachedTotal;
-
-  useEffect(() => {
-    if (!isPlaceholderData && typeof data?.totalAllForBot === 'number') {
-      writeCachedBotUsersTotal(botId, data.totalAllForBot);
-    }
-  }, [botId, data?.totalAllForBot, isPlaceholderData]);
+  const displayedTotal = error ? null : data?.totalAllForBot ?? null;
 
   useEffect(() => {
     if (filterFeedback !== 'applying' || isFetching) return;
+    if (error) { setFilterFeedback('idle'); return; }
 
     const doneDelay = setTimeout(() => {
       setFilterFeedback('done');
@@ -227,7 +221,7 @@ export function UsersPage() {
     }, 120);
 
     return () => clearTimeout(doneDelay);
-  }, [filterFeedback, isFetching]);
+  }, [filterFeedback, isFetching, error]);
 
   useEffect(() => {
     return () => {
@@ -237,13 +231,13 @@ export function UsersPage() {
     };
   }, []);
 
-  const { data: detail, isLoading: detailLoading } = useQuery({
+  const { data: detail, isLoading: detailLoading, error: detailError, refetch: retryDetail, isFetching: fetchingDetail } = useQuery({
     queryKey: ['user-detail', selectedUserId],
     queryFn: () => apiFetch<UserDetail>(`/admin/users/${selectedUserId}`),
     enabled: Boolean(selectedUserId),
   });
 
-  const items = data?.items ?? [];
+  const items = error ? [] : data?.items ?? [];
   const allVisibleSelected =
     items.length > 0 && items.every((u) => selectedIds.includes(u.id));
 
@@ -299,7 +293,7 @@ export function UsersPage() {
   const updateUserMutation = useMutation({
     mutationFn: (payload: {
       id: number;
-      body: { groupName: string } | { isBlocked: boolean } | { pointsBalance: number; expectedBalance: number };
+      body: { groupName: string } | { isBlocked: boolean } | BalanceChange;
     }) =>
       apiFetch(`/admin/users/${payload.id}`, {
         method: 'PATCH',
@@ -675,7 +669,7 @@ export function UsersPage() {
             </Button>
             <Button size="toolbar" variant="destructive"
               type="button"
-              disabled={bulkDeleteMutation.isPending}
+              disabled={bulkDeleteMutation.isPending || deleteMutation.isPending || !!error || isPlaceholderData}
               onClick={() => {
                 if (
                   window.confirm(
@@ -703,6 +697,7 @@ export function UsersPage() {
                 <th className="w-10 px-3.5 py-2.5 text-center">
                   <input
                     type="checkbox"
+                    disabled={isPlaceholderData || !items.length}
                     checked={allVisibleSelected}
                     onChange={toggleSelectAll}
                     aria-label="Chọn tất cả"
@@ -724,7 +719,9 @@ export function UsersPage() {
                 isPlaceholderData ? 'opacity-60 transition-opacity' : undefined
               }
             >
-              {isLoading ? (
+              {error ? (
+                <tr><td colSpan={9} className="px-4"><QueryFailure error={error} retry={() => refetch()} busy={isFetching} /></td></tr>
+              ) : isLoading ? (
                 <tr>
                   <td colSpan={9} className="px-4 py-8 text-center text-sm text-[#64706c]">
                     Đang tải danh sách thành viên...
@@ -753,6 +750,7 @@ export function UsersPage() {
                       <td className="px-3.5 py-2.5 text-center">
                         <input
                           type="checkbox"
+                          disabled={isPlaceholderData}
                           checked={checked}
                           onChange={() => toggleOne(u.id)}
                           aria-label={`Chọn ${fullName}`}
@@ -802,6 +800,7 @@ export function UsersPage() {
                         <div className="inline-flex items-center gap-1">
                           <Button size="toolbar" variant="ghost"
                             type="button"
+                            disabled={isPlaceholderData}
                             onClick={() => setSelectedUserId(u.id)}
                             className="bg-primary-50 px-2 font-semibold text-primary-700 transition hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300 cursor-pointer"
                           >
@@ -819,6 +818,7 @@ export function UsersPage() {
                               }
                             }}
                             className="rounded-lg text-red-500 transition hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+                            disabled={isPlaceholderData || deleteMutation.isPending || bulkDeleteMutation.isPending}
                             title="Xoá thành viên"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -892,7 +892,7 @@ export function UsersPage() {
             </div>
 
             <div className="thin-scroll flex-1 space-y-5 overflow-y-auto p-5">
-              {detailLoading || !detail ? (
+              {detailError ? <QueryFailure error={detailError} retry={() => retryDetail()} busy={fetchingDetail} /> : detailLoading || !detail ? (
                 <div className="text-sm text-[#64706c]">Đang tải chi tiết...</div>
               ) : (
                 <>
@@ -938,8 +938,8 @@ export function UsersPage() {
                     </div>
                     <BalanceEditor key={`${detail.id}:${detail.pointsBalance}`}
                       balance={detail.pointsBalance} pending={updateUserMutation.isPending}
-                      save={pointsBalance => updateUserMutation.mutate({
-                        id: detail.id, body: { pointsBalance, expectedBalance: detail.pointsBalance },
+                      save={body => updateUserMutation.mutate({
+                        id: detail.id, body,
                       })} />
                   </div>
 

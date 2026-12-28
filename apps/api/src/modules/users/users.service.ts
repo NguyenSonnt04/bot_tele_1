@@ -6,8 +6,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AdminRole, OrderStatus, Prisma } from '@prisma/client';
+import { isUUID } from 'class-validator';
+import { postWallet } from '../payments/wallet-ledger';
+import { assertNoReceiptForAdjustment } from '../payments/bank-reconciliation';
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { AuditService } from '../../common/audit/audit.service';
 import { customerOrders } from '../orders/sales-filter';
 import { accountingRoles, assertBotAccess, customerReadRoles, supportRoles, hasBotAccess } from '../../common/guards/bot-access';
 
@@ -28,7 +30,6 @@ export interface ImportUserEntry {
 export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly audit: AuditService,
   ) {}
 
   async list(actorId: bigint, params: {
@@ -210,7 +211,8 @@ export class UsersService {
 
   async update(
     id: bigint,
-    dto: { isBlocked?: boolean; pointsBalance?: number; expectedBalance?: number; groupName?: string },
+    dto: { isBlocked?: boolean; pointsBalance?: number; expectedBalance?: number; groupName?: string;
+      kind?: 'ADJUSTMENT' | 'GIFT'; requestId?: string; reason?: string; evidence?: string },
     actorId: bigint,
   ) {
     const changesBalance = dto.pointsBalance !== undefined;
@@ -225,6 +227,32 @@ export class UsersService {
       await assertBotAccess(tx, actorId, botId, roles);
       if ((!changesGroup && !changesBlock && !changesBalance) || changesBalance !== (dto.expectedBalance !== undefined)) {
         throw new BadRequestException('Cần gửi số dư ban đầu và số dư mới khi điều chỉnh ví.');
+      }
+      const reason = dto.reason?.trim(), evidence = dto.evidence?.trim();
+      const key = 'admin/' + dto.requestId?.toLowerCase();
+      if (changesBalance) {
+        if (!isUUID(dto.requestId ?? '', '4') || !reason || reason.length < 5 || reason.length > 500 ||
+            !evidence || evidence.length < 3 || evidence.length > 100 || /[\p{C}]/u.test(reason + evidence) ||
+            !Number.isSafeInteger(dto.pointsBalance) || !Number.isSafeInteger(dto.expectedBalance) ||
+            dto.pointsBalance! < 0 || dto.expectedBalance! < 0 || dto.pointsBalance === dto.expectedBalance ||
+            !(dto.kind === 'ADJUSTMENT' || (dto.kind === 'GIFT' && dto.pointsBalance! > dto.expectedBalance!))) {
+          throw new BadRequestException('Cần mã yêu cầu, loại điều chỉnh, số dư, lý do và mã chứng từ hợp lệ.');
+        }
+        await tx.$queryRaw`SELECT id FROM bot_users WHERE id = ${id} AND bot_id = ${botId} FOR UPDATE`;
+        const [prior] = await tx.$queryRaw<{ same: boolean }[]>`
+          SELECT (bot_user_id = ${id} AND partner_id IS NULL AND actor_id = ${actorId} AND kind = ${dto.kind}
+            AND before_vnd = ${BigInt(dto.expectedBalance!)} AND after_vnd = ${BigInt(dto.pointsBalance!)}
+            AND reason = ${reason} AND evidence = ${evidence}) AS same
+          FROM wallet_ledger WHERE bot_id = ${botId} AND request_key = ${key}`;
+        if (prior) {
+          if (!prior.same) throw new ConflictException('Mã yêu cầu đã được sử dụng cho giao dịch khác.');
+          const current = await tx.botUser.findUniqueOrThrow({ where: { id } });
+          return { ...current, isBlocked: current.adminBlocked, telegramBlocked: current.isBlocked,
+            telegramUserId: String(current.telegramUserId), pointsBalance: Number(current.pointsBalance), replayed: true };
+        }
+        if (dto.pointsBalance! > dto.expectedBalance!) {
+          await assertNoReceiptForAdjustment(tx, botId, id, BigInt(dto.pointsBalance!) - BigInt(dto.expectedBalance!), evidence);
+        }
       }
       const name = dto.groupName?.trim();
       const group = name && name !== 'Khách hàng' ? await tx.customerGroup.upsert({
@@ -241,9 +269,11 @@ export class UsersService {
       });
       if (!result.count) throw new ConflictException('Số dư đã thay đổi. Hãy kiểm tra lại trước khi lưu.');
       const updated = await tx.botUser.findUniqueOrThrow({ where: { id } });
+      if (changesBalance) await postWallet(tx, { botId, userId: id, kind: dto.kind!, key, reason: reason!, evidence,
+        actorId, after: updated.pointsBalance, delta: updated.pointsBalance - BigInt(dto.expectedBalance!) });
       await tx.auditLog.create({ data: {
         actorId, botId, action: 'BOT_USER_UPDATE', targetType: 'bot_users', targetId: String(id),
-        metadataRedacted: { ...dto },
+        metadataRedacted: { ...dto, reason: undefined, evidence: undefined },
       } });
       return {
         ...updated,
@@ -265,10 +295,14 @@ export class UsersService {
     if (locked.length !== ids.length) {
       throw new ForbiddenException('Danh sách chứa thành viên ngoài phạm vi bot.');
     }
+    const financial = await tx.$queryRaw<{ id: bigint }[]>`
+      SELECT DISTINCT bot_user_id AS id FROM wallet_ledger
+      WHERE bot_id = ${botId} AND bot_user_id IN (${Prisma.join(ids)})`;
     const result = await tx.botUser.deleteMany({
       where: {
-        botId, id: { in: ids }, pointsBalance: 0n, walletDeposits: { none: {} },
-        orders: { none: {} }, tickets: { none: {} },
+        botId, id: { in: ids, notIn: financial.map(row => row.id) }, pointsBalance: 0n, walletDeposits: { none: {} },
+        orders: { none: {} }, tickets: { none: {} }, partnerAccount: null,
+        invitation: null, invitations: { none: {} },
       },
     });
     return result.count;
@@ -281,7 +315,7 @@ export class UsersService {
       const { botId } = existing;
       await assertBotAccess(tx, actorId, botId, ['OWNER']);
       if (!await this.deleteEligible(tx, botId, [id])) {
-        throw new BadRequestException('Không thể xoá thành viên có số dư, giao dịch nạp ví, đơn hàng hoặc ticket.');
+        throw new BadRequestException('Không thể xoá thành viên có số dư, giao dịch nạp ví, đơn hàng, ticket, đối tác hoặc lượt mời.');
       }
       await tx.auditLog.create({ data: {
         actorId, botId, action: 'BOT_USER_DELETE', targetType: 'bot_users', targetId: String(id),
@@ -306,7 +340,7 @@ export class UsersService {
         deleted,
         skipped,
         message: skipped > 0
-          ? `Đã xoá ${deleted} thành viên (giữ lại ${skipped} thành viên có số dư, nạp ví, đơn hàng hoặc ticket).`
+          ? `Đã xoá ${deleted} thành viên (giữ lại ${skipped} thành viên có số dư, nạp ví, đơn hàng, ticket, đối tác hoặc lượt mời).`
           : `Đã xoá thành công ${deleted} thành viên.`,
       };
     });
@@ -325,58 +359,76 @@ export class UsersService {
       throw new BadRequestException('Mỗi lần nhập tối đa 20.000 thành viên');
     }
 
-    let imported = 0;
+    // Preserve sequential import semantics. First balance wins, later nonempty profile fields win.
+    type Profile = { telegramUserId: bigint; username: string | null; firstName: string | null;
+      lastName: string | null; pointsBalance: bigint };
+    const profiles = new Map<bigint, Profile>();
+    const clean = (value: unknown) => typeof value === 'string' ? value.trim() || null : null;
     let skipped = 0;
-
     for (const item of entries) {
-      const rawId = item.telegram_user_id ?? item.telegramUserId ?? item.id;
-      const idStr = rawId != null ? String(rawId).trim() : '';
-      if (!/^\d+$/.test(idStr)) {
+      const rawId = item?.telegram_user_id ?? item?.telegramUserId ?? item?.id;
+      const rawBalance = item?.pointsBalance ?? item?.balance ?? 0;
+      if (!['string', 'number'].includes(typeof rawId) || !/^\d+$/.test(String(rawId).trim())
+        || !Number.isSafeInteger(Number(rawId)) || Number(rawId) <= 0
+        || !['number', 'string'].includes(typeof rawBalance) || !/^\d+$/.test(String(rawBalance))
+        || !Number.isSafeInteger(Number(rawBalance))) {
         skipped++;
         continue;
       }
-
-      const tgId = BigInt(idStr);
-      const username = item.username
-        ? String(item.username).trim().replace(/^@/, '') || null
-        : null;
-      const firstName =
-        (item.first_name ?? item.firstName)?.toString().trim() || null;
-      const lastName =
-        (item.last_name ?? item.lastName)?.toString().trim() || null;
-      const rawBalance = item.pointsBalance ?? item.balance ?? 0;
-      if (!/^\d+$/.test(String(rawBalance)) || !Number.isSafeInteger(Number(rawBalance))) {
+      const telegramUserId = BigInt(Number(rawId));
+      const prior = profiles.get(telegramUserId);
+      const username = clean(item.username)?.replace(/^@/, '') || prior?.username || null;
+      const firstName = clean(item.first_name ?? item.firstName) ?? prior?.firstName ?? null;
+      const lastName = clean(item.last_name ?? item.lastName) ?? prior?.lastName ?? null;
+      if ([username, firstName, lastName].some(field => field?.includes('\0'))) {
         skipped++;
         continue;
       }
-      const pointsBalance = BigInt(rawBalance);
-
-      await this.prisma.botUser.upsert({
-        where: { botId_telegramUserId: { botId, telegramUserId: tgId } },
-        update: {
-          ...(username !== null ? { username } : {}),
-          ...(firstName !== null ? { firstName } : {}),
-          ...(lastName !== null ? { lastName } : {}),
-        },
-        create: {
-          botId,
-          telegramUserId: tgId,
-          username,
-          firstName,
-          lastName,
-          pointsBalance,
-        },
-      });
-      imported++;
+      profiles.set(telegramUserId, { telegramUserId, username, firstName, lastName,
+        pointsBalance: prior?.pointsBalance ?? BigInt(rawBalance) });
     }
 
-    await this.audit.log({
-      actorId,
-      botId,
-      action: 'BOT_USERS_IMPORT_JSON',
-      targetType: 'bot_users',
-      metadataRedacted: { imported, skipped },
-    });
+    const imported = entries.length - skipped;
+    const rows = [...profiles.values()].sort((a, b) => a.telegramUserId < b.telegramUserId ? -1 : 1);
+    await this.prisma.$transaction(async tx => {
+      await assertBotAccess(tx, actorId, botId, ['OWNER']);
+      for (let offset = 0; offset < rows.length; offset += 500) {
+        const batch = rows.slice(offset, offset + 500);
+        const created = await tx.botUser.createManyAndReturn({
+          data: batch.map(profile => ({ botId, ...profile })), skipDuplicates: true,
+          select: { id: true, telegramUserId: true, pointsBalance: true },
+        });
+        const inserted = new Set(created.map(row => row.telegramUserId));
+        const existing = batch.filter(row => !inserted.has(row.telegramUserId));
+        if (existing.length) {
+          const input = existing.map(row => ({
+            id: String(row.telegramUserId), username: row.username, first_name: row.firstName, last_name: row.lastName,
+          }));
+          const updated = await tx.$executeRaw`
+            UPDATE bot_users u SET username = COALESCE(p.username, u.username),
+              first_name = COALESCE(p.first_name, u.first_name), last_name = COALESCE(p.last_name, u.last_name)
+            FROM jsonb_to_recordset(${JSON.stringify(input)}::jsonb)
+              AS p(id bigint, username text, first_name text, last_name text)
+            WHERE u.bot_id = ${botId} AND u.telegram_user_id = p.id`;
+          if (updated !== existing.length) throw new ConflictException('Danh sách thành viên đã thay đổi. Hãy nhập lại.');
+        }
+        const funded = created.filter(row => row.pointsBalance > 0n);
+        if (funded.length) await tx.$executeRaw`
+          INSERT INTO wallet_ledger(bot_id, bot_user_id, kind, delta_vnd, before_vnd, after_vnd,
+            request_key, actor_id, reason, evidence)
+          SELECT bot_id, id, 'OPENING', points_balance, 0, points_balance, 'import/' || id,
+            ${actorId}, 'Số dư khởi tạo khi nhập thành viên', 'BOT_USER_OPENING_BALANCE/' || id
+          FROM bot_users WHERE bot_id = ${botId} AND id IN (${Prisma.join(funded.map(row => row.id))})`;
+        if (funded.length) await tx.auditLog.createMany({ data: funded.map(row => ({
+          actorId, botId, action: 'BOT_USER_OPENING_BALANCE', targetType: 'bot_users', targetId: String(row.id),
+          metadataRedacted: { expectedBalance: '0', pointsBalance: String(row.pointsBalance) },
+        })) });
+      }
+      await tx.auditLog.create({ data: {
+        actorId, botId, action: 'BOT_USERS_IMPORT_JSON', targetType: 'bot_users',
+        metadataRedacted: { imported, skipped, unique: rows.length },
+      } });
+    }, { timeout: 30_000 });
 
     return {
       imported,

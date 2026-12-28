@@ -97,7 +97,7 @@ export async function partnerHistory(db: PrismaService, botId: bigint, id: bigin
       (a.metadata_redacted->>'pointsBalance')::bigint - (a.metadata_redacted->>'expectedBalance')::bigint,
       (a.metadata_redacted->>'pointsBalance')::bigint, NULL::text, NULL::text
       FROM audit_logs a WHERE a.bot_id = ${botId} AND a.target_type = 'bot_users'
-        AND a.target_id = ${String(user)} AND a.action = 'BOT_USER_UPDATE'
+        AND a.target_id = ${String(user)} AND a.action IN ('BOT_USER_UPDATE', 'BOT_USER_OPENING_BALANCE')
         AND a.metadata_redacted->>'pointsBalance' ~ '^[0-9]{1,18}$'
         AND a.metadata_redacted->>'expectedBalance' ~ '^[0-9]{1,18}$'
         AND a.metadata_redacted->>'pointsBalance' <> a.metadata_redacted->>'expectedBalance'`;
